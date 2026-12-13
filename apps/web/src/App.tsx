@@ -1,6 +1,6 @@
 import { PASSWORD_MIN_LENGTH } from "@url-keep/shared";
 import { Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { useEffect, useLayoutEffect, useState, type FormEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useState, type FormEvent, type ReactNode } from "react";
 import { haptic, installHaptics } from "./haptics";
 import { useShownLocation } from "./screen-transition";
 import { AuthProvider, OfflineProvider, useAuth } from "./session";
@@ -9,9 +9,10 @@ import { Toaster } from "./toast";
 import { BrandLogo, PasswordField, StandaloneControls, formatError } from "./ui";
 import { Library } from "./Library";
 import { Videos } from "./video/context";
-import { Watch } from "./video/Watch";
 import { ReaderPage, PublicSharePage } from "./Reader";
-import { SettingsPage } from "./settings/SettingsPage";
+
+const SettingsPage = lazy(() => import("./settings/SettingsPage").then(({ SettingsPage }) => ({ default: SettingsPage })));
+const Watch = lazy(() => import("./video/Watch"));
 
 // The list and its add-url dialog are one screen at three addresses.
 const libraryPaths = ["/", "/add", "/save"];
@@ -199,14 +200,22 @@ function AppRoutes() {
         />
         <Route
           path="/watch/:id"
-          element={<RequireAuth><Watch /></RequireAuth>}
+          element={
+            <RequireAuth>
+              <Suspense fallback={null}>
+                <Watch />
+              </Suspense>
+            </RequireAuth>
+          }
         />
         <Route path="/s/:token" element={<PublicSharePage />} />
         <Route
           path="/settings"
           element={
             <RequireAuth>
-              <SettingsPage />
+              <Suspense fallback={null}>
+                <SettingsPage />
+              </Suspense>
             </RequireAuth>
           }
         />
@@ -225,7 +234,9 @@ export function App() {
     <>
       <AuthProvider>
         <OfflineProvider>
-          <Videos><AppRoutes /></Videos>
+          <Videos>
+            <AppRoutes />
+          </Videos>
         </OfflineProvider>
       </AuthProvider>
       <Toaster />

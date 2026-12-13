@@ -163,7 +163,7 @@ function Player({ item, stop }: { item: Bookmark; stop: RefObject<(() => void) |
   );
 }
 
-export function Watch() {
+export default function Watch() {
   const { id } = useParams();
   const { initialized, online, syncVersion } = useOffline();
   const { history, files } = useVideos();

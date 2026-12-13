@@ -19,7 +19,6 @@ export function audioCacheName() {
 }
 export function clearDetachedStorage(old: string) {
   if (scope === old) return;
-  void import("../video/files").then(({ clearVideos }) => clearVideos(old)).catch(() => {});
   indexedDB.deleteDatabase("url-keep:" + old);
   if (typeof caches !== "undefined") void caches.delete("url-keep-audio:" + old).catch(() => {});
   try {
