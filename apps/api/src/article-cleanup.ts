@@ -57,8 +57,9 @@ const JUNK_IMAGE_NAME =
 const JUNK_IMAGE_URL =
   /\/(?:pixel|tracking|beacon|spacer)(?:[./?_-]|$)|\/1x1[./]|gravatar\.com|\/avatars?\/|\/logos?\/|sprite|\/emoji\//i;
 
+// Whole blocks that are only an interface word: ad markers and article tools.
 const LABELS =
-  /^(?:advertisement|ad|ads|sponsored(?: content)?|paid (?:post|content|partner content)|partner content|supported by|story continues below(?: this)? (?:advertisement|ad)|article continues below(?: this)? (?:advertisement|ad)?|skip (?:advertisement|ad)|continue reading the main story|scroll to continue(?: with content)?|share(?: this)?(?: article| story)?|share on \w+|copy link|link copied|gift(?: this)? (?:article|story)|save(?: article| story)?|print|comments?|listen(?: to)?(?: this)?(?: article| story)?(?: \d+ min(?:utes?)?)?|\d+ min(?:ute)? (?:read|listen))$/i;
+  /^(?:advertisement|ad|ads|sponsored(?: content)?|paid (?:post|content|partner content)|partner content|skip (?:advertisement|ad)|share(?: this)?(?: article| story)?|share on \w+|copy link|link copied|gift(?: this)? (?:article|story)|save(?: article| story)?|print|comments?|listen(?: to)?(?: this)?(?: article| story)?(?: \d+ min(?:utes?)?)?|\d+ min(?:ute)? (?:read|listen))$/i;
 // Sign-up boxes open with the call to action; prose that mentions a newsletter does not.
 const NEWSLETTER =
   /^(?:sign up|subscribe|get|join|want|love|enjoy|like)\b.{0,100}\bnewsletters?\b|^(?:thanks|thank you) for (?:reading|signing up|subscribing)\b.{0,100}\bsubscri|\benter your email\b|\bdelivered (?:straight )?to your inbox\b/i;

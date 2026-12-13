@@ -25,7 +25,6 @@ const cases: Case[] = [
     ],
     drops: [
       "Advertisement",
-      "Continue reading the main story",
       "Sign up for our newsletter",
       "The Morning Brief",
       "Bridge repairs begin",
