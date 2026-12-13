@@ -1,3 +1,4 @@
+import { videoInfo } from "./video";
 import { z } from "zod";
 function tryParseAbsoluteUrl(input: string): URL | null {
   try {
@@ -150,7 +151,7 @@ export function classifyBookmarkUrl(input: string): BookmarkClassification {
     return defaultBookmarkClassification();
   }
 
-  if (isYoutubeVideoUrl(url) || isLoomShareUrl(url) || isVimeoVideoUrl(url)) {
+  if (videoInfo(canonical) || isYoutubeVideoUrl(url) || isLoomShareUrl(url) || isVimeoVideoUrl(url)) {
     return {
       bucket: "videos",
       autoExtract: false,

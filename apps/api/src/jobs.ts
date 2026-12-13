@@ -1,3 +1,4 @@
+import { enrichVideo } from "./video-metadata";
 import { Store } from "./store";
 import { runBookmarkExtraction } from "./extraction";
 import { runOneNarrationCleanup } from "./cleanup";
@@ -89,9 +90,10 @@ export function startJobs(env: ServerContext) {
     };
   }
   const extraction = loop(() => runOneExtraction(env), 2000);
+  const metadata = loop(() => enrichVideo(env.DB, env.FETCH_PAGE ?? fetch, stop.signal), 1250);
   const cleanup = loop(() => maintenance(env, stop.signal), 60000);
   return async () => {
     stop.abort();
-    await Promise.all([extraction(), cleanup()]);
+    await Promise.all([extraction(), cleanup(), metadata()]);
   };
 }

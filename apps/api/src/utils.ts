@@ -1,6 +1,6 @@
 import { hash, pbkdf2, randomBytes, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
-import { canonicalizeBookmarkUrl } from "@url-keep/shared";
+import { canonicalizeBookmarkUrl, videoIdentity, videoInfo } from "@url-keep/shared";
 import type { BookmarkRecord } from "./types";
 
 const derive = promisify(pbkdf2);
@@ -68,12 +68,21 @@ export function normalizeUrl(input: string): string {
     url.pathname = "/";
   }
 
-  return url.toString();
+  return videoIdentity(trimmed) ?? url.toString();
 }
 
 export function deriveFallbackTitle(normalizedUrl: string): string {
   try {
     const url = new URL(normalizedUrl);
+    const video = videoInfo(normalizedUrl);
+    if (video?.provider === "file")
+      return decodeURIComponent(url.pathname.split("/").pop()!).slice(0, 300);
+    if (video)
+      return (
+        (video.provider === "youtube" ? "YouTube" : video.provider === "vimeo" ? "Vimeo" : "Loom") +
+        " · " +
+        video.id
+      );
     return url.hostname || normalizedUrl;
   } catch {
     return normalizedUrl;
@@ -143,5 +152,7 @@ export function shouldRefreshLastUsed(lastUsedAt: string | null, now: string): b
 
   const thenMs = Date.parse(lastUsedAt);
   const nowMs = Date.parse(now);
-  return Number.isFinite(thenMs) && Number.isFinite(nowMs) ? nowMs - thenMs >= 60 * 60 * 1000 : true;
+  return Number.isFinite(thenMs) && Number.isFinite(nowMs)
+    ? nowMs - thenMs >= 60 * 60 * 1000
+    : true;
 }

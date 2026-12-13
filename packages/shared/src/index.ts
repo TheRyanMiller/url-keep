@@ -14,6 +14,7 @@ export const MANIFEST_MAX_LIMIT = 100;
 
 import { bookmarkBucketSchema } from "./url";
 export * from "./url";
+export * from "./video";
 export * from "./sanitizer";
 
 export const instanceSchema = z.object({

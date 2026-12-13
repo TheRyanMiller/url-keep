@@ -1,3 +1,4 @@
+import { migrateVideos } from "./video-metadata";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { migrations, sql } from "./node/assets";
 
@@ -39,6 +40,7 @@ export class Database {
         db.exec("CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY)");
         for (const name of pendingMigrations(db)) {
           db.exec(sql("migrations/" + name));
+          if (name === "0004_video.sql") migrateVideos(this);
           db.prepare("INSERT INTO migrations VALUES (?)").run(name);
         }
         if (db.prepare("PRAGMA foreign_key_check").get())
@@ -61,7 +63,7 @@ export class Database {
   batch(queries: Statement[]) {
     return this.transaction(() => queries.map((query) => this.run(...query)));
   }
-  private transaction<T>(fn: () => T) {
+  transaction<T>(fn: () => T) {
     const db = this.connection;
     db.exec("BEGIN IMMEDIATE");
     try {
