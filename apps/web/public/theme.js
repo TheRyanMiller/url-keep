@@ -26,7 +26,6 @@
   root.dataset.theme = theme;
   root.dataset.palette = palette;
   root.dataset.style = style;
-  // A saved typeface was chosen apart from the style. Without one the face follows the style.
   root.dataset.typeface = Object.values(faces).includes(face) ? face : faces[style];
 
   // The browser's bars start in the chosen scheme even when the system is in the other one.

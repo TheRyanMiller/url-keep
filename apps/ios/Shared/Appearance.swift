@@ -5,24 +5,28 @@ enum ReadingStyle: String, CaseIterable {
     case classic = "Classic", press = "Press", calm = "Calm"
 
     static let standard = ReadingStyle.classic
-    // The typeface choice that follows the style, so changing style leaves an explicit choice alone.
-    static let ownFace = "Style default"
 
-    var typeface: String {
+    var typeface: Typeface {
         switch self {
-        case .classic: "Mono"
-        case .press: "Serif"
-        case .calm: "Sans"
+        case .classic: .mono
+        case .press: .serif
+        case .calm: .sans
         }
     }
 
     var radius: CGFloat { self == .classic ? 0 : self == .press ? 2 : 12 }
 
-    func design(_ face: String) -> Font.Design {
-        switch face == Self.ownFace ? typeface : face {
-        case "Serif": .serif
-        case "Mono": .monospaced
-        default: .default
+    func design(_ face: Typeface?) -> Font.Design { (face ?? typeface).design }
+}
+
+enum Typeface: String, CaseIterable {
+    case mono = "Mono", serif = "Serif", sans = "Sans"
+
+    var design: Font.Design {
+        switch self {
+        case .mono: .monospaced
+        case .serif: .serif
+        case .sans: .default
         }
     }
 }

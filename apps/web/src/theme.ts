@@ -12,8 +12,7 @@ type Appearance = {
   preference: ThemePreference;
   palette: Palette;
   style: Style;
-  // A face chosen apart from the style. Without one the face follows the style.
-  typeface: Typeface | null;
+  typeface: Typeface;
   compact: boolean;
 };
 
@@ -32,13 +31,14 @@ function read(): Appearance {
   try {
     const mode = localStorage.getItem(keys.preference);
     const preset = localStorage.getItem(keys.style);
+    const style = preset === "press" || preset === "calm" ? preset : "classic";
     const palette = localStorage.getItem(keys.palette);
     const face = localStorage.getItem(keys.typeface);
     return {
       preference: mode === "light" || mode === "dark" ? mode : "system",
       palette: palettes.find((name) => name === palette) ?? "graphite",
-      style: preset === "press" || preset === "calm" ? preset : "classic",
-      typeface: face === "mono" || face === "serif" || face === "sans" ? face : null,
+      style,
+      typeface: face === "mono" || face === "serif" || face === "sans" ? face : styles[style],
       compact: localStorage.getItem(keys.compact) === "true",
     };
   } catch {
@@ -46,7 +46,7 @@ function read(): Appearance {
       preference: "system",
       palette: "graphite",
       style: "classic",
-      typeface: null,
+      typeface: styles.classic,
       compact: false,
     };
   }
@@ -66,7 +66,7 @@ function apply(choice: Appearance) {
   root.dataset.theme = current.theme;
   root.dataset.palette = current.palette;
   root.dataset.style = current.style;
-  root.dataset.typeface = current.typeface ?? styles[current.style];
+  root.dataset.typeface = current.typeface;
   // The browser's own bars take the page color, whichever scheme the system reports.
   const page = getComputedStyle(root).backgroundColor;
   for (const bar of document.querySelectorAll('meta[name="theme-color"]')) {
@@ -78,9 +78,7 @@ function apply(choice: Appearance) {
 function update(changes: Partial<Appearance>) {
   try {
     for (const field of Object.keys(changes) as (keyof Appearance)[]) {
-      const value = changes[field];
-      if (value === null) localStorage.removeItem(keys[field]);
-      else localStorage.setItem(keys[field], String(value));
+      localStorage.setItem(keys[field], String(changes[field]));
     }
   } catch {
     // Keep the change in memory even when storage is disabled.
@@ -117,8 +115,8 @@ export function useTheme() {
     ...appearance,
     setPreference: (preference: ThemePreference) => update({ preference }),
     setPalette: (palette: Palette) => update({ palette }),
-    setStyle: (style: Style) => update({ style }),
-    setTypeface: (typeface: Typeface | null) => update({ typeface }),
+    setStyle: (style: Style) => update({ style, typeface: styles[style] }),
+    setTypeface: (typeface: Typeface) => update({ typeface }),
     setCompact: (compact: boolean) => update({ compact }),
   };
 }

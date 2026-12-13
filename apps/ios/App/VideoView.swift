@@ -58,7 +58,7 @@ struct VideoView: View {
     let entry: Entry
     let video: Entry.Video
     @Environment(\.pageColors) private var colors
-    @AppStorage("typeface") private var typeface = ReadingStyle.ownFace
+    @AppStorage("typeface") private var typeface: Typeface?
     @AppStorage("readingStyle") private var style = ReadingStyle.standard
     @State private var failed = false
     @State private var offer = false

@@ -38,7 +38,7 @@ struct LibraryView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.pageColors) private var colors
     @AppStorage("readingStyle") private var style = ReadingStyle.standard
-    @AppStorage("typeface") private var typeface = ReadingStyle.ownFace
+    @AppStorage("typeface") private var typeface: Typeface?
 
     var body: some View {
         NavigationStack(path: $path) {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AppearanceSettings } from "./AppearanceSettings";
 
@@ -21,36 +21,41 @@ afterEach(() => {
   delete root.dataset.typeface;
 });
 
-it("lets the typeface follow the style until one is chosen, apart from color and list density", () => {
+it("selects the style’s font and remembers a later font choice independently", () => {
   const settings = render(<AppearanceSettings />);
+  const picker = within(screen.getByRole("group", { name: "typeface" }));
+  expect(picker.getAllByRole("button").map((button) => button.textContent)).toEqual([
+    "mono",
+    "serif",
+    "sans",
+  ]);
   expect(option("classic")).toHaveAttribute("aria-pressed", "true");
-  expect(option("style default")).toHaveAttribute("aria-pressed", "true");
+  expect(option("mono")).toHaveAttribute("aria-pressed", "true");
   expect(root.dataset.typeface).toBe("mono");
   expect(compact()).not.toBeChecked();
 
   fireEvent.click(option("dark"));
   fireEvent.click(compact());
   fireEvent.click(option("press"));
+  expect(option("serif")).toHaveAttribute("aria-pressed", "true");
   expect(root.dataset).toMatchObject({ style: "press", typeface: "serif", theme: "dark" });
-  fireEvent.click(option("calm"));
-  expect(root.dataset).toMatchObject({ style: "calm", typeface: "sans", theme: "dark" });
-  expect(localStorage.getItem("url_keep_typeface")).toBeNull();
 
   fireEvent.click(option("mono"));
-  fireEvent.click(option("press"));
   expect(root.dataset).toMatchObject({ style: "press", typeface: "mono" });
   settings.unmount();
-
   render(<AppearanceSettings />);
   expect(root.dataset).toMatchObject({ style: "press", typeface: "mono", theme: "dark" });
   expect(option("mono")).toHaveAttribute("aria-pressed", "true");
   expect(compact()).toBeChecked();
-  fireEvent.click(option("style default"));
-  expect(root.dataset.typeface).toBe("serif");
-  expect(localStorage.getItem("url_keep_typeface")).toBeNull();
-  fireEvent.click(compact());
-  expect(compact()).not.toBeChecked();
-  expect(option("press")).toHaveAttribute("aria-pressed", "true");
+
+  fireEvent.click(option("calm"));
+  expect(option("sans")).toHaveAttribute("aria-pressed", "true");
+  expect(root.dataset).toMatchObject({ style: "calm", typeface: "sans", theme: "dark" });
+  expect(localStorage.getItem("url_keep_typeface")).toBe("sans");
+  fireEvent.click(option("mono"));
+  fireEvent.click(option("calm"));
+  expect(option("sans")).toHaveAttribute("aria-pressed", "true");
+  expect(compact()).toBeChecked();
 });
 
 it("starts every style on graphite and remembers a palette chosen apart from the style", () => {
@@ -86,7 +91,7 @@ it("responds to other tabs and falls back safely for unknown values", () => {
   localStorage.setItem("url_keep_compact", "true");
   fireEvent(window, new StorageEvent("storage", { key: "url_keep_style" }));
   expect(option("press")).toHaveAttribute("aria-pressed", "true");
-  expect(option("style default")).toHaveAttribute("aria-pressed", "true");
+  expect(option("serif")).toHaveAttribute("aria-pressed", "true");
   expect(root.dataset.typeface).toBe("serif");
   expect(compact()).toBeChecked();
   localStorage.setItem("url_keep_palette", "plum");

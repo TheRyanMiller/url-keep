@@ -1996,11 +1996,6 @@ kbd {
   font-size: var(--text-sm);
 }
 
-/* Typeface options start from their own width, so the longest label stays on one line. */
-.segmented:has([data-typeface]) button {
-  flex: auto;
-}
-
 .segmented [data-typeface] {
   font-family: var(--reading-face);
   font-size: 14px;

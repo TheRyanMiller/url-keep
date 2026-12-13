@@ -40,8 +40,7 @@ describe("reader preferences", () => {
       "true",
     );
     expect(screen.getByRole("button", { name: "Switch to dark theme" })).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Switch to light theme" }))
-      .not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Switch to light theme" })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Switch to dark theme" }));
     expect(document.documentElement.dataset.theme).toBe("dark");
@@ -62,12 +61,10 @@ describe("reader preferences", () => {
     localStorage.setItem("url_keep_reader_text_size", "l");
     renderReader();
     fireEvent.click(screen.getByRole("button", { name: "Reading preferences" }));
-    expect(screen.getByRole("button", { name: "style default" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    expect(screen.getByRole("button", { name: "serif" })).toHaveAttribute("aria-pressed", "true");
     expect(document.documentElement.dataset.typeface).toBe("serif");
     fireEvent.click(screen.getByRole("button", { name: "sans" }));
+    expect(screen.getByRole("button", { name: "sans" })).toHaveAttribute("aria-pressed", "true");
     expect(document.documentElement.dataset).toMatchObject({ style: "press", typeface: "sans" });
     expect(localStorage.getItem("url_keep_typeface")).toBe("sans");
     expect(document.querySelector(".reader-content")).toHaveClass("reader-content-size-l");
@@ -80,7 +77,10 @@ describe("reader preferences", () => {
     renderReader();
     const article = screen.getByRole("article");
     fireEvent.click(screen.getByRole("button", { name: "Reading preferences" }));
-    expect(screen.getByRole("button", { name: "graphite" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "graphite" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     fireEvent.click(screen.getByRole("button", { name: "plum" }));
     expect(localStorage.getItem("url_keep_palette")).toBe("plum");
     expect(document.documentElement.dataset).toMatchObject({

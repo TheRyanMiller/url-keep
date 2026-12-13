@@ -7,7 +7,7 @@ struct ReaderView<Actions: View>: View {
     let entry: Entry
     @ViewBuilder let actions: () -> Actions
     @AppStorage("readerSize") private var size = 19
-    @AppStorage("typeface") private var typeface = ReadingStyle.ownFace
+    @AppStorage("typeface") private var typeface: Typeface?
     @AppStorage("readerSpacing") private var spacing = "Normal"
     @AppStorage("readingStyle") private var style = ReadingStyle.standard
     @ScaledMetric private var scale = 1.0

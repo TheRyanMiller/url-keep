@@ -2,16 +2,17 @@ import SwiftUI
 import XCTest
 
 final class LibraryTests: XCTestCase {
-    func testNewInstallIsClassicAndGraphiteAndTheTypefaceFollowsTheStyle() {
+    func testStylesHaveThreeTypefacesWithIndependentOverrides() {
         XCTAssertEqual(ReadingStyle.standard, .classic)
         XCTAssertEqual(Palette.standard, .graphite)
-        let own: [(ReadingStyle, Font.Design)] = [(.classic, .monospaced), (.press, .serif), (.calm, .default)]
-        for (style, design) in own {
-            XCTAssertEqual(style.design(ReadingStyle.ownFace), design)
-            // A typeface the user picked survives a change of style.
-            XCTAssertEqual(style.design("Mono"), .monospaced)
-            XCTAssertEqual(style.design("Serif"), .serif)
-            XCTAssertEqual(style.design("Sans"), .default)
+        XCTAssertEqual(Typeface.allCases, [.mono, .serif, .sans])
+        XCTAssertEqual(ReadingStyle.classic.design(nil), .monospaced)
+        XCTAssertEqual(ReadingStyle.press.design(nil), .serif)
+        XCTAssertEqual(ReadingStyle.calm.design(nil), .default)
+        for style in ReadingStyle.allCases {
+            XCTAssertEqual(style.design(.mono), .monospaced)
+            XCTAssertEqual(style.design(.serif), .serif)
+            XCTAssertEqual(style.design(.sans), .default)
         }
     }
 

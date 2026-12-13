@@ -102,33 +102,58 @@ struct ReaderPreferences: View {
     @AppStorage("palette", store: KeepAppearance.store) private var palette = Palette.standard
     @AppStorage("readingStyle") private var style = ReadingStyle.standard
     @AppStorage("readerSize") private var size = 19
-    @AppStorage("typeface") private var typeface = ReadingStyle.ownFace
+    @AppStorage("typeface") private var typeface: Typeface?
     @AppStorage("readerSpacing") private var spacing = "Normal"
 
+    @Environment(\.pageColors) private var colors
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var selected: Typeface { typeface ?? style.typeface }
+
+    private var styleSelection: Binding<ReadingStyle> {
+        Binding(get: { style }, set: { choice in
+            style = choice
+            typeface = choice.typeface
+        })
+    }
+
     var body: some View {
-        Picker("Style", selection: $style) {
+        Picker("Style", selection: styleSelection) {
             ForEach(ReadingStyle.allCases, id: \.self) { Text($0.rawValue) }
         }
         Picker("Mode", selection: $mode) {
             ForEach(["System", "Light", "Dark"], id: \.self) { Text($0) }
         }
-        PalettePicker(selection: $palette, style: style, face: typeface)
-        Picker("Typeface", selection: $typeface) {
-            ForEach([ReadingStyle.ownFace, "Mono", "Serif", "Sans"], id: \.self) { Text($0) }
+        PalettePicker(selection: $palette, style: style, face: selected)
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
+        layout {
+            ForEach(Typeface.allCases, id: \.self) { face in
+                let active = face == selected
+                Button { typeface = face } label: {
+                    Text(face.rawValue).font(.system(.body, design: face.design))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .foregroundStyle(active ? colors.page : colors.ink)
+                        .background(active ? colors.accent : Color.clear, in: RoundedRectangle(cornerRadius: style.radius))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
         }
+        .accessibilityElement(children: .contain).accessibilityLabel("Typeface")
         Stepper("Text size · \(size)", value: $size, in: 15...28).tint(nil)
         Picker("Line spacing", selection: $spacing) {
             ForEach(["Tight", "Normal", "Loose"], id: \.self) { Text($0) }
         }
-        Button("Reset typography") { size = 19; typeface = ReadingStyle.ownFace; spacing = "Normal" }
-            .disabled(size == 19 && typeface == ReadingStyle.ownFace && spacing == "Normal")
+        Button("Reset typography") { size = 19; typeface = style.typeface; spacing = "Normal" }
+            .disabled(size == 19 && selected == style.typeface && spacing == "Normal")
     }
 }
 
 private struct PalettePicker: View {
     @Binding var selection: Palette
     let style: ReadingStyle
-    let face: String
+    let face: Typeface
     @Environment(\.pageColors) private var colors
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -171,7 +196,7 @@ private struct PalettePicker: View {
 
     private func sample(_ colors: PageColors) -> some View {
         VStack(spacing: 5) {
-            Text("Aa").font(.system(size: 17, weight: .semibold, design: style.design(face)))
+            Text("Aa").font(.system(size: 17, weight: .semibold, design: face.design))
                 .lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(colors.ink)
             Rectangle().fill(colors.accent).frame(width: 16, height: 2)
         }.frame(maxWidth: .infinity, minHeight: 48).background(colors.page)
