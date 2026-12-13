@@ -53,9 +53,11 @@ function apply(choice: Appearance) {
   root.dataset.theme = current.theme;
   root.dataset.style = current.style;
   root.dataset.typeface = current.typeface;
-  document
-    .querySelector('meta[name="theme-color"]')
-    ?.setAttribute("content", getComputedStyle(root).backgroundColor);
+  // The browser's own bars take the page color, whichever scheme the system reports.
+  const page = getComputedStyle(root).backgroundColor;
+  for (const bar of document.querySelectorAll('meta[name="theme-color"]')) {
+    bar.setAttribute("content", page);
+  }
   listeners.forEach((listener) => listener());
 }
 

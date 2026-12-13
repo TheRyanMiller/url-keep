@@ -1,12 +1,15 @@
 /* ── Appearance ─────────────────────────────────────────────────────────── */
 
-/* The same tokens draw the page and its samples in Settings. */
+/* Each style is a palette, an accent and a corner radius; every other color below is mixed
+   from these. The same tokens draw the page and its samples in Settings. Classic is
+   monochrome, so audio gets the one color in it; the other styles use their own accent. */
 :root,
 [data-style="classic"] {
   --bg: light-dark(#fafaf9, #24262b);
   --fg: light-dark(#252930, #e0e1e4);
   --muted: light-dark(#63666d, #b0b3bb);
   --accent: light-dark(#363d47, #c2c8d2);
+  --audio-accent: light-dark(#0969da, #75b6ff);
   --radius: 0px;
 }
 
@@ -15,6 +18,7 @@
   --fg: light-dark(#26231f, #e9e1d4);
   --muted: light-dark(#70675c, #bdb3a4);
   --accent: light-dark(#91412c, #e0ab91);
+  --audio-accent: var(--accent);
   --radius: 2px;
 }
 
@@ -23,6 +27,7 @@
   --fg: light-dark(#213934, #dce9e4);
   --muted: light-dark(#526c64, #a9c1b8);
   --accent: light-dark(#326958, #a8d5c1);
+  --audio-accent: var(--accent);
   --radius: 12px;
 }
 
@@ -40,7 +45,9 @@
   --danger: light-dark(#a92d20, #ffafa5);
   --danger-fill: #b43125;
   --danger-fill-hover: #902117;
-  --audio-accent-rgb: 9 105 218;
+  /* A filled control gains contrast against the page when hovered, more when pressed. */
+  --accent-hover: color-mix(in srgb, var(--accent) 80%, light-dark(#000000, #ffffff));
+  --accent-pressed: color-mix(in srgb, var(--accent) 65%, light-dark(#000000, #ffffff));
 
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   --serif: Georgia, "Iowan Old Style", "Times New Roman", serif;
@@ -74,7 +81,6 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --audio-accent-rgb: 117 182 255;
 }
 
 /* Headlines and articles use the chosen face. Small controls stay legible
@@ -223,6 +229,7 @@ p {
 .reader-lead-image img,
 .reader-content img,
 .reader-content pre,
+.server-address,
 .secret-output {
   border-radius: var(--radius);
 }
@@ -239,7 +246,8 @@ p {
 .reader-preferences-menu,
 .dialog {
   border-radius: calc(var(--radius) * 1.3);
-  box-shadow: 0 6px 22px rgb(0 0 0 / 9%);
+  /* A shadow has to be heavier to show against a dark page. */
+  box-shadow: 0 6px 22px light-dark(rgb(0 0 0 / 9%), rgb(0 0 0 / 32%));
 }
 
 /* ── Form controls ──────────────────────────────────────────────────────── */
@@ -499,8 +507,8 @@ textarea:focus-visible {
 }
 
 .button:not(:disabled):active {
-  border-color: var(--fg-soft);
-  background: var(--fg-soft);
+  border-color: var(--accent-pressed);
+  background: var(--accent-pressed);
   transform: translateY(1px);
 }
 
@@ -587,8 +595,8 @@ textarea:focus-visible {
 
 @media (hover: hover) {
   .button:not(:disabled, :active):hover {
-    border-color: var(--fg);
-    background: var(--fg);
+    border-color: var(--accent-hover);
+    background: var(--accent-hover);
   }
 
   .button-secondary:not(:disabled, :active):hover {
@@ -1322,7 +1330,7 @@ a.bookmark-link:active {
     inset: auto 0 -1px;
     display: block;
     height: 2px;
-    background: var(--fg);
+    background: var(--accent);
     transform: scaleX(0);
     transform-origin: left;
     animation: reader-progress linear both;
@@ -1553,7 +1561,9 @@ a.bookmark-link:active {
   font-style: italic;
 }
 
-code, pre, kbd {
+code,
+pre,
+kbd {
   font-family: var(--mono);
 }
 
@@ -1642,14 +1652,14 @@ code, pre, kbd {
 }
 
 .article-audio-control .spinner {
-  color: rgb(var(--audio-accent-rgb));
+  color: var(--audio-accent);
 }
 
 .article-audio-button-ready {
-  border-color: rgb(var(--audio-accent-rgb) / 55%);
+  border-color: color-mix(in srgb, var(--audio-accent) 55%, transparent);
   box-shadow:
-    0 0 0 1px rgb(var(--audio-accent-rgb) / 8%),
-    0 0 8px rgb(var(--audio-accent-rgb) / 18%);
+    0 0 0 1px color-mix(in srgb, var(--audio-accent) 8%, transparent),
+    0 0 8px color-mix(in srgb, var(--audio-accent) 18%, transparent);
   color: var(--fg);
 }
 
@@ -1750,7 +1760,7 @@ code, pre, kbd {
   border: 0;
   background: linear-gradient(
       to right,
-      rgb(var(--audio-accent-rgb)) 0 var(--audio-progress),
+      var(--audio-accent) 0 var(--audio-progress),
       var(--subtle-border) var(--audio-progress) 100%
     )
     center / 100% 3px no-repeat;
@@ -1769,8 +1779,8 @@ code, pre, kbd {
   margin-top: -4.5px;
   border: 2px solid var(--bg);
   border-radius: 50%;
-  background: rgb(var(--audio-accent-rgb));
-  box-shadow: 0 0 0 1px rgb(var(--audio-accent-rgb) / 20%);
+  background: var(--audio-accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--audio-accent) 20%, transparent);
   appearance: none;
 }
 
@@ -1782,7 +1792,7 @@ code, pre, kbd {
 
 .article-audio-seek::-moz-range-progress {
   height: 3px;
-  background: rgb(var(--audio-accent-rgb));
+  background: var(--audio-accent);
 }
 
 .article-audio-seek::-moz-range-thumb {
@@ -1790,7 +1800,7 @@ code, pre, kbd {
   height: 8px;
   border: 2px solid var(--bg);
   border-radius: 50%;
-  background: rgb(var(--audio-accent-rgb));
+  background: var(--audio-accent);
 }
 
 .article-audio-speed-control {
