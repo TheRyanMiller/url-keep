@@ -46,7 +46,10 @@ export type OfflineArticleBody = {
   content_html: string;
 };
 
-export type OfflineArticle = OfflineArticleMeta & { content_html: string | null };
+export type OfflineArticle = OfflineArticleMeta & {
+  bookmark: Bookmark;
+  content_html: string | null;
+};
 
 export type OfflineSyncState = {
   key: "state";
@@ -182,18 +185,17 @@ export async function getOfflineBookmarks(): Promise<LibraryBookmark[]> {
     });
 }
 
-export async function getOfflineBookmark(id: string): Promise<Bookmark | null> {
-  const db = await getOfflineDb();
-  const [bookmark, meta] = await Promise.all([db.get("bookmarks", id), db.get("article_meta", id)]);
-  return bookmark ? withArticleStatus(bookmark, meta) : null;
-}
-
+// Keep the bookmark, copy ID and text from one revision during a background sync.
 export async function getOfflineArticle(bookmarkId: string): Promise<OfflineArticle | null> {
   const db = await getOfflineDb();
-  const meta = await db.get("article_meta", bookmarkId);
-  if (!meta) return null;
-  const body = await db.get("article_bodies", meta.id);
-  return { ...meta, content_html: body?.content_html ?? null };
+  const tx = db.transaction(["bookmarks", "article_meta", "article_bodies"]);
+  const [bookmark, meta] = await Promise.all([
+    tx.objectStore("bookmarks").get(bookmarkId),
+    tx.objectStore("article_meta").get(bookmarkId),
+  ]);
+  if (!meta || !bookmark) return null;
+  const body = await tx.objectStore("article_bodies").get(meta.id);
+  return { ...meta, bookmark, content_html: body?.content_html ?? null };
 }
 
 export async function getOfflineSyncState(): Promise<OfflineSyncState | null> {
@@ -239,13 +241,14 @@ export async function putOfflineArticleBody(
   });
 }
 
-export async function getBodyCoverage(full: boolean) {
+export async function getBodyCoverage(downloadLimit = 0) {
   const db = await getOfflineDb();
   const metadata = await db.getAll("article_meta");
   const bodies = new Set(await db.getAllKeys("article_bodies"));
   const all = metadata.filter((meta) => meta.status === "complete");
-  all.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-  const target = full ? all : all.slice(0, 20);
+  const target = downloadLimit
+    ? all.sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, downloadLimit)
+    : [];
   return {
     total: all.length,
     stored: all.filter((item) => bodies.has(item.id)).length,

@@ -1,86 +1,66 @@
 import { useSyncExternalStore } from "react";
 
-// public/theme.js applies the same rules before first paint.
 export type ThemePreference = "system" | "light" | "dark";
-export type Theme = "light" | "dark";
-
 const STORAGE_KEY = "url_keep_theme";
-const LEGACY_READER_KEY = "url_keep_reader_theme";
-const THEME_COLORS: Record<Theme, string> = { light: "#ffffff", dark: "#111111" };
+const system = window.matchMedia?.("(prefers-color-scheme: dark)");
 const listeners = new Set<() => void>();
+let unsaved: ThemePreference | undefined;
 
-function systemQuery() {
-  return typeof window.matchMedia === "function"
-    ? window.matchMedia("(prefers-color-scheme: dark)")
-    : null;
-}
-
-// Holds the choice for this page view when storage is unavailable.
-let unsaved: ThemePreference | null = null;
-
-export function readThemePreference(): ThemePreference {
+function preference(): ThemePreference {
   if (unsaved) return unsaved;
   try {
-    const stored = window.localStorage.getItem(STORAGE_KEY);
+    const stored = localStorage.getItem(STORAGE_KEY);
     if (stored === "light" || stored === "dark") return stored;
-    // The dark reader used to be the only dark surface; keep that choice.
-    if (stored === null && window.localStorage.getItem(LEGACY_READER_KEY) === "dark") return "dark";
   } catch {
-    // Fall through to the system setting.
+    // Storage can be disabled.
   }
   return "system";
 }
 
-export function resolveTheme(preference: ThemePreference = readThemePreference()): Theme {
-  if (preference !== "system") return preference;
-  return systemQuery()?.matches ? "dark" : "light";
+function resolved(choice: ThemePreference) {
+  return choice === "system" ? (system?.matches ? "dark" : "light") : choice;
 }
 
-export function applyTheme() {
-  const theme = resolveTheme();
+function apply() {
+  const theme = resolved(preference());
   document.documentElement.dataset.theme = theme;
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", THEME_COLORS[theme]);
-}
-
-export function setThemePreference(preference: ThemePreference) {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, preference);
-    window.localStorage.removeItem(LEGACY_READER_KEY);
-    unsaved = null;
-  } catch {
-    unsaved = preference;
-  }
-  applyTheme();
+  document
+    .querySelector('meta[name="theme-color"]')
+    ?.setAttribute("content", theme === "dark" ? "#111111" : "#ffffff");
   listeners.forEach((listener) => listener());
 }
 
-function subscribe(listener: () => void) {
-  const changed = () => {
-    applyTheme();
-    listener();
-  };
-  const onStorage = (event: StorageEvent) => {
-    if (event.key === STORAGE_KEY || event.key === null) changed();
-  };
-  const query = systemQuery();
-  listeners.add(listener);
-  query?.addEventListener?.("change", changed);
-  window.addEventListener("storage", onStorage);
-  return () => {
-    listeners.delete(listener);
-    query?.removeEventListener?.("change", changed);
-    window.removeEventListener("storage", onStorage);
-  };
+function setPreference(choice: ThemePreference) {
+  try {
+    localStorage.setItem(STORAGE_KEY, choice);
+    unsaved = undefined;
+  } catch {
+    unsaved = choice;
+  }
+  apply();
 }
 
-function snapshot() {
-  return `${readThemePreference()}:${document.documentElement.dataset.theme ?? resolveTheme()}`;
+function storageChanged(event: StorageEvent) {
+  if (event.key === STORAGE_KEY || event.key === null) apply();
+}
+
+function subscribe(listener: () => void) {
+  if (!listeners.size) {
+    system?.addEventListener("change", apply);
+    window.addEventListener("storage", storageChanged);
+    apply();
+  }
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size) return;
+    system?.removeEventListener("change", apply);
+    window.removeEventListener("storage", storageChanged);
+  };
 }
 
 export function useTheme() {
-  const [preference, theme] = useSyncExternalStore(subscribe, snapshot).split(":") as [
-    ThemePreference,
-    Theme,
-  ];
-  return { preference, theme, setPreference: setThemePreference };
+  const choice = useSyncExternalStore(subscribe, preference);
+  const theme = useSyncExternalStore(subscribe, () => resolved(preference()));
+  return { preference: choice, theme, setPreference };
 }

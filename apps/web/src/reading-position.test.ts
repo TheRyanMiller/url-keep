@@ -1,0 +1,71 @@
+// @vitest-environment jsdom
+import { cleanup, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { bindPrivateStorage } from "./offline/db";
+import { readPositions, useReadingPosition } from "./reading-position";
+
+beforeEach(() => {
+  localStorage.clear();
+  bindPrivateStorage("test");
+  vi.stubGlobal("scrollTo", vi.fn());
+  vi.spyOn(document.documentElement, "scrollHeight", "get").mockReturnValue(window.innerHeight + 1000);
+});
+
+afterEach(() => {
+  cleanup();
+  bindPrivateStorage(null);
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function scroll(top: number) {
+  vi.stubGlobal("scrollY", top);
+  window.dispatchEvent(new Event("scroll"));
+}
+
+it("resumes the exact article, starts a replacement at the top and forgets finished copies", () => {
+  const reader = renderHook((id) => useReadingPosition(id, ""), { initialProps: "one" });
+  scroll(350);
+  reader.rerender("replacement");
+  expect(window.scrollTo).toHaveBeenLastCalledWith(0, 0);
+  expect(readPositions()).toEqual({ one: 0.35 });
+  reader.rerender("one");
+  expect(window.scrollTo).toHaveBeenLastCalledWith(0, 350);
+  scroll(995);
+  reader.unmount();
+  expect(readPositions()).toEqual({});
+});
+
+it("does not write pending progress after sign-out or an account change", () => {
+  const reader = renderHook(() => useReadingPosition("private", ""));
+  scroll(350);
+  bindPrivateStorage("other");
+  reader.unmount();
+  expect(localStorage.length).toBe(0);
+});
+
+it("flushes on pagehide without overwriting a later position from another tab", () => {
+  const reader = renderHook(() => useReadingPosition("story", ""));
+  scroll(520);
+  window.dispatchEvent(new Event("pagehide"));
+  expect(readPositions()).toEqual({ story: 0.52 });
+  localStorage.setItem("url_keep_reading:test", JSON.stringify({ story: 0.7 }));
+  reader.unmount();
+  expect(readPositions()).toEqual({ story: 0.7 });
+});
+
+it("discards invalid positions and keeps only the 300 most recent articles", () => {
+  const entries = Array.from({ length: 300 }, (_, i) => ["article-" + i, 0.5]);
+  localStorage.setItem(
+    "url_keep_reading:test",
+    JSON.stringify({ ...Object.fromEntries(entries), invalid: null, pastEnd: 2 }),
+  );
+  const reader = renderHook(() => useReadingPosition("new", ""));
+  scroll(600);
+  reader.unmount();
+  const positions = readPositions();
+  expect(Object.keys(positions)).toHaveLength(300);
+  expect(positions["article-0"]).toBeUndefined();
+  expect(positions["article-1"]).toBe(0.5);
+  expect(positions.new).toBe(0.6);
+});

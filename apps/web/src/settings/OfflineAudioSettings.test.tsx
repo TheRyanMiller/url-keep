@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { getAudioSettings, updateAudioSettings } from "../audio/offline-audio";
 import { OfflineAudioSettings } from "./OfflineAudioSettings";
 
 vi.mock("../audio/offline-audio", () => ({
@@ -15,7 +16,26 @@ vi.mock("../audio/offline-audio", () => ({
   updateAudioSettings: vi.fn(),
 }));
 
+afterEach(cleanup);
+
 describe("offline audio settings", () => {
+  it("reports storage failures and restores the saved controls", async () => {
+    vi.mocked(updateAudioSettings).mockRejectedValueOnce(new Error("unavailable"));
+    render(<OfflineAudioSettings />);
+    const toggle = await screen.findByRole("switch");
+    fireEvent.click(toggle);
+    expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t update audio storage");
+    expect(toggle).toBeChecked();
+    expect(toggle).toBeEnabled();
+  });
+
+  it("does not leave a failed first load spinning", async () => {
+    vi.mocked(getAudioSettings).mockRejectedValueOnce(new Error("unavailable"));
+    render(<OfflineAudioSettings />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t read audio storage");
+    expect(screen.queryByRole("switch")).toBeNull();
+  });
+
   it("keeps the explanation of requested audio behind an info tip", async () => {
     render(<OfflineAudioSettings />);
     const explanation =

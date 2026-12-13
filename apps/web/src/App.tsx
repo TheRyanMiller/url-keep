@@ -111,6 +111,7 @@ function LoginPage() {
         </label>
         <PasswordField
           autoComplete={usingCode ? "new-password" : "current-password"}
+          key={usingCode ? "new" : "current"}
           label={usingCode ? "new password" : "password"}
           minLength={usingCode ? PASSWORD_MIN_LENGTH : 1}
           name="password"
@@ -137,8 +138,10 @@ function LoginPage() {
           <button
             type="button"
             className="text-action"
+            disabled={busy}
             onClick={() => {
               setUsingCode(!usingCode);
+              setCode("");
               setPassword("");
               setError(null);
             }}
@@ -156,8 +159,7 @@ function AppRoutes() {
   const previous = useRef(pathname);
 
   useLayoutEffect(() => {
-    const withinLibrary =
-      libraryPaths.includes(previous.current) && libraryPaths.includes(pathname);
+    const withinLibrary = libraryPaths.includes(previous.current) && libraryPaths.includes(pathname);
     if (!withinLibrary) window.scrollTo(0, 0);
     previous.current = pathname;
   }, [pathname]);

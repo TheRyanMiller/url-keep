@@ -1,6 +1,15 @@
 import { activeScope } from "../offline/db";
+import { useDismiss } from "../ui";
 import { Check, Pause, Play, RotateCcw, RotateCw, Volume2 } from "lucide-react";
-import { useContext, useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import {
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { createPortal } from "react-dom";
 import { ReaderDockContext } from "./dock";
 
@@ -83,7 +92,8 @@ export function AudioPlayer({
   const speedButtonRef = useRef<HTMLButtonElement | null>(null);
   const playerId = useId();
   const speedOptionsId = useId();
-  const positionKey = `url_keep_audio_position:${activeScope() ?? "anonymous"}:${identity}`;
+  const scope = activeScope();
+  const positionKey = `url_keep_audio_position:${scope}:${identity}`;
 
   function clearStoredPosition() {
     try {
@@ -95,7 +105,14 @@ export function AudioPlayer({
 
   function persistPosition(force = false) {
     const audio = audioRef.current;
-    if (!audio || !Number.isFinite(audio.currentTime)) return;
+    if (
+      !audio ||
+      !scope ||
+      scope !== activeScope() ||
+      !restoredPositionRef.current ||
+      !Number.isFinite(audio.currentTime)
+    )
+      return;
     if (audio.currentTime <= 0.5) {
       clearStoredPosition();
       lastSavedTimeRef.current = 0;
@@ -127,7 +144,14 @@ export function AudioPlayer({
   }
 
   function restorePosition(audio: HTMLAudioElement) {
-    if (restoredPositionRef.current) return;
+    if (
+      !scope ||
+      scope !== activeScope() ||
+      restoredPositionRef.current ||
+      !Number.isFinite(audio.duration) ||
+      audio.duration <= 0
+    )
+      return;
     restoredPositionRef.current = true;
     try {
       const stored = JSON.parse(window.localStorage.getItem(positionKey) ?? "null") as {
@@ -226,27 +250,13 @@ export function AudioPlayer({
     void playAudio("Ready—press play.");
   }, [playOnMount]);
 
-  useEffect(() => {
-    if (!speedMenuOpen) return;
-    const closeFromPointer = (event: PointerEvent) => {
-      if (event.target instanceof Node && !speedControlRef.current?.contains(event.target))
-        setSpeedMenuOpen(false);
-    };
-    const closeFromKeyboard = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setSpeedMenuOpen(false);
-        speedButtonRef.current?.focus();
-      }
-    };
-    window.addEventListener("pointerdown", closeFromPointer);
-    window.addEventListener("keydown", closeFromKeyboard);
-    return () => {
-      window.removeEventListener("pointerdown", closeFromPointer);
-      window.removeEventListener("keydown", closeFromKeyboard);
-    };
-  }, [speedMenuOpen]);
+  useDismiss(speedMenuOpen, speedControlRef, (reason) => {
+    setSpeedMenuOpen(false);
+    if (reason === "escape") speedButtonRef.current?.focus();
+  });
 
-  useEffect(() => {
+  // Save before React detaches the audio ref when leaving the reader.
+  useLayoutEffect(() => {
     const savePosition = () => persistPosition(true);
     window.addEventListener("pagehide", savePosition);
     return () => {
@@ -470,6 +480,7 @@ export function AudioPlayer({
         onDurationChange={(event) => {
           const next = Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0;
           setDuration(next);
+          restorePosition(event.currentTarget);
         }}
         onEnded={() => {
           setPlaying(false);

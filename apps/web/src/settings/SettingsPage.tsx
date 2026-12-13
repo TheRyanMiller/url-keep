@@ -1,4 +1,4 @@
-import { PASSWORD_MIN_LENGTH, type TokenItem } from "@url-keep/shared";
+import { PASSWORD_MIN_LENGTH, type CreateTokenResponse, type TokenItem } from "@url-keep/shared";
 import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
 import { haptic } from "../haptics";
 import { useAuth, useOffline } from "../session";
@@ -38,7 +38,7 @@ function Account() {
 
   const onSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || !online) return;
     setError(null);
 
     if (newPassword !== confirmPassword) {
@@ -69,6 +69,7 @@ function Account() {
         <div className="inline-actions">
           <button
             aria-expanded={editing}
+            disabled={busy}
             className="button button-secondary button-small"
             onClick={() => {
               setEditing((value) => !value);
@@ -83,6 +84,7 @@ function Account() {
           </button>
           <button
             className="button button-secondary button-small"
+            disabled={busy}
             onClick={() => void auth.logout()}
             type="button"
           >
@@ -93,8 +95,8 @@ function Account() {
       {editing ? (
         <form className="settings-form" onSubmit={onSubmit}>
           <p className="settings-note">
-            At least {PASSWORD_MIN_LENGTH} characters. Changing it signs out every device and
-            revokes all tokens.
+            At least {PASSWORD_MIN_LENGTH} characters. Changing it signs out every device and revokes
+            all tokens.
           </p>
           <PasswordField
             autoComplete="current-password"
@@ -136,11 +138,11 @@ function Account() {
 }
 
 function TokenRow({
-  online,
+  disabled,
   token,
   onRevoke,
 }: {
-  online: boolean;
+  disabled: boolean;
   token: TokenItem;
   onRevoke: (id: string) => void;
 }) {
@@ -159,7 +161,7 @@ function TokenRow({
       ) : (
         <ConfirmButton
           confirmLabel="confirm revoke"
-          disabled={!online}
+          disabled={disabled}
           label="revoke"
           onConfirm={() => onRevoke(token.id)}
           subject={token.name}
@@ -173,56 +175,64 @@ function AccessTokens() {
   const auth = useAuth();
   const { online } = useOffline();
   const [open, setOpen] = useState(false);
-  const [tokens, setTokens] = useState<TokenItem[]>([]);
+  const [tokens, setTokens] = useState<TokenItem[] | null>(null);
   const [kind, setKind] = useState<"read" | "save">("save");
   const [name, setName] = useState("");
-  const [created, setCreated] = useState<string | null>(null);
+  const [created, setCreated] = useState<CreateTokenResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
-
-  const load = async () => {
-    if (!online) return;
-    try {
-      const response = await auth.client.listTokens();
-      setTokens(response.items);
-    } catch (caught) {
-      setError(formatError(caught, "load failed"));
-    }
-  };
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    void load();
-  }, [online]);
+    if (!online || !open) return;
+    let active = true;
+    setError(null);
+    setTokens(null);
+    void auth.client.listTokens().then(
+      ({ items }) => {
+        if (active) setTokens(items);
+      },
+      (caught) => {
+        if (active) setError(formatError(caught, "load failed"));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [auth.client, online, open]);
 
   const onCreate = async (event: FormEvent) => {
     event.preventDefault();
-    if (creating) return;
+    if (busy || created || !online || !tokens) return;
     setError(null);
-    setCreating(true);
+    setBusy(true);
     try {
       const response = await auth.client.createToken({ name, kind });
-      setCreated(response.token);
+      setCreated(response);
+      setTokens([...tokens, response.item]);
       setName("");
       haptic("success");
-      await load();
     } catch (caught) {
       haptic("error");
       setError(formatError(caught, "create failed"));
     } finally {
-      setCreating(false);
+      setBusy(false);
     }
   };
 
   const onRevoke = async (id: string) => {
+    if (busy || !online || !tokens) return;
+    setBusy(true);
     setError(null);
     try {
       await auth.client.revokeToken(id);
-      setCreated(null);
+      setTokens(tokens.filter((token) => token.id !== id));
+      if (created?.item.id === id) setCreated(null);
       toast("revoked");
-      await load();
     } catch (caught) {
       haptic("error");
       setError(formatError(caught, "revoke failed"));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -234,11 +244,11 @@ function AccessTokens() {
       {created ? (
         <div className="secret-output" role="status">
           <p className="settings-note">Copy this token now. It is shown once.</p>
-          <code>{created}</code>
+          <code>{created.token}</code>
           <div className="inline-actions">
             <button
               className="button button-small"
-              onClick={() => void copyWithToast(created, "token copied")}
+              onClick={() => void copyWithToast(created.token, "token copied")}
               type="button"
             >
               copy token
@@ -262,19 +272,26 @@ function AccessTokens() {
         <button
           aria-expanded={open}
           className="button button-secondary button-small"
-          onClick={() => setOpen((value) => !value)}
+          disabled={busy || (!open && !online)}
+          onClick={() => {
+            setOpen(!open);
+            setCreated(null);
+            setTokens(null);
+            setError(null);
+          }}
           type="button"
         >
-          {open ? "close token manager" : `manage tokens (${tokens.length})`}
+          {open ? "close token manager" : "manage tokens"}
         </button>
       </div>
-      {open ? (
+      {open && tokens ? (
         <>
           <form className="settings-form" onSubmit={onCreate}>
             <div className="settings-form-row">
               <label className="field">
                 <span>token name</span>
                 <input
+                  disabled={busy || !online}
                   maxLength={80}
                   onChange={(event) => setName(event.target.value)}
                   placeholder="e.g. import script"
@@ -285,6 +302,7 @@ function AccessTokens() {
               <label className="field">
                 <span>permission</span>
                 <select
+                  disabled={busy || !online}
                   onChange={(event) => setKind(event.target.value === "save" ? "save" : "read")}
                   value={kind}
                 >
@@ -294,7 +312,7 @@ function AccessTokens() {
               </label>
               <button
                 className="button button-secondary"
-                disabled={!online || creating || !name.trim()}
+                disabled={!online || busy || !!created || !name.trim()}
                 type="submit"
               >
                 create token
@@ -306,7 +324,7 @@ function AccessTokens() {
               {tokens.map((token) => (
                 <TokenRow
                   key={token.id}
-                  online={online}
+                  disabled={!online || busy}
                   onRevoke={(id) => void onRevoke(id)}
                   token={token}
                 />
@@ -314,6 +332,8 @@ function AccessTokens() {
             </ul>
           ) : null}
         </>
+      ) : open && online && !error ? (
+        <p role="status">loading tokens…</p>
       ) : null}
     </Section>
   );

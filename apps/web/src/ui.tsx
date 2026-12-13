@@ -1,6 +1,6 @@
 import { ApiError } from "@url-keep/api-client";
 import { ArrowLeft, Info, Plus, RefreshCw, Settings, X } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import {
   useEffect,
   useId,
@@ -27,14 +27,14 @@ export async function copyToClipboard(value: string) {
   input.setAttribute("readonly", "");
   input.style.position = "absolute";
   input.style.left = "-9999px";
-  document.body.append(input);
-  input.select();
-
-  const copied = document.execCommand("copy");
-  input.remove();
-
-  if (!copied) {
-    throw new Error("copy failed");
+  const focused = document.activeElement;
+  (document.querySelector("dialog[open]") ?? document.body).append(input);
+  try {
+    input.select();
+    if (!document.execCommand("copy")) throw new Error("copy failed");
+  } finally {
+    input.remove();
+    if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
   }
 }
 
@@ -60,7 +60,11 @@ function useStandaloneMode() {
   return standalone;
 }
 
-export function StandaloneControls({ reload = () => window.location.reload() }: { reload?: () => void }) {
+export function StandaloneControls({
+  reload = () => window.location.reload(),
+}: {
+  reload?: () => void;
+}) {
   if (!useStandaloneMode()) return null;
   return (
     <span className="standalone-controls">
@@ -111,6 +115,7 @@ export function BrandLogo() {
 
 export function PageHeader({ back }: { back?: boolean }) {
   const { online } = useOffline();
+  const { search } = useLocation();
   return (
     <header className="page-header">
       <BrandLogo />
@@ -123,7 +128,12 @@ export function PageHeader({ back }: { back?: boolean }) {
           </Link>
         ) : (
           <>
-            <Link className="button" data-haptic="light" state={{ modal: true }} to="/add">
+            <Link
+              className="button"
+              data-haptic="light"
+              state={{ modal: true }}
+              to={{ pathname: "/add", search }}
+            >
               <Plus aria-hidden="true" size={16} /> add url
             </Link>
             <Link
@@ -276,15 +286,7 @@ export function Dialog({
  * Detail that would crowd the page, kept one tap, hover or focus away. The text
  * stays in the document while closed, so a control can name it in aria-describedby.
  */
-export function InfoTip({
-  id,
-  label,
-  children,
-}: {
-  id?: string;
-  label: string;
-  children: ReactNode;
-}) {
+export function InfoTip({ id, label, children }: { id?: string; label: string; children: ReactNode }) {
   const [hovered, setHovered] = useState(false);
   const [pinned, setPinned] = useState(false);
   const open = hovered || pinned;
@@ -372,12 +374,14 @@ export function Switch({
 }
 
 export function Segmented<Value extends string>({
+  disabled,
   label,
   options,
   value,
   onChange,
 }: {
   label: string;
+  disabled?: boolean;
   options: ReadonlyArray<{ value: Value; label: ReactNode; name?: string }>;
   value: Value;
   onChange: (value: Value) => void;
@@ -389,6 +393,7 @@ export function Segmented<Value extends string>({
           aria-label={option.name}
           aria-pressed={option.value === value}
           data-haptic="selection"
+          disabled={disabled}
           key={option.value}
           onClick={() => onChange(option.value)}
           type="button"
@@ -405,11 +410,12 @@ export function PasswordField({
   ...input
 }: { label: string } & Omit<InputHTMLAttributes<HTMLInputElement>, "type">) {
   const [visible, setVisible] = useState(false);
+  const id = useId();
   return (
-    <label className="field">
-      <span>{label}</span>
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
       <span className="input-affix">
-        <input {...input} type={visible ? "text" : "password"} />
+        <input {...input} id={id} type={visible ? "text" : "password"} />
         <button
           aria-label={visible ? "hide password" : "show password"}
           aria-pressed={visible}
@@ -420,6 +426,6 @@ export function PasswordField({
           {visible ? "hide" : "show"}
         </button>
       </span>
-    </label>
+    </div>
   );
 }

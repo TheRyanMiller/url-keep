@@ -256,7 +256,7 @@ textarea:focus-visible {
   min-width: 0;
 }
 
-.field > span:first-child {
+.field > :first-child {
   color: var(--muted);
   font-size: var(--text-sm);
   line-height: 1.6;
@@ -725,10 +725,6 @@ textarea:focus-visible {
   transform: translateX(-50%);
 }
 
-.toast-region > [role="status"] {
-  display: contents;
-}
-
 .toast {
   display: flex;
   align-items: center;
@@ -739,7 +735,6 @@ textarea:focus-visible {
   font-size: var(--text-sm);
   line-height: 1.45;
   overflow-wrap: anywhere;
-  pointer-events: auto;
   animation: rise-in var(--base) var(--ease-out);
 }
 
@@ -747,16 +742,14 @@ textarea:focus-visible {
   animation: fade-out 140ms ease-in forwards;
 }
 
-.toast-action {
-  flex: none;
-  min-height: 28px;
-  font-weight: 600;
-  text-decoration: underline;
-  text-underline-offset: 4px;
-}
-
-.toast-action:active {
-  opacity: 0.6;
+.sync-notice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: calc(8px + env(safe-area-inset-top)) var(--gutter) 8px;
+  border-bottom: 1px solid var(--subtle-border);
+  font-size: var(--text-sm);
 }
 
 /* ── Dialog ─────────────────────────────────────────────────────────────── */
@@ -1137,11 +1130,6 @@ a.bookmark-link:active {
 .row-menu {
   position: relative;
   margin-right: -10px;
-}
-
-.bookmark-row > .error {
-  grid-column: 1 / -1;
-  padding-bottom: 12px;
 }
 
 @media (hover: hover) {
@@ -1754,10 +1742,6 @@ a.bookmark-link:active {
   flex-wrap: wrap;
 }
 
-.setting-row-plain {
-  min-height: 0;
-}
-
 .setting-value {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -1867,10 +1851,6 @@ a.bookmark-link:active {
 .token-copy small {
   color: var(--muted);
   font-size: var(--text-xs);
-}
-
-.token-row .icon-button {
-  margin-right: -10px;
 }
 
 .token-row .button {

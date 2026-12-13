@@ -3,26 +3,16 @@ import {
   toReadableBookmarkUrl,
   type ExtractionStatus,
   type ArticleFailureCode,
-  type Bookmark,
   type PublicShareArticle,
 } from "@url-keep/shared";
 import { ArrowLeft, ArrowUpRight, Moon, Share2, Sun } from "lucide-react";
-import {
-  lazy,
-  Suspense,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { sanitizeArticleHtml } from "./article-sanitize";
 import { ReaderDockContext } from "./audio/dock";
 import type { OfflineArticle } from "./offline/db";
 import { shareLink } from "./pwa";
-import { currentScrollRatio, getReadingPosition, saveReadingPosition } from "./reading-position";
+import { useReadingPosition } from "./reading-position";
 import { API_ORIGIN, useAuth, useOffline } from "./session";
 import { ShareDialog } from "./ShareDialog";
 import { useTheme } from "./theme";
@@ -42,7 +32,6 @@ const ArticleAudio = lazy(() =>
 );
 
 const READER_TEXT_SIZE_KEY = "url_keep_reader_text_size";
-const POSITION_SAVE_DELAY_MS = 400;
 type ReaderTextSize = "s" | "m" | "l";
 
 type ReaderLocationState = {
@@ -381,13 +370,16 @@ export function ReaderDocument({
 }
 
 export function ReaderPage() {
+  const { id } = useParams();
+  return id ? <Reader key={id} id={id} /> : null;
+}
+
+function Reader({ id }: { id: string }) {
   const auth = useAuth();
   const offline = useOffline();
-  const { id } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
   const state = (location.state as ReaderLocationState | null) ?? null;
-  const [bookmark, setBookmark] = useState<Bookmark | null>(null);
   const [article, setArticle] = useState<OfflineArticle | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -397,31 +389,20 @@ export function ReaderPage() {
     let active = true;
 
     const load = async () => {
-      if (!id) {
-        setError("bookmark not found");
-        setLoading(false);
-        return;
-      }
-
       setError(null);
       try {
-        const [current, cached] = await Promise.all([
-          offline.manager.getBookmark(id),
-          offline.manager.getArticle(id),
-        ]);
+        let content = await offline.manager.getArticle(id);
         if (!active) return;
-        if (!current || !cached) {
+        if (!content) {
           if (!offline.initialized) return;
           throw new Error("article not found");
         }
-        setBookmark(current);
-        let content = cached;
         if (content.status === "complete" && !content.content_html) {
           if (!offline.online) throw new Error("article not available offline");
           await offline.manager.hydrateArticle(content.id);
-          const hydrated = await offline.manager.getArticle(id);
-          if (!hydrated?.content_html) throw new Error("article content is not available");
-          content = hydrated;
+          content = await offline.manager.getArticle(id);
+          if (!content?.content_html) throw new Error("article content is not available");
+          void offline.manager.reportCoverage();
         }
         if (active) {
           setArticle(content);
@@ -443,35 +424,9 @@ export function ReaderPage() {
     };
   }, [id, offline.initialized, offline.manager, offline.online, offline.syncVersion]);
 
-  // Reopen an article where it was left. A layout effect, so the listener is gone
-  // before the next page resets the scroll position.
-  const readable = Boolean(bookmark && bookmark.id === id && article?.content_html);
-  useLayoutEffect(() => {
-    if (!id || !readable) return;
-    const stored = location.hash ? null : getReadingPosition(id);
-    if (stored !== null) {
-      const range = document.documentElement.scrollHeight - window.innerHeight;
-      window.scrollTo(0, Math.round(stored * range));
-    }
-    let latest: number | null = null;
-    let timer = 0;
-    const persist = () => {
-      timer = 0;
-      if (latest !== null) saveReadingPosition(id, latest);
-    };
-    const onScroll = () => {
-      latest = currentScrollRatio();
-      if (!timer) timer = window.setTimeout(persist, POSITION_SAVE_DELAY_MS);
-    };
-    window.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("pagehide", persist);
-    return () => {
-      window.removeEventListener("scroll", onScroll);
-      window.removeEventListener("pagehide", persist);
-      window.clearTimeout(timer);
-      persist();
-    };
-  }, [id, readable]);
+  useReadingPosition(article?.content_html ? article.id : undefined, location.hash);
+  const bookmark = article?.bookmark;
+  const title = bookmark?.title_source === "user" ? bookmark.title : article?.title;
 
   const back = (
     <Link
@@ -500,23 +455,21 @@ export function ReaderPage() {
       {(loading || error) && (
         <>
           <header className="page-header reader-page-header">{back}</header>
-          <p role={error ? "alert" : "status"} className={error ? "error reader-status" : "muted reader-status"}>
+          <p
+            role={error ? "alert" : "status"}
+            className={error ? "error reader-status" : "muted reader-status"}
+          >
             {error ?? "loading article…"}
           </p>
         </>
       )}
-      {sharing && bookmark && (
-        <ShareDialog
-          articleId={article?.id ?? null}
-          bookmark={bookmark}
-          onClose={() => setSharing(false)}
-        />
+      {sharing && bookmark && article && (
+        <ShareDialog articleId={article.id} bookmark={bookmark} onClose={() => setSharing(false)} />
       )}
-      {bookmark && bookmark.id === id && article ? (
+      {bookmark && article ? (
         <ReaderDocument
           audioControl={
             auth.instance.capabilities.narration &&
-            article?.id &&
             article.status === "complete" &&
             article.content_html ? (
               <Suspense fallback={null}>
@@ -528,15 +481,15 @@ export function ReaderPage() {
                   initialNarration={article.narration}
                   key={article.id}
                   reveal={location.hash === "#audio"}
-                  title={article.title ?? bookmark.title}
+                  title={title ?? bookmark.title}
                 />
               </Suspense>
             ) : null
           }
-          author={article?.author}
-          contentHtml={article?.content_html}
-          extractionError={article?.failure_code}
-          extractionStatus={article?.status ?? "pending"}
+          author={article.author}
+          contentHtml={article.content_html}
+          extractionError={article.failure_code}
+          extractionStatus={article.status}
           header={
             <>
               {back}
@@ -544,7 +497,7 @@ export function ReaderPage() {
             </>
           }
           imageUrl={bookmark.image_url}
-          publishedDate={article?.published_date}
+          publishedDate={article.published_date}
           shareAction={{
             busy: false,
             onClick: () => setSharing(true),
@@ -552,11 +505,8 @@ export function ReaderPage() {
           siteName={bookmark.site_name}
           sourceAvailable={offline.online}
           sourceUrl={bookmark.url}
-          // A title the reader typed wins over the one found on the page.
-          title={
-            bookmark.title_source === "user" ? bookmark.title : (article?.title ?? bookmark.title)
-          }
-          wordCount={article?.word_count}
+          title={title ?? bookmark.title}
+          wordCount={article.word_count}
         />
       ) : null}
     </div>
@@ -643,7 +593,10 @@ export function PublicSharePage() {
           <header className="page-header reader-page-header">
             <BrandLogo />
           </header>
-          <p role={error ? "alert" : "status"} className={error ? "error reader-status" : "muted reader-status"}>
+          <p
+            role={error ? "alert" : "status"}
+            className={error ? "error reader-status" : "muted reader-status"}
+          >
             {error ?? "loading article…"}
           </p>
         </>

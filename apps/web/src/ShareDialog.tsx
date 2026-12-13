@@ -19,7 +19,8 @@ export function ShareDialog({
   const { online } = useOffline();
   const [url, setUrl] = useState<string | null>(null);
   const [status, setStatus] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [check, setCheck] = useState<"loading" | "ready" | "failed">("loading");
+  const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [reviewedId] = useState(articleId);
   const canPublish =
@@ -31,22 +32,22 @@ export function ShareDialog({
   useEffect(() => {
     if (!canPublish) return;
     let active = true;
-    setLoading(true);
+    setCheck("loading");
+    setUrl(null);
     void client
       .getBookmarkShare(bookmark.id)
       .then(({ item }) => {
-        if (active) setUrl(item.share_url);
+        if (!active) return;
+        setUrl(item.share_url);
+        setCheck("ready");
       })
       .catch(() => {
-        if (active) setStatus("couldn’t check reader link");
-      })
-      .finally(() => {
-        if (active) setLoading(false);
+        if (active) setCheck("failed");
       });
     return () => {
       active = false;
     };
-  }, [bookmark.id, canPublish, client]);
+  }, [bookmark.id, canPublish, client, attempt]);
 
   async function publish(enable: boolean) {
     setBusy(true);
@@ -106,8 +107,15 @@ export function ShareDialog({
           <p className="muted">
             Anyone with this link can read your saved copy, including subscriber-only text.
           </p>
-          {loading ? (
+          {check === "loading" ? (
             <span className="muted">checking…</span>
+          ) : check === "failed" ? (
+            <div className="inline-actions" role="alert">
+              <span className="error">couldn’t check reader link</span>
+              <button className="text-action" type="button" onClick={() => setAttempt(attempt + 1)}>
+                retry
+              </button>
+            </div>
           ) : url ? (
             <>
               <input

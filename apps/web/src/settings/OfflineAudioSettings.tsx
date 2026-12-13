@@ -19,30 +19,64 @@ export function OfflineAudioSettings() {
   const [usage, setUsage] = useState({ bytes: 0, count: 0 });
   const limitId = useId();
 
-  const refresh = async () => {
-    setSettings(await getAudioSettings());
-    setUsage(await getOfflineAudioUsage());
-  };
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
+
+  async function refresh() {
+    try {
+      const [next, usage] = await Promise.all([getAudioSettings(), getOfflineAudioUsage()]);
+      setSettings(next);
+      setUsage(usage);
+    } catch {
+      setError("couldn’t read audio storage");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function change(action: () => Promise<unknown>) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+    } catch {
+      setError("couldn’t update audio storage");
+    }
+    await refresh();
+  }
 
   useEffect(() => {
     void refresh();
   }, []);
 
-  if (!settings) return <Section busy title="offline audio" />;
+  if (!settings)
+    return (
+      <Section busy={busy} title="offline audio">
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
+      </Section>
+    );
   return (
     <Section
       info="Generating audio sends the article text to the narration provider, which stores the recording."
       title="offline audio"
     >
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
       <SettingSwitch
+        disabled={busy}
         about="About offline audio storage"
         checked={settings.enabled}
         description="Requested narration downloads to this device for offline listening and counts toward the storage limit below."
         label="keep requested audio on this device"
-        onChange={async (enabled) => {
-          setSettings(await updateAudioSettings({ enabled }));
-          await refresh();
-        }}
+        onChange={(enabled) => void change(() => updateAudioSettings({ enabled }))}
       />
       <div className="setting-row">
         <span className="setting-copy">
@@ -55,9 +89,10 @@ export function OfflineAudioSettings() {
           aria-describedby={`${limitId}-usage`}
           id={limitId}
           value={settings.byte_limit}
-          onChange={async (event) => {
-            setSettings(await updateAudioSettings({ byte_limit: Number(event.target.value) }));
-            await refresh();
+          disabled={busy}
+          onChange={(event) => {
+            const byte_limit = Number(event.target.value);
+            void change(() => updateAudioSettings({ byte_limit }));
           }}
         >
           {OFFLINE_AUDIO_LIMITS.map((limit) => (
@@ -72,11 +107,13 @@ export function OfflineAudioSettings() {
           <ConfirmButton
             confirmLabel="confirm clear"
             label="clear audio"
-            onConfirm={async () => {
-              await clearOfflineAudio();
-              await refresh();
-              toast("audio cleared");
-            }}
+            disabled={busy}
+            onConfirm={() =>
+              void change(async () => {
+                await clearOfflineAudio();
+                toast("audio cleared");
+              })
+            }
           />
         </div>
       ) : null}

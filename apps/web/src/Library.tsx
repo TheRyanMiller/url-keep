@@ -1,4 +1,9 @@
-import { classifyBookmarkUrl, toReadableBookmarkUrl, type Bookmark } from "@url-keep/shared";
+import {
+  ARTICLE_TITLE_MAX_CHARS,
+  classifyBookmarkUrl,
+  toReadableBookmarkUrl,
+  type Bookmark,
+} from "@url-keep/shared";
 import {
   ArrowUpRight,
   Ellipsis,
@@ -94,7 +99,7 @@ function RenameDialog({ bookmark, onClose }: { bookmark: Bookmark; onClose: () =
   const next = title.trim().replace(/\s+/g, " ");
 
   async function save() {
-    if (busy || !next) return;
+    if (busy || !offline.online || !next) return;
     if (next === bookmark.title) {
       onClose();
       return;
@@ -127,7 +132,7 @@ function RenameDialog({ bookmark, onClose }: { bookmark: Bookmark; onClose: () =
           <textarea
             data-autofocus
             disabled={busy}
-            maxLength={300}
+            maxLength={ARTICLE_TITLE_MAX_CHARS}
             onChange={(event) => setTitle(event.target.value)}
             onFocus={(event) => {
               const end = event.currentTarget.value.length;
@@ -135,7 +140,7 @@ function RenameDialog({ bookmark, onClose }: { bookmark: Bookmark; onClose: () =
             }}
             onKeyDown={(event) => {
               // A title is one line, so Return saves.
-              if (event.key === "Enter") {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 void save();
               }
@@ -383,25 +388,27 @@ export function Library() {
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const search = useRef<HTMLInputElement>(null);
-  const sentinel = useRef<HTMLDivElement>(null);
+  const sentinel = useRef<HTMLButtonElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const state = location.state as LibraryLocationState;
   const shared = location.pathname === "/save";
   const composing = shared || location.pathname === "/add";
   const activeTab = tabs.find((tab) => tab === params.get("tab")) ?? "all";
-  const query = composing ? "" : (params.get("q") ?? "");
+  const query = shared ? "" : (params.get("q") ?? "");
   const needle = query.trim().toLowerCase();
   const matches = useMemo(
     () =>
       needle
-        ? bookmarks.filter((b) => [b.title, b.url, b.site_name].join(" ").toLowerCase().includes(needle))
+        ? bookmarks.filter((b) =>
+            [b.title, b.url, b.site_name].join(" ").toLowerCase().includes(needle),
+          )
         : bookmarks,
     [bookmarks, needle],
   );
   const filtered = activeTab === "all" ? matches : matches.filter((b) => b.bucket === activeTab);
   const pending = loading || !offline.initialized;
   const preparing = bookmarks.some((item) => item.extraction_status === "pending");
-  const positions = useMemo(() => readPositions(), [location.key, offline.syncVersion]);
+  const [positions] = useState(readPositions);
 
   // The page count belongs to one view of the list and starts over when it changes.
   const view = activeTab + "\n" + needle;
@@ -491,7 +498,7 @@ export function Library() {
       const url = sharedUrl(new URLSearchParams({ text: event.clipboardData?.getData("text") ?? "" }));
       if (!url) return;
       event.preventDefault();
-      navigate("/add", { state: { modal: true, url } });
+      navigate({ pathname: "/add", search: location.search }, { state: { modal: true, url } });
     }
 
     document.addEventListener("keydown", focusSearch);
@@ -500,7 +507,7 @@ export function Library() {
       document.removeEventListener("keydown", focusSearch);
       document.removeEventListener("paste", pasteLink);
     };
-  }, [navigate]);
+  }, [navigate, location.search]);
 
   function setQuery(value: string) {
     const next = new URLSearchParams(params);
@@ -547,7 +554,7 @@ export function Library() {
         <div className={`toolbar${searchOpen || query ? " searching" : ""}`}>
           <nav aria-label="bookmark filters" className="list-tabs">
             {tabs.map((tab) => {
-              const next = new URLSearchParams(composing ? undefined : params);
+              const next = new URLSearchParams(shared ? undefined : params);
               if (tab === "all") next.delete("tab");
               else next.set("tab", tab);
               const total =
@@ -577,7 +584,7 @@ export function Library() {
           >
             <Search aria-hidden="true" size={18} />
           </button>
-          <label className="search-field">
+          <div className="search-field">
             <Search aria-hidden="true" size={16} />
             <input
               ref={search}
@@ -612,7 +619,7 @@ export function Library() {
             ) : (
               <kbd>/</kbd>
             )}
-          </label>
+          </div>
         </div>
         {error && (
           <p className="error" role="alert">
@@ -625,7 +632,7 @@ export function Library() {
               key={bookmark.id}
               bookmark={bookmark}
               available={readable.has(bookmark.id)}
-              progress={positions[bookmark.id]?.ratio}
+              progress={bookmark.articleId ? positions[bookmark.articleId] : undefined}
               onRemember={() => {
                 lastListPosition = { key: location.key, top: window.scrollY, count };
               }}
@@ -637,7 +644,16 @@ export function Library() {
               onShare={() => setSharing(bookmark)}
             />
           ))}
-          {filtered.length > count && <div ref={sentinel} aria-hidden="true" />}
+          {filtered.length > count && (
+            <button
+              className="text-action"
+              onClick={() => setPage({ view, count: count + PAGE_SIZE })}
+              ref={sentinel}
+              type="button"
+            >
+              show more
+            </button>
+          )}
           {!error && filtered.length === 0 && (
             <div className="empty" role="status">
               {pending ? (
@@ -656,7 +672,11 @@ export function Library() {
                   <p>nothing saved yet</p>
                   {offline.online && (
                     <p>
-                      <Link className="text-action" state={{ modal: true }} to="/add">
+                      <Link
+                        className="text-action"
+                        state={{ modal: true }}
+                        to={"/add" + location.search}
+                      >
                         add a url
                       </Link>{" "}
                       or{" "}
@@ -673,6 +693,7 @@ export function Library() {
       </main>
       {composing && (
         <SaveDialog
+          key={location.key}
           initialTitle={shared ? params.get("title") : null}
           initialUrl={shared ? sharedUrl(params) : (state?.url ?? "")}
           onClose={closeCompose}

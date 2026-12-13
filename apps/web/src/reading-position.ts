@@ -1,51 +1,82 @@
-import { activeScope } from "./offline/db";
+import { useLayoutEffect } from "react";
+import {
+  activeScope,
+  getPrivateStorageGeneration,
+  isPrivateStorageGenerationCurrent,
+} from "./offline/db";
 
-// Where the reader left off in each article, kept on this device. Positions are a
-// fraction of the scrollable height so they survive a change of text size.
-type Positions = Record<string, { ratio: number; at: number }>;
-
+// Oldest first. An article ID identifies one exact copy, even after a re-save.
 const LIMIT = 300;
-const START = 0.03;
-const END = 0.97;
 
-function storageKey() {
-  return "url_keep_reading:" + (activeScope() ?? "anonymous");
+function inProgress(ratio: unknown): ratio is number {
+  return typeof ratio === "number" && ratio > 0.03 && ratio < 0.97;
 }
 
-export function readPositions(): Positions {
+export function readPositions(): Record<string, number> {
+  const scope = activeScope();
+  if (!scope) return {};
   try {
-    const value = JSON.parse(window.localStorage.getItem(storageKey()) ?? "{}") as unknown;
-    return value && typeof value === "object" && !Array.isArray(value) ? (value as Positions) : {};
+    const value = JSON.parse(localStorage.getItem("url_keep_reading:" + scope) ?? "{}");
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([, ratio]) => inProgress(ratio))
+        .slice(-LIMIT),
+    ) as Record<string, number>;
   } catch {
     return {};
   }
 }
 
-export function getReadingPosition(id: string): number | null {
-  const ratio = readPositions()[id]?.ratio;
-  return typeof ratio === "number" && ratio > START && ratio < END ? ratio : null;
-}
-
-/** Forgets a position at either end, so finished articles reopen from the top. */
-export function saveReadingPosition(id: string, ratio: number) {
+function savePosition(id: string, ratio: number) {
+  const scope = activeScope();
+  if (!scope) return;
+  const positions = readPositions();
+  delete positions[id];
+  if (inProgress(ratio)) positions[id] = ratio;
+  const recent = Object.entries(positions).slice(-LIMIT);
   try {
-    const positions = readPositions();
-    if (!Number.isFinite(ratio) || ratio <= START || ratio >= END) {
-      if (!(id in positions)) return;
-      delete positions[id];
-    } else {
-      positions[id] = { ratio: Math.round(ratio * 1000) / 1000, at: Date.now() };
-    }
-    const kept = Object.entries(positions)
-      .sort(([, a], [, b]) => b.at - a.at)
-      .slice(0, LIMIT);
-    window.localStorage.setItem(storageKey(), JSON.stringify(Object.fromEntries(kept)));
+    localStorage.setItem("url_keep_reading:" + scope, JSON.stringify(Object.fromEntries(recent)));
   } catch {
-    // Reading position is best effort.
+    // Reading works without local storage.
   }
 }
 
-export function currentScrollRatio() {
-  const range = document.documentElement.scrollHeight - window.innerHeight;
-  return range > 0 ? Math.min(1, Math.max(0, window.scrollY / range)) : 0;
+function scrollRange() {
+  return Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+}
+
+export function useReadingPosition(articleId: string | undefined, hash: string) {
+  useLayoutEffect(() => {
+    if (!articleId || !activeScope()) return;
+    const generation = getPrivateStorageGeneration();
+    if (!hash) window.scrollTo(0, Math.round((readPositions()[articleId] ?? 0) * scrollRange()));
+
+    let timer = 0;
+    let pending: number;
+    const flush = () => {
+      if (!timer) return;
+      window.clearTimeout(timer);
+      timer = 0;
+      if (isPrivateStorageGenerationCurrent(generation)) savePosition(articleId, pending);
+    };
+    const scroll = () => {
+      const range = scrollRange();
+      if (!range) return;
+      pending = window.scrollY / range;
+      if (!timer) timer = window.setTimeout(flush, 400);
+    };
+    const visibility = () => {
+      if (document.hidden) flush();
+    };
+    window.addEventListener("scroll", scroll, { passive: true });
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      window.removeEventListener("scroll", scroll);
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", visibility);
+      flush();
+    };
+  }, [articleId, hash]);
 }

@@ -6,7 +6,6 @@ import {
   getOfflineArticle,
   getPrivateStorageGeneration,
   isPrivateStorageGenerationCurrent,
-  getOfflineBookmark,
   getOfflineBookmarks,
   getOfflineSyncState,
   getReadyNarrations,
@@ -29,7 +28,7 @@ export class SyncManager {
     private readonly client: UrlKeepClient,
     private readonly onPartialCoverage: (partial: boolean) => void = () => {},
     private full = false,
-    private readonly onCoverage: (stored: number, total: number) => void = () => {},
+    private readonly onCoverage: (counts: { stored: number; total: number }) => void = () => {},
     private readonly audio = false,
   ) {}
   setFullLibrary(enabled: boolean) {
@@ -133,13 +132,23 @@ export class SyncManager {
       });
   }
 
+  async reportCoverage() {
+    if (!isPrivateStorageGenerationCurrent(this.generation)) return;
+    try {
+      const { stored, total } = await getBodyCoverage();
+      if (isPrivateStorageGenerationCurrent(this.generation)) this.onCoverage({ stored, total });
+    } catch {
+      this.onPartialCoverage(true);
+    }
+  }
+
   private async hydrateMissingBodies() {
-    const { missing, stored, total } = await getBodyCoverage(this.full);
+    const startedFull = this.full;
+    const { missing, stored, total } = await getBodyCoverage(startedFull ? Infinity : 20);
     if (!isPrivateStorageGenerationCurrent(this.generation)) return;
     let count = stored;
-    this.onCoverage(count, total);
+    this.onCoverage({ stored, total });
     this.onPartialCoverage(false);
-    const startedFull = this.full;
     let index = 0;
     let stop = false;
     await Promise.all(
@@ -153,21 +162,23 @@ export class SyncManager {
           const meta = missing[index++];
           try {
             await this.hydrateArticle(meta.id);
-            this.onCoverage(++count, total);
+            if (!isPrivateStorageGenerationCurrent(this.generation)) return;
+            this.onCoverage({ stored: ++count, total });
           } catch (caught) {
             this.onPartialCoverage(true);
-            if (quotaExceeded(caught)) {
-              this.onPartialCoverage(true);
+            if (
+              quotaExceeded(caught) ||
+              (caught instanceof ApiError && (caught.status === 0 || caught.status === 401))
+            )
               stop = true;
-            } else if (caught instanceof ApiError && caught.status === 401) {
-              stop = true;
-            }
           }
         }
       }),
     );
     if (!isPrivateStorageGenerationCurrent(this.generation)) return;
-    await deleteUnreferencedBodies(25).catch(() => 0);
+    if (missing.length) await this.reportCoverage();
+    if (isPrivateStorageGenerationCurrent(this.generation))
+      await deleteUnreferencedBodies(25).catch(() => 0);
   }
 
   async hydrateArticle(articleId: string): Promise<void> {
@@ -188,11 +199,6 @@ export class SyncManager {
   async getBookmarks() {
     if (!isPrivateStorageGenerationCurrent(this.generation)) return [];
     return getOfflineBookmarks();
-  }
-
-  async getBookmark(bookmarkId: string) {
-    if (!isPrivateStorageGenerationCurrent(this.generation)) return null;
-    return getOfflineBookmark(bookmarkId);
   }
 
   async getArticle(bookmarkId: string) {

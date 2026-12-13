@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { ARTICLE_TITLE_MAX_CHARS } from "@url-keep/shared";
+import { useState, type FormEvent } from "react";
 import { haptic } from "./haptics";
 import { useAuth, useOffline } from "./session";
 import { toast } from "./toast";
@@ -33,7 +34,9 @@ export function SaveDialog({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  async function save() {
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
     if (!online || busy) return;
     const value = url.trim();
     if (!/^https?:\/\//i.test(value) || !URL.canParse(value)) {
@@ -46,13 +49,20 @@ export function SaveDialog({
     try {
       const result = await client.saveBookmark({
         url: value,
-        title: value === initialUrl ? initialTitle?.trim().slice(0, 300) || undefined : undefined,
+        title:
+          value === initialUrl
+            ? initialTitle?.trim().slice(0, ARTICLE_TITLE_MAX_CHARS) || undefined
+            : undefined,
         saved_via: shared ? "mobile_web" : "web",
       });
-      toast(OUTCOMES[result.outcome]);
-      onClose();
-      await refresh(true);
+      // Back can dismiss the dialog while the request is in flight.
+      if (form.isConnected) {
+        toast(OUTCOMES[result.outcome]);
+        onClose();
+      }
+      void refresh(true);
     } catch (caught) {
+      if (!form.isConnected) return;
       haptic("error");
       setError(formatError(caught, "save failed"));
       setBusy(false);
@@ -61,14 +71,7 @@ export function SaveDialog({
 
   return (
     <Dialog busy={busy} onClose={onClose} placement="top" title="add url">
-      <form
-        className="stack"
-        noValidate
-        onSubmit={(event) => {
-          event.preventDefault();
-          void save();
-        }}
-      >
+      <form className="stack" noValidate onSubmit={save}>
         <label className="field">
           <span>page address</span>
           <input

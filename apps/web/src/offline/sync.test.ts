@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { UrlKeepClient } from "@url-keep/api-client";
+import { ApiError, type UrlKeepClient } from "@url-keep/api-client";
 import type { ManifestItem } from "@url-keep/shared";
 import {
   bindPrivateStorage,
@@ -88,9 +88,11 @@ describe("SyncManager", () => {
     expect((await manager.getBookmarks()).map((bookmark) => bookmark.title)).toEqual(["Current"]);
     expect(await getOfflineSyncState()).toMatchObject({ accepted_revision: 7 });
     await manager.waitForHydrationForTests();
-    expect((await manager.getArticle(current.bookmark.id))?.content_html).toContain(
-      current.article!.id,
-    );
+    expect(await manager.getArticle(current.bookmark.id)).toMatchObject({
+      bookmark: current.bookmark,
+      id: current.article!.id,
+      content_html: "<p>" + current.article!.id + "</p>",
+    });
     expect(remote.getManifest).toHaveBeenCalledWith(undefined, 100);
   });
 
@@ -259,6 +261,40 @@ it("keeps equal revisions, old bodies and late responses separate across account
   expect((await new SyncManager(a.api).getArticle(first.bookmark.id))?.content_html).toBe(
     "<p>A only</p>",
   );
+});
+
+it("stops the download queue when the network drops and retries on the next sync", async () => {
+  const items = Array.from({ length: 8 }, (_, i) => item("Article", i + 1));
+  const remote = client({ revisions: [1, 1, 1], pages: [{ items, next_cursor: null }] });
+  const error = new ApiError(0, "network_error", "unavailable");
+  remote.getArticleBody.mockRejectedValueOnce(error).mockRejectedValueOnce(error);
+  const partial = vi.fn();
+  const coverage = vi.fn();
+  const manager = new SyncManager(remote.api, partial, true, coverage);
+  await manager.syncOnce();
+  await manager.waitForHydrationForTests();
+  expect(remote.getArticleBody).toHaveBeenCalledTimes(2);
+  expect(partial).toHaveBeenLastCalledWith(true);
+  await manager.syncOnce();
+  await manager.waitForHydrationForTests();
+  expect(partial).toHaveBeenLastCalledWith(false);
+  expect(coverage).toHaveBeenLastCalledWith({ stored: 8, total: 8 });
+});
+
+it("counts cached articles without contacting the server or downloading the rest", async () => {
+  const remote = client({ revisions: [], pages: [] });
+  const items = [item("One"), item("Two", 2)];
+  await replaceOfflineManifest(items, 2);
+  const coverage = vi.fn();
+  const manager = new SyncManager(remote.api, vi.fn(), false, coverage);
+  await manager.hydrateArticle(items[0].article!.id);
+  await manager.reportCoverage();
+  expect(coverage).toHaveBeenLastCalledWith({ stored: 1, total: 2 });
+  expect(remote.getSyncRevision).not.toHaveBeenCalled();
+  expect(remote.getArticleBody).toHaveBeenCalledTimes(1);
+  bindPrivateStorage(null);
+  await manager.reportCoverage();
+  expect(coverage).toHaveBeenCalledTimes(1);
 });
 
 it("limits automatic downloads to 20 across refreshes, fetches open articles and supports full coverage", async () => {

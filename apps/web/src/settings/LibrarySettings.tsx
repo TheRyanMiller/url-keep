@@ -17,29 +17,16 @@ export async function copyWithToast(value: string, message: string) {
 }
 
 export function OfflineReading() {
-  const { online, initialized, coverage, full, setFull, refresh } = useOffline();
-  const counted = initialized || coverage.total > 0;
-  const behind = coverage.stored < coverage.total;
+  const { online, coverage, full, setFull } = useOffline();
   return (
     <Section title="offline reading">
-      <div className={behind ? "setting-row" : "setting-row setting-row-plain"}>
-        <span>
-          {counted
-            ? `${coverage.stored} of ${coverage.total} articles on this device`
-            : "checking this device…"}
-        </span>
-        {behind ? (
-          <button
-            className="text-action"
-            disabled={!online}
-            onClick={() => void refresh()}
-            type="button"
-          >
-            retry downloads
-          </button>
-        ) : null}
-      </div>
+      <span>
+        {coverage
+          ? `${coverage.stored} of ${coverage.total} articles on this device`
+          : "checking this device…"}
+      </span>
       <SettingSwitch
+        disabled={!online}
         checked={full}
         description="When off, this device keeps the 20 most recently updated articles and any you open. Images may still need a connection."
         label="download the entire library"
@@ -60,8 +47,8 @@ export function Connection() {
       <p className="settings-note">
         For the iPhone app and Chrome extension.
         <InfoTip label="About connecting a device">
-          Enter this address in the app or extension, then sign in. On iPhone, save with Share →
-          URL Keep. To pin it there, open More → Edit and add it to Favorites.
+          Enter this address in the app or extension, then sign in. On iPhone, save with Share → URL
+          Keep. To pin it there, open More → Edit and add it to Favorites.
         </InfoTip>
       </p>
       <div className="server-address">
@@ -110,7 +97,11 @@ export function LibraryTransfer() {
 
   function download(format: "html" | "ndjson") {
     if (!auth.user) return;
-    const query = new URLSearchParams({ format, account: auth.user.id, epoch: auth.instance.epoch });
+    const query = new URLSearchParams({
+      format,
+      account: auth.user.id,
+      epoch: auth.instance.epoch,
+    });
     const link = document.createElement("a");
     link.href = "/api/account/export?" + query;
     link.target = "_blank";
@@ -120,7 +111,7 @@ export function LibraryTransfer() {
   }
 
   async function importFile(file: File) {
-    if (busy) return;
+    if (busy || !online) return;
     setBusy(true);
     try {
       setMessage(await importLibrary(auth.client, file, setMessage));
@@ -129,7 +120,7 @@ export function LibraryTransfer() {
       haptic("error");
       setMessage(formatError(error, "Transfer failed. Previously imported records are safe to retry."));
     } finally {
-      await refresh(true).catch(() => undefined);
+      await refresh(true);
       setBusy(false);
     }
   }
@@ -208,14 +199,16 @@ export function ManageAccess() {
 
   const onSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || !online) return;
     reset();
     setBusy(true);
     try {
       const result = await client.issueCode(email, kind);
       setIssued({
         code: result.code,
-        note: `Give this code privately to ${email}. Expires ${new Date(result.expires_at).toLocaleString()}.`,
+        note: `Give this code privately to ${email}. Expires ${new Date(
+          result.expires_at,
+        ).toLocaleString()}.`,
       });
       haptic("success");
     } catch (caught) {
@@ -233,6 +226,7 @@ export function ManageAccess() {
     >
       <form className="settings-form" onSubmit={onSubmit}>
         <Segmented
+          disabled={busy}
           label="one-time code"
           onChange={(next) => {
             setKind(next);
@@ -247,6 +241,7 @@ export function ManageAccess() {
             <input
               autoCapitalize="none"
               autoComplete="off"
+              disabled={busy}
               onChange={(event) => {
                 setEmail(event.target.value);
                 reset();
@@ -298,7 +293,7 @@ function DeleteAccountDialog({ onClose }: { onClose: () => void }) {
 
   const onSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || !online) return;
     setError("");
     setBusy(true);
     try {
@@ -315,8 +310,8 @@ function DeleteAccountDialog({ onClose }: { onClose: () => void }) {
     <Dialog busy={busy} onClose={onClose} placement="top" title="delete account?">
       <form className="stack" onSubmit={onSubmit}>
         <p>
-          This permanently deletes your account, saved articles, shared links and recordings. It
-          can’t be undone.
+          This permanently deletes your account, saved articles, shared links and recordings. It can’t
+          be undone.
         </p>
         <PasswordField
           autoComplete="current-password"
@@ -335,7 +330,11 @@ function DeleteAccountDialog({ onClose }: { onClose: () => void }) {
           <button className="button button-secondary" disabled={busy} onClick={onClose} type="button">
             cancel
           </button>
-          <button className="button button-danger" disabled={!online || busy || !password} type="submit">
+          <button
+            className="button button-danger"
+            disabled={!online || busy || !password}
+            type="submit"
+          >
             {busy ? "deleting…" : "delete my account"}
           </button>
         </div>

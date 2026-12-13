@@ -2,12 +2,14 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bindPrivateStorage } from "../offline/db";
 import { AudioPlayer, formatPlaybackRate, formatPlaybackTime } from "./AudioPlayer";
 
 let paused = true;
 
 beforeEach(() => {
   paused = true;
+  bindPrivateStorage("reader");
   window.localStorage.clear();
   Object.defineProperty(HTMLMediaElement.prototype, "paused", {
     configurable: true,
@@ -30,6 +32,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  bindPrivateStorage(null);
   vi.restoreAllMocks();
 });
 
@@ -79,7 +82,7 @@ describe("AudioPlayer", () => {
     expect(audio?.currentTime).toBe(10);
     expect(
       JSON.parse(
-        window.localStorage.getItem("url_keep_audio_position:anonymous:narration-2:sha") ?? "null",
+        window.localStorage.getItem("url_keep_audio_position:reader:narration-2:sha") ?? "null",
       ),
     ).toEqual({ position: 10 });
 
@@ -87,6 +90,30 @@ describe("AudioPlayer", () => {
     fireEvent.click(screen.getByRole("button", { name: "1.5×" }));
     expect(audio?.playbackRate).toBe(1.5);
     expect(window.localStorage.getItem("url_keep_audio_rate")).toBe("1.5");
+  });
+
+  it("flushes the last few seconds on exit and keeps them until metadata is available", () => {
+    const player = <AudioPlayer audioUrl="blob:test" identity="story" title="Story" />;
+    const key = "url_keep_audio_position:reader:story";
+    const first = render(player);
+    const audio = first.container.querySelector("audio")!;
+    Object.defineProperty(audio, "duration", { value: 120 });
+    fireEvent.loadedMetadata(audio);
+    audio.currentTime = 3;
+    fireEvent.timeUpdate(audio);
+    first.unmount();
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ position: 3 });
+
+    const next = render(player);
+    const resumed = next.container.querySelector("audio")!;
+    fireEvent.loadedMetadata(resumed);
+    Object.defineProperty(resumed, "duration", { value: 120 });
+    fireEvent.durationChange(resumed);
+    expect(resumed.currentTime).toBe(3);
+    bindPrivateStorage(null);
+    localStorage.clear();
+    next.unmount();
+    expect(localStorage.length).toBe(0);
   });
 
   it("keeps the loaded player open when initial playback is rejected", async () => {
