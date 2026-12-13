@@ -12,6 +12,7 @@ import { sanitizeArticleHtml } from "./article-sanitize";
 import { ReaderDockContext } from "./audio/dock";
 import type { OfflineArticle } from "./offline/db";
 import { useReadingPosition } from "./reading-position";
+import { TransitionHold, useTransitionHold } from "./screen-transition";
 import { API_ORIGIN, useAuth, useOffline } from "./session";
 import { sendLink, useSharing, type Shareable } from "./share";
 import { useTheme } from "./theme";
@@ -472,6 +473,7 @@ function Reader({ id }: { id: string }) {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const sharing = useSharing();
+  useTransitionHold(loading);
 
   useEffect(() => {
     let active = true;
@@ -558,7 +560,7 @@ function Reader({ id }: { id: string }) {
           <header className="page-header reader-page-header">{back}</header>
           <p
             role={error ? "alert" : "status"}
-            className={error ? "error reader-status" : "muted reader-status"}
+            className={error ? "error reader-status" : "muted reader-status shown-if-slow"}
           >
             {error ?? "loading article…"}
           </p>
@@ -571,7 +573,7 @@ function Reader({ id }: { id: string }) {
             auth.instance.capabilities.narration &&
             article.status === "complete" &&
             article.content_html ? (
-              <Suspense fallback={null}>
+              <Suspense fallback={<TransitionHold />}>
                 <ArticleAudio
                   articleId={article.id}
                   artist={article.author ?? bookmark.site_name}
@@ -689,7 +691,7 @@ export function PublicSharePage() {
           </header>
           <p
             role={error ? "alert" : "status"}
-            className={error ? "error reader-status" : "muted reader-status"}
+            className={error ? "error reader-status" : "muted reader-status shown-if-slow"}
           >
             {error ?? "loading article…"}
           </p>

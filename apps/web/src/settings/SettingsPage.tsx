@@ -1,6 +1,7 @@
 import { PASSWORD_MIN_LENGTH, type CreateTokenResponse, type TokenItem } from "@url-keep/shared";
 import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
 import { haptic } from "../haptics";
+import { TransitionHold } from "../screen-transition";
 import { useAuth, useOffline } from "../session";
 import { toast } from "../toast";
 import { PageHeader, PasswordField, formatDate, formatError } from "../ui";
@@ -333,7 +334,9 @@ function AccessTokens() {
           ) : null}
         </>
       ) : open && online && !error ? (
-        <p role="status">loading tokens…</p>
+        <p className="shown-if-slow" role="status">
+          loading tokens…
+        </p>
       ) : null}
     </Section>
   );
@@ -357,7 +360,7 @@ export function SettingsPage() {
         <AppearanceSettings />
         <OfflineReading />
         {auth.instance.capabilities.narration ? (
-          <Suspense fallback={null}>
+          <Suspense fallback={<TransitionHold />}>
             <OfflineAudioSettings />
           </Suspense>
         ) : null}

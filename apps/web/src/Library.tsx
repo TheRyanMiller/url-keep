@@ -27,6 +27,7 @@ import { resolveBookmarkDestination } from "./bookmark-destination";
 import { haptic } from "./haptics";
 import { getOfflineReadableBookmarkIds, type LibraryBookmark } from "./offline/db";
 import { readPositions } from "./reading-position";
+import { useTransitionHold } from "./screen-transition";
 import { SaveDialog, sharedUrl } from "./SaveDialog";
 import { useAuth, useOffline } from "./session";
 import { useSharing } from "./share";
@@ -46,6 +47,8 @@ import {
 // Rows render in pages so a library of thousands stays quick to open and search.
 const PAGE_SIZE = 80;
 let lastListPosition: { key: string; top: number; count: number } | undefined;
+// The list as last read, per session, so coming back to it shows it at once and in place.
+const lastList = new WeakMap<object, { items: LibraryBookmark[]; ids: Set<string> }>();
 const tabs = ["all", "reading", "videos"] as const;
 const tabIcons = { reading: BookOpen, videos: SquarePlay };
 const sources = {
@@ -419,10 +422,12 @@ export function Library() {
   const location = useLocation();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const [bookmarks, setBookmarks] = useState<LibraryBookmark[]>([]);
-  const [readable, setReadable] = useState(new Set<string>());
+  const [remembered] = useState(() => lastList.get(offline.manager));
+  const [bookmarks, setBookmarks] = useState<LibraryBookmark[]>(remembered?.items ?? []);
+  const [readable, setReadable] = useState(remembered?.ids ?? new Set<string>());
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!remembered);
+  useTransitionHold(loading);
   const [deleting, setDeleting] = useState<Bookmark | null>(null);
   const [renaming, setRenaming] = useState<Bookmark | null>(null);
   const sharing = useSharing();
@@ -498,6 +503,7 @@ export function Library() {
     ])
       .then(([items, ids]) => {
         if (!active) return;
+        lastList.set(offline.manager, { items, ids });
         setBookmarks(items);
         setReadable(ids);
         setError("");
@@ -702,7 +708,7 @@ export function Library() {
           {!error && filtered.length === 0 && (
             <div className="empty" role="status">
               {pending ? (
-                <p>loading…</p>
+                <p className="shown-if-slow">loading…</p>
               ) : needle ? (
                 <>
                   <p>no matches for &ldquo;{query.trim()}&rdquo;</p>

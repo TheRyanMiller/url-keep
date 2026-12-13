@@ -2140,6 +2140,20 @@ code, pre, kbd {
 
 /* ── Motion ─────────────────────────────────────────────────────────────── */
 
+/* Moving between screens is a brief cross-fade, and whatever the two screens share holds
+   still. screen-transition.ts decides when one runs. */
+::view-transition-group(root),
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: var(--base);
+  animation-timing-function: var(--ease-out);
+}
+
+/* A loading line appears only when the wait is long enough to need one. */
+.shown-if-slow {
+  animation: fade-in var(--base) linear 400ms backwards;
+}
+
 @keyframes spin {
   to {
     transform: rotate(360deg);
@@ -2207,6 +2221,12 @@ code, pre, kbd {
 
   .spinner {
     animation: none;
+  }
+
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
   }
 }
 

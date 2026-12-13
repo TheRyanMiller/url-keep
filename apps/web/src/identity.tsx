@@ -121,7 +121,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             </button>
           </>
         ) : (
-          <p>opening library…</p>
+          <p className="shown-if-slow">opening library…</p>
         )}
       </main>
     );

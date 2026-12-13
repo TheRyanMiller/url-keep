@@ -6,6 +6,7 @@ import {
   updateAudioSettings,
 } from "../audio/offline-audio";
 import { OFFLINE_AUDIO_LIMITS, type AudioSettings } from "../offline/db";
+import { useTransitionHold } from "../screen-transition";
 import { toast } from "../toast";
 import { ConfirmButton, Section, SettingSwitch } from "./controls";
 
@@ -21,6 +22,7 @@ export function OfflineAudioSettings() {
 
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
+  useTransitionHold(!settings && busy);
 
   async function refresh() {
     try {

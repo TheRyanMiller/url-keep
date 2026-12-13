@@ -1,7 +1,8 @@
 import { PASSWORD_MIN_LENGTH } from "@url-keep/shared";
 import { Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, type FormEvent, type ReactNode } from "react";
 import { haptic, installHaptics } from "./haptics";
+import { useShownLocation } from "./screen-transition";
 import { AuthProvider, OfflineProvider, useAuth } from "./session";
 import { useTheme } from "./theme";
 import { Toaster } from "./toast";
@@ -154,49 +155,58 @@ function LoginPage() {
   );
 }
 
-function AppRoutes() {
-  const { pathname } = useLocation();
-  const previous = useRef(pathname);
+// Screens restore their own place: the list where it was left, an article at its saved position.
+if ("scrollRestoration" in history) history.scrollRestoration = "manual";
 
+const screenOf = (pathname: string) => (libraryPaths.includes(pathname) ? "/" : pathname);
+
+// Rendered ahead of the routes so it runs first and a screen can then restore its own position.
+function StartAtTop({ screen }: { screen: string }) {
   useLayoutEffect(() => {
-    const withinLibrary = libraryPaths.includes(previous.current) && libraryPaths.includes(pathname);
-    if (!withinLibrary) window.scrollTo(0, 0);
-    previous.current = pathname;
-  }, [pathname]);
+    window.scrollTo(0, 0);
+  }, [screen]);
+  return null;
+}
+
+function AppRoutes() {
+  const location = useShownLocation(useLocation(), screenOf);
 
   return (
-    <Routes>
-      <Route path="/login" element={<LoginPage />} />
-      <Route
-        element={
-          <RequireAuth>
-            <Library />
-          </RequireAuth>
-        }
-      >
-        {libraryPaths.map((path) => (
-          <Route key={path} path={path} element={null} />
-        ))}
-      </Route>
-      <Route
-        path="/read/:id"
-        element={
-          <RequireAuth>
-            <ReaderPage />
-          </RequireAuth>
-        }
-      />
-      <Route path="/s/:token" element={<PublicSharePage />} />
-      <Route
-        path="/settings"
-        element={
-          <RequireAuth>
-            <SettingsPage />
-          </RequireAuth>
-        }
-      />
-      <Route path="*" element={<Navigate replace to="/" />} />
-    </Routes>
+    <>
+      <StartAtTop screen={screenOf(location.pathname)} />
+      <Routes location={location}>
+        <Route path="/login" element={<LoginPage />} />
+        <Route
+          element={
+            <RequireAuth>
+              <Library />
+            </RequireAuth>
+          }
+        >
+          {libraryPaths.map((path) => (
+            <Route key={path} path={path} element={null} />
+          ))}
+        </Route>
+        <Route
+          path="/read/:id"
+          element={
+            <RequireAuth>
+              <ReaderPage />
+            </RequireAuth>
+          }
+        />
+        <Route path="/s/:token" element={<PublicSharePage />} />
+        <Route
+          path="/settings"
+          element={
+            <RequireAuth>
+              <SettingsPage />
+            </RequireAuth>
+          }
+        />
+        <Route path="*" element={<Navigate replace to="/" />} />
+      </Routes>
+    </>
   );
 }
 
