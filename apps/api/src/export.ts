@@ -4,10 +4,11 @@ import { transferRecordSchema } from "@url-keep/shared";
 
 const links = `SELECT url,title,created_at FROM bookmarks
   WHERE user_id=? ORDER BY created_at DESC,id DESC`;
-const articles = `SELECT b.url,b.title,b.created_at,b.updated_at,
+const articles = `SELECT b.url,b.title,b.created_at,b.updated_at,w.position,w.duration,w.watched,
   a.title AS article_title,a.content_html,a.author,a.published_date,a.updated_at AS article_updated
   FROM bookmarks b LEFT JOIN article_content a
     ON a.bookmark_id=b.id AND a.user_id=b.user_id AND a.extraction_status='complete'
+  LEFT JOIN watch_state w ON w.bookmark_id=b.id AND w.user_id=b.user_id
   WHERE b.user_id=? ORDER BY b.created_at DESC,b.id DESC`;
 
 function escape(text: string) {
@@ -39,7 +40,11 @@ function* records(db: DatabaseSync, user: string, html: boolean) {
             };
       yield (
         JSON.stringify(
-          transferRecordSchema.parse({ version: 1, url, title, created_at, updated_at, article }),
+          transferRecordSchema.parse({ version: 1, url, title, created_at, updated_at, article,
+            watch: row.position === null ? undefined : {
+              position: row.position, duration: row.duration, watched: !!row.watched,
+            },
+          }),
         ) + "\n"
       );
     }

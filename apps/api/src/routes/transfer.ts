@@ -62,6 +62,14 @@ transfer.post("/account/import", async (c) => {
     updatedAt: record.updated_at,
   } as const;
   const queries = [store.bookmarkStatement(bookmark)];
+  if (record.watch && bucket === "videos") {
+    const { position, duration, watched } = record.watch;
+    queries.push([
+      `INSERT INTO watch_state(bookmark_id,user_id,position,duration,watched)
+       SELECT id,user_id,?,?,? FROM bookmarks WHERE id=? AND user_id=?`,
+      position, duration, Number(watched), bookmark.id, userId,
+    ]);
+  }
   const article = record.article;
   if (article) {
     const html = sanitizeClientHtml(article.html);

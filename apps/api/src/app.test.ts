@@ -252,6 +252,31 @@ describe("api", () => {
     expect(video.item.bookmark.extraction_status).toBeNull();
   });
 
+  it("syncs video checkpoints separately and rejects a stale rewind", async () => {
+    const session = await web();
+    const { token } = await login();
+    const item = await createBookmark(token, "https://youtu.be/AbCdEfGh123");
+    const id = item.item.bookmark.id;
+    const revision = store.getSyncRevision(user.id);
+    const save = (sequence: number, position: number, watched = false) =>
+      request("http://localhost/bookmarks/" + id + "/progress", {
+        method: "PUT", headers: session,
+        body: JSON.stringify({ sequence, position, duration: 100, watched }),
+      }).then(r => r.json());
+    const first = await save(0, 55);
+    expect(first.applied).toBe(true);
+    const second = await save(first.state.sequence, 10);
+    expect(second.applied).toBe(true);
+    expect(await save(first.state.sequence, 65)).toEqual({applied:false,state:second.state});
+    const done = await save(second.state.sequence, 100, true);
+    expect(done.state).toMatchObject({position:0,watched:true});
+    expect(store.getSyncRevision(user.id)).toBe(revision);
+    const changes = await request("http://localhost/videos/progress?after="+first.state.sequence, {headers:session});
+    expect(await changes.json()).toEqual({items:[done.state]});
+    store.deleteBookmark(user.id,id);
+    expect(store.db.all("SELECT * FROM watch_state")).toEqual([]);
+  });
+
   it("accepts bounded raw capture and exposes body only by immutable article id", async () => {
     const { token } = await login();
     const created = await createBookmark(token, "https://example.com/live/article", {

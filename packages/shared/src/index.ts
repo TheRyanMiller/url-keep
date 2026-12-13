@@ -204,7 +204,20 @@ export const errorResponseSchema = z.object({
   }),
 });
 
+export const watchSchema = z.object({
+  position: z.number().int().min(0).max(604800),
+  duration: z.number().int().min(0).max(604800),
+  watched: z.boolean(),
+});
+export const checkpointSchema = watchSchema.extend({sequence:z.number().int().nonnegative()});
+export type Checkpoint = z.infer<typeof checkpointSchema>;
+export const watchChangesSchema = z.object({
+  items:z.array(checkpointSchema.extend({bookmark_id:z.string()})).max(100),
+});
+export const watchResultSchema=z.object({applied:z.boolean(),state:checkpointSchema});
+
 export const transferRecordSchema = z.object({
+  watch: watchSchema.optional(),
   version: z.literal(1),
   url: z.string().url().max(8192),
   title: z.string().trim().min(1).max(ARTICLE_TITLE_MAX_CHARS),

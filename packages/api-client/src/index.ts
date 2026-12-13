@@ -1,5 +1,8 @@
 import {
   instanceSchema,
+  watchChangesSchema,
+  watchResultSchema,
+  type Checkpoint,
   codeSchema,
   importResponseSchema,
   type Instance,
@@ -265,6 +268,16 @@ export class UrlKeepClient {
     return this.request(`/public/shares/${encodeURIComponent(token)}`, {
       token: null,
       schema: publicShareArticleResponseSchema,
+    });
+  }
+
+  watchChanges(after: number) {
+    return this.request("/videos/progress?after=" + after, { schema: watchChangesSchema });
+  }
+
+  saveWatch(id: string, body: Checkpoint) {
+    return this.request("/bookmarks/" + encodeURIComponent(id) + "/progress", {
+      method: "PUT", body, schema: watchResultSchema,
     });
   }
 
