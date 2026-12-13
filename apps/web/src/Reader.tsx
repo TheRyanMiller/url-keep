@@ -16,6 +16,7 @@ import { useReadingPosition } from "./reading-position";
 import { TransitionHold, useTransitionHold } from "./screen-transition";
 import { API_ORIGIN, useAuth, useOffline } from "./session";
 import { sendLink, useSharing, type Shareable } from "./share";
+import { freshImport } from "./fresh-import";
 import { useTheme } from "./theme";
 import { TypefacePicker } from "./TypefacePicker";
 import {
@@ -30,7 +31,7 @@ import {
 } from "./ui";
 
 const ArticleAudio = lazy(() =>
-  import("./audio/ArticleAudio").then((mod) => ({ default: mod.ArticleAudio })),
+  freshImport(() => import("./audio/ArticleAudio")).then((mod) => ({ default: mod.ArticleAudio })),
 );
 
 const READER_TEXT_SIZE_KEY = "url_keep_reader_text_size";

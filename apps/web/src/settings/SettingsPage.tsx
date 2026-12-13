@@ -7,6 +7,7 @@ import { toast } from "../toast";
 import { PageHeader, PasswordField, formatDate, formatError } from "../ui";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { ConfirmButton, Section } from "./controls";
+import { freshImport } from "../fresh-import";
 import {
   Connection,
   DeleteAccount,
@@ -17,7 +18,7 @@ import {
 } from "./LibrarySettings";
 
 const OfflineAudioSettings = lazy(() =>
-  import("./OfflineAudioSettings").then((m) => ({ default: m.OfflineAudioSettings })),
+  freshImport(() => import("./OfflineAudioSettings")).then((m) => ({ default: m.OfflineAudioSettings })),
 );
 
 const TOKEN_KINDS: Record<TokenItem["kind"], string> = {

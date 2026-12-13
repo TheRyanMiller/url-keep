@@ -10,9 +10,12 @@ import { BrandLogo, PasswordField, StandaloneControls, formatError } from "./ui"
 import { Library } from "./Library";
 import { Videos } from "./video/context";
 import { ReaderPage, PublicSharePage } from "./Reader";
+import { freshImport } from "./fresh-import";
 
-const SettingsPage = lazy(() => import("./settings/SettingsPage").then(({ SettingsPage }) => ({ default: SettingsPage })));
-const Watch = lazy(() => import("./video/Watch"));
+const SettingsPage = lazy(() =>
+  freshImport(() => import("./settings/SettingsPage")).then(({ SettingsPage }) => ({ default: SettingsPage })),
+);
+const Watch = lazy(() => freshImport(() => import("./video/Watch")));
 
 // The list and its add-url dialog are one screen at three addresses.
 const libraryPaths = ["/", "/add", "/save"];
