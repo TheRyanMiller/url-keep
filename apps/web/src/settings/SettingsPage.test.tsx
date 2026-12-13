@@ -3,6 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
+import { Videos } from "../video/context";
 import { SettingsPage } from "./SettingsPage";
 
 const client = {
@@ -21,7 +22,7 @@ beforeEach(() => {
   vi.stubGlobal("matchMedia", () => ({ matches: false }));
   render(
     <MemoryRouter>
-      <SettingsPage />
+      <Videos><SettingsPage /></Videos>
     </MemoryRouter>,
   );
 });

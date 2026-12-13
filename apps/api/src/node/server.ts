@@ -20,11 +20,14 @@ export function start(interactive: boolean) {
   const reader = new Hono();
   const asset = readerAssets();
   reader.use("*", async (c, next) => {
-    c.header("Referrer-Policy", "no-referrer");
+    const player = c.req.path === "/player.html";
+    c.header("Referrer-Policy", player ? "strict-origin-when-cross-origin" : "no-referrer");
     c.header("X-Content-Type-Options", "nosniff");
     c.header(
       "Content-Security-Policy",
-      "default-src 'self'; script-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
+      player
+        ? "sandbox allow-scripts allow-popups; default-src 'none'; script-src 'self' https://www.youtube.com https://s.ytimg.com; style-src 'unsafe-inline'; frame-src https://www.youtube.com https://www.youtube-nocookie.com; frame-ancestors 'self'; base-uri 'none'"
+        : "default-src 'self'; script-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; media-src 'self' blob: https:; frame-src 'self' https://player.vimeo.com https://www.loom.com; frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
     );
     await next();
   });

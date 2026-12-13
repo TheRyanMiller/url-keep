@@ -1,12 +1,15 @@
 import {
   ARTICLE_TITLE_MAX_CHARS,
   classifyBookmarkUrl,
+  videoInfo,
   toReadableBookmarkUrl,
   type Bookmark,
 } from "@url-keep/shared";
 import {
   ArrowUpRight,
   BookOpen,
+  CircleCheck,
+  Download,
   Ellipsis,
   FileText,
   Globe,
@@ -23,6 +26,8 @@ import {
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { useVideos } from "./video/context";
+import { formatTime } from "./video/progress";
 import { resolveBookmarkDestination } from "./bookmark-destination";
 import { haptic } from "./haptics";
 import { getOfflineReadableBookmarkIds, type LibraryBookmark } from "./offline/db";
@@ -206,13 +211,17 @@ function BookmarkRow({
   const [focusMenu, setFocusMenu] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failedImage, setFailedImage] = useState<string>();
-  const destination = resolveBookmarkDestination(bookmark, offline.online, available);
-  const reader = destination.kind === "reader";
+  const { files, history } = useVideos();
   const video = bookmark.bucket === "videos";
+  const info = video && videoInfo(bookmark.url);
+  const local = video && files.has(bookmark.id);
+  const watch = history.get(bookmark.id);
+  const destination = resolveBookmarkDestination(bookmark, offline.online, video ? local : available);
+  const reader = destination.kind === "reader";
   const canRetry =
     classifyBookmarkUrl(bookmark.normalized_url).autoExtract &&
     bookmark.extraction_status !== "complete";
-  const Icon = video ? Play : reader ? FileText : Link2;
+  const Icon = video ? watch.watched ? CircleCheck : Play : reader ? FileText : Link2;
   const minutes = estimateReadMinutes(bookmark.wordCount);
 
   useDismiss(open, menu, (reason) => {
@@ -246,7 +255,8 @@ function BookmarkRow({
           {destination.kind === "source" && <ArrowUpRight aria-label="opens original" size={14} />}
         </span>
         <span className="bookmark-meta">
-          <span>{getDomain(bookmark.url).replace(/^www\./, "")}</span>
+          <span>{(video && bookmark.site_name) || getDomain(bookmark.url).replace(/^www\./, "")}</span>
+          {info && info.provider === "youtube" && bookmark.site_name && <span>YouTube</span>}
           {reader && bookmark.wordCount > 0 && (
             <span>
               {progress
@@ -254,7 +264,11 @@ function BookmarkRow({
                 : `${minutes} min read`}
             </span>
           )}
-          {video && <span>video</span>}
+          {video && watch.duration > 0 && <span>{watch.position > 0
+            ? formatTime(Math.max(0, watch.duration - watch.position)) + " left"
+            : formatTime(watch.duration)}</span>}
+          {watch.watched && <span>watched</span>}
+          {local && <span className="shared-mark"><Download aria-label="downloaded" size={13} /></span>}
           {canRetry && offline.online && (
             <span>
               {busy
@@ -277,7 +291,7 @@ function BookmarkRow({
       </span>
       {!compact && bookmark.image_url && bookmark.image_url !== failedImage && (
         <img
-          className="bookmark-image"
+          className={video ? "bookmark-image video-image" : "bookmark-image"}
           alt=""
           loading="lazy"
           referrerPolicy="no-referrer"
@@ -290,7 +304,7 @@ function BookmarkRow({
 
   return (
     <article className={compact ? "bookmark-row compact" : "bookmark-row"}>
-      {destination.kind === "reader" ? (
+      {reader || destination.kind === "watch" ? (
         <Link
           className="bookmark-link"
           to={destination.href}
@@ -336,7 +350,13 @@ function BookmarkRow({
             onClick={() => setOpen(false)}
             onKeyDown={moveMenuFocus}
           >
-            {reader && offline.online && (
+            {video && (
+              <button className="menu-item" role="menuitem" type="button"
+                onClick={() => history.set(bookmark.id, 0, watch.duration, !watch.watched)}>
+                <CircleCheck aria-hidden="true" /> {watch.watched ? "mark unwatched" : "mark watched"}
+              </button>
+            )}
+            {(reader || video) && offline.online && (
               <a
                 className="menu-item"
                 href={toReadableBookmarkUrl(bookmark.url)}
@@ -453,7 +473,11 @@ export function Library() {
   );
   const filtered = activeTab === "all" ? matches : matches.filter((b) => b.bucket === activeTab);
   const pending = loading || !offline.initialized;
-  const preparing = bookmarks.some((item) => item.extraction_status === "pending");
+  const preparing = bookmarks.some((item) =>
+    item.extraction_status === "pending" ||
+    (item.bucket === "videos" && !item.site_name && Date.now() - Date.parse(item.created_at) < 60000
+      && videoInfo(item.url)?.provider !== "file"),
+  );
   const [positions] = useState(readPositions);
 
   // The page count belongs to one view of the list and starts over when it changes.

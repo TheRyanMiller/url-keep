@@ -1,11 +1,11 @@
 import {
-  classifyBookmarkUrl,
+  videoInfo,
   toReadableBookmarkUrl,
   type Bookmark,
 } from "@url-keep/shared";
 
 export type BookmarkDestination =
-  | { kind: "reader"; href: string }
+  | { kind: "reader" | "watch"; href: string }
   | { kind: "source"; href: string }
   | { kind: "unavailable"; href: null };
 
@@ -14,9 +14,11 @@ export function resolveBookmarkDestination(
   online: boolean,
   availableOffline: boolean,
 ): BookmarkDestination {
-  const classification = classifyBookmarkUrl(bookmark.normalized_url);
+  if (bookmark.bucket === "videos" && videoInfo(bookmark.url) && (online || availableOffline)) {
+    return { kind: "watch", href: `/watch/${bookmark.id}` };
+  }
   if (
-    classification.autoExtract
+    bookmark.bucket === "reading"
     && bookmark.extraction_status === "complete"
     && (online || availableOffline)
   ) {

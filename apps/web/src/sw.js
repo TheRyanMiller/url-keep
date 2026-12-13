@@ -41,6 +41,7 @@ self.addEventListener("fetch", (event) => {
   const request = event.request;
   const url = new URL(request.url);
   if (
+    url.pathname === "/player.html" ||
     url.pathname === "/api" ||
     url.pathname.startsWith("/api/") ||
     request.method !== "GET" ||

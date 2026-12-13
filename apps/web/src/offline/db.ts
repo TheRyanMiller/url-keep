@@ -19,6 +19,7 @@ export function audioCacheName() {
 }
 export function clearDetachedStorage(old: string) {
   if (scope === old) return;
+  void import("../video/files").then(({ clearVideos }) => clearVideos(old)).catch(() => {});
   indexedDB.deleteDatabase("url-keep:" + old);
   if (typeof caches !== "undefined") void caches.delete("url-keep-audio:" + old).catch(() => {});
   try {
@@ -26,6 +27,8 @@ export function clearDetachedStorage(old: string) {
       if (
         key.startsWith("url_keep_audio_position:" + old + ":") ||
         key === "download-all:" + old ||
+        key === "url_keep_video:" + old ||
+        key === "url_keep_watch:" + old ||
         key === "url_keep_reading:" + old
       )
         localStorage.removeItem(key);

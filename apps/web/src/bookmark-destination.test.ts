@@ -52,3 +52,11 @@ describe("resolveBookmarkDestination", () => {
     ).kind).toBe("unavailable");
   });
 });
+
+it("opens recognized videos in the player and requires a local file offline", () => {
+  const video = bookmark({ bucket: "videos", url: "https://youtu.be/AbCdEfGhI01", extraction_status: null });
+  expect(resolveBookmarkDestination(video, true, false)).toEqual({kind:"watch",href:"/watch/bookmark-1"});
+  expect(resolveBookmarkDestination(video, false, true).kind).toBe("watch");
+  expect(resolveBookmarkDestination(video, false, false).kind).toBe("unavailable");
+  expect(resolveBookmarkDestination({...video,url:"https://youtu.be/abc"},true,false).kind).toBe("source");
+});

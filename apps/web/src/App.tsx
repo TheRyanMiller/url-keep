@@ -8,6 +8,8 @@ import { useTheme } from "./theme";
 import { Toaster } from "./toast";
 import { BrandLogo, PasswordField, StandaloneControls, formatError } from "./ui";
 import { Library } from "./Library";
+import { Videos } from "./video/context";
+import { Watch } from "./video/Watch";
 import { ReaderPage, PublicSharePage } from "./Reader";
 import { SettingsPage } from "./settings/SettingsPage";
 
@@ -195,6 +197,10 @@ function AppRoutes() {
             </RequireAuth>
           }
         />
+        <Route
+          path="/watch/:id"
+          element={<RequireAuth><Watch /></RequireAuth>}
+        />
         <Route path="/s/:token" element={<PublicSharePage />} />
         <Route
           path="/settings"
@@ -219,7 +225,7 @@ export function App() {
     <>
       <AuthProvider>
         <OfflineProvider>
-          <AppRoutes />
+          <Videos><AppRoutes /></Videos>
         </OfflineProvider>
       </AuthProvider>
       <Toaster />
