@@ -19,20 +19,21 @@ export function AppearanceSettings() {
 
   return (
     <Section title="appearance">
-      <div className="appearance-selectors">
-        <div className="appearance-choice">
-          <span>style</span>
-          <Segmented label="style" onChange={setStyle} options={styleOptions} value={style} />
-        </div>
-        <div className="appearance-choice">
-          <span>mode</span>
-          <Segmented label="mode" onChange={setPreference} options={modes} value={preference} />
-        </div>
+      <div className="setting-row appearance-row">
+        <span>style</span>
+        <Segmented label="style" onChange={setStyle} options={styleOptions} value={style} />
       </div>
-      <PalettePicker />
+      <div className="setting-row appearance-row">
+        <span>mode</span>
+        <Segmented label="mode" onChange={setPreference} options={modes} value={preference} />
+      </div>
       <div className="setting-row appearance-row">
         <span>typeface</span>
         <TypefacePicker />
+      </div>
+      <div className="setting-row appearance-row">
+        <span>palette</span>
+        <PalettePicker />
       </div>
       <SettingSwitch
         label="compact list"

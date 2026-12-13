@@ -1918,31 +1918,9 @@ kbd {
   min-height: var(--control-sm);
 }
 
-.appearance-selectors {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 10px 20px;
-  font-family: var(--sans);
-  font-size: var(--text-sm);
-}
-
-.appearance-choice {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex: 1 1 255px;
-}
-
-.appearance-choice .segmented {
-  flex: 1;
-  max-width: 246px;
-}
-
-.appearance-choice .segmented button {
-  flex: 1;
-  padding-inline: 4px;
+.appearance-row {
+  display: grid;
+  grid-template-columns: minmax(5em, 1fr) minmax(0, 380px);
 }
 
 .palette-options {
@@ -1956,7 +1934,7 @@ kbd {
   display: grid;
   gap: 7px;
   min-width: 0;
-  padding: 4px clamp(4px, 1cqi, 8px);
+  padding: 4px;
 }
 
 .palette-preview {
@@ -1971,10 +1949,10 @@ kbd {
   display: grid;
   place-content: center;
   justify-items: center;
-  height: clamp(48px, 12cqi, 76px);
+  height: 48px;
   background: var(--bg);
   color: var(--fg);
-  font: var(--weight) clamp(14px, 5cqi, 30px)/1.1 var(--reading-face);
+  font: var(--weight) clamp(14px, 5cqi, 20px)/1.1 var(--reading-face);
   letter-spacing: -0.05em;
   color-scheme: light;
 }
@@ -2001,34 +1979,14 @@ kbd {
 }
 
 .palette-caption {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  text-align: center;
   color: var(--muted);
-  font: 400 clamp(11px, 3cqi, 14px)/1.4 var(--sans);
+  font: 400 clamp(11px, 3.4cqi, 13px)/1.4 var(--sans);
 }
 
 .palette-option[aria-pressed="true"] .palette-caption {
   font-weight: 600;
   color: var(--fg);
-}
-
-.palette-caption svg {
-  color: var(--accent);
-}
-
-@container (max-width: 404px) {
-  .palette-caption {
-    justify-content: center;
-  }
-
-  .palette-caption svg {
-    display: none;
-  }
-}
-
-.appearance-row .segmented {
-  width: 280px;
 }
 
 .appearance-row .segmented button,
@@ -2054,13 +2012,8 @@ kbd {
 
 @media (max-width: 440px) {
   .appearance-row {
-    display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 6px;
-  }
-
-  .appearance-row .segmented {
-    width: 100%;
   }
 }
 

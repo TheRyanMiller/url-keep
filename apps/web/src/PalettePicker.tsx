@@ -1,4 +1,3 @@
-import { Check } from "lucide-react";
 import { palettes, useTheme } from "./theme";
 
 export function PalettePicker() {
@@ -18,10 +17,7 @@ export function PalettePicker() {
             <span data-palette={name}>Aa</span>
             <span data-palette={name}>Aa</span>
           </span>
-          <span className="palette-caption">
-            {name}
-            {palette === name && <Check aria-hidden="true" size={15} strokeWidth={2.3} />}
-          </span>
+          <span className="palette-caption">{name}</span>
         </button>
       ))}
     </span>
