@@ -29,6 +29,7 @@ type BookmarkRow = {
   created_at: string;
   updated_at: string;
   extraction_status: BookmarkRecord["extractionStatus"];
+  live_share_id?: string | null;
 };
 
 type ArticleContentRow = {
@@ -81,6 +82,7 @@ function mapBookmark(row: BookmarkRow | null): BookmarkRecord | null {
         createdAt: row.created_at,
         updatedAt: row.updated_at,
         extractionStatus: row.extraction_status,
+        shareId: row.live_share_id ?? null,
       }
     : null;
 }
@@ -127,6 +129,9 @@ const extractionStatusSql = `CASE
   WHEN EXISTS(SELECT 1 FROM extraction_jobs WHERE bookmark_id=b.id) THEN 'pending'
   ELSE ac.extraction_status END AS extraction_status`;
 
+const liveShareSql = `CASE WHEN b.share_enabled_at IS NOT NULL AND b.share_revoked_at IS NULL
+  THEN b.share_id END AS live_share_id`;
+
 function bookmarkSelectSql() {
   return `
     SELECT
@@ -142,7 +147,8 @@ function bookmarkSelectSql() {
       b.saved_via,
       b.created_at,
       b.updated_at,
-      ${extractionStatusSql}
+      ${extractionStatusSql},
+      ${liveShareSql}
     FROM bookmarks b
     LEFT JOIN article_content ac ON ac.bookmark_id = b.id
   `;
@@ -254,6 +260,7 @@ export class Store {
           b.created_at,
           b.updated_at,
           ${extractionStatusSql},
+          ${liveShareSql},
           ${articleMetadataSelectSql()},
           n.id AS narration_id,
           n.article_id AS narration_article_id,

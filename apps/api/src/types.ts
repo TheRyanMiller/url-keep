@@ -54,6 +54,8 @@ export type BookmarkRecord = {
   createdAt: string;
   updatedAt: string;
   extractionStatus?: ExtractionStatus | null;
+  // The public reader link's ID while one is live.
+  shareId?: string | null;
 };
 
 export type { ContentSource };

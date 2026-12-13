@@ -29,6 +29,7 @@ function item(title: string, ordinal = 1): ManifestItem {
       created_at: `2026-01-01T00:00:${String(ordinal % 60).padStart(2, "0")}.000Z`,
       updated_at: "2026-01-01T00:00:00.000Z",
       extraction_status: "complete",
+      share_url: null,
     },
     article: {
       id: articleId,

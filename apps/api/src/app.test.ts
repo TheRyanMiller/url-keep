@@ -547,6 +547,14 @@ describe("api", () => {
     const tokenPart = enabled.item.share_url.split("/s/")[1];
     const second = await json<typeof enabled>(await publish(articleId));
     expect(second.item.share_url).toBe(enabled.item.share_url);
+    const revisionAfterShare = (
+      await json<{ revision: number }>(
+        await request("http://localhost/sync/revision", {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      )
+    ).revision;
+    expect(revisionAfterShare).toBeGreaterThan(revisionBeforeShare);
 
     const metadataResponse = await request(`http://localhost/public/shares/${tokenPart}`);
     const metadata = await json<{
@@ -578,7 +586,7 @@ describe("api", () => {
         }),
       )
     ).revision;
-    expect(revisionAfterRead).toBe(revisionBeforeShare);
+    expect(revisionAfterRead).toBe(revisionAfterShare);
 
     await extractBookmark(token, id, true);
     await processNextArticle();
@@ -596,6 +604,42 @@ describe("api", () => {
         )
       ).item.enabled,
     ).toBe(false);
+  });
+
+  it("lists the live reader link with each save and bumps the revision when it changes", async () => {
+    const { token } = await login();
+    const headers = { Authorization: `Bearer ${token}` };
+    const id = (await createBookmark(token, "https://example.com/listed")).item.bookmark.id;
+    await processNextArticle();
+    const articleId = store.getArticleContentByBookmarkId(user.id, id)!.id;
+    const revision = async () =>
+      (await json<{ revision: number }>(await request("http://localhost/sync/revision", { headers })))
+        .revision;
+    const listed = async (env = TEST_ENV) =>
+      (
+        await json<ManifestResponse>(
+          await request("http://localhost/sync/manifest", { headers }, env),
+        )
+      ).items[0].bookmark.share_url;
+
+    expect(await listed()).toBeNull();
+    const before = await revision();
+    const published = await json<{ item: { share_url: string } }>(
+      await request(`http://localhost/bookmarks/${id}/share`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ article_id: articleId }),
+      }),
+    );
+    expect(await listed()).toBe(published.item.share_url);
+    const afterPublish = await revision();
+    expect(afterPublish).toBeGreaterThan(before);
+    // A server that stops publishing must not hand out links that no longer open.
+    expect(await listed({ ...TEST_ENV, PUBLIC_SHARING: "false" })).toBeNull();
+
+    await request(`http://localhost/bookmarks/${id}/share`, { method: "DELETE", headers });
+    expect(await listed()).toBeNull();
+    expect(await revision()).toBeGreaterThan(afterPublish);
   });
 
   it("deletes only the selected bookmark even if an encoded URL looks the same", async () => {

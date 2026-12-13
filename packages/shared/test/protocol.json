@@ -42,6 +42,7 @@
         "created_at": "2026-12-12T12:00:00.000Z",
         "updated_at": "2026-12-12T12:00:00.000Z",
         "extraction_status": "pending",
+        "share_url": null,
         "image_url": null,
         "site_name": null
       },
@@ -63,6 +64,7 @@
         "created_at": "2026-12-12T12:00:00.000Z",
         "updated_at": "2026-12-12T12:00:00.000Z",
         "extraction_status": "complete",
+        "share_url": null,
         "image_url": null,
         "site_name": null
       },

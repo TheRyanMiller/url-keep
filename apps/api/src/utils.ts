@@ -93,7 +93,8 @@ export function validateHttpsImageUrl(input: string | undefined): string | null 
   return url.toString();
 }
 
-export function bookmarkToApi(bookmark: BookmarkRecord) {
+// shareOrigin is null when this server does not publish reader links.
+export function bookmarkToApi(bookmark: BookmarkRecord, shareOrigin: string | null) {
   return {
     id: bookmark.id,
     url: bookmark.url,
@@ -107,6 +108,7 @@ export function bookmarkToApi(bookmark: BookmarkRecord) {
     created_at: bookmark.createdAt,
     updated_at: bookmark.updatedAt,
     extraction_status: bookmark.extractionStatus ?? null,
+    share_url: shareOrigin && bookmark.shareId ? `${shareOrigin}/s/${bookmark.shareId}` : null,
   };
 }
 

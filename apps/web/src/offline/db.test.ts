@@ -45,6 +45,7 @@ describe("offline account storage", () => {
       image_url: null,
       site_name: null,
       extraction_status: "complete",
+      share_url: null,
       saved_via: "web",
       created_at: "2026-01-01",
       updated_at: "2026-01-01",

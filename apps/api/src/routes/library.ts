@@ -1,7 +1,7 @@
 import { saveBookmark } from "../save";
 import { Hono, type Context } from "hono";
 import { errorResponse, parseJsonBody, readTextBodyWithLimit, type AppEnv } from "../http";
-import { narrationEnabled } from "../instance";
+import { configuration, narrationEnabled } from "../instance";
 import {
   CAPTURE_REQUEST_MAX_BYTES,
   MANIFEST_MAX_LIMIT,
@@ -27,6 +27,11 @@ function parseManifestQuery(c: Context<AppEnv>) {
   return { cursor, limit };
 }
 
+function shareOrigin(c: Context<AppEnv>) {
+  const { origin, capabilities } = configuration(c.env);
+  return capabilities.public_sharing ? origin : null;
+}
+
 function bookmarkSaveResponse(
   c: Context<AppEnv>,
   bookmark: BookmarkRecord,
@@ -35,7 +40,7 @@ function bookmarkSaveResponse(
 ) {
   return c.json(
     {
-      item: bookmarkMutationItem(bookmark, content),
+      item: bookmarkMutationItem(c, bookmark, content),
       outcome:
         content?.extractionStatus === "complete"
           ? "preserved"
@@ -63,9 +68,13 @@ function articleMetadataToApi(content: ArticleContentRecord | null) {
     : null;
 }
 
-function bookmarkMutationItem(bookmark: BookmarkRecord, content: ArticleContentRecord | null) {
+function bookmarkMutationItem(
+  c: Context<AppEnv>,
+  bookmark: BookmarkRecord,
+  content: ArticleContentRecord | null,
+) {
   return {
-    bookmark: bookmarkToApi(bookmark),
+    bookmark: bookmarkToApi(bookmark, shareOrigin(c)),
     article: articleMetadataToApi(content),
   };
 }
@@ -85,7 +94,7 @@ library.get("/sync/manifest", (c) => {
     c.header("Cache-Control", "no-store");
     return c.json({
       items: result.items.map((item) => ({
-        ...bookmarkMutationItem(item.bookmark, item.content),
+        ...bookmarkMutationItem(c, item.bookmark, item.content),
         narration: narrationEnabled(c.env) ? item.narration : null,
       })),
       next_cursor: result.nextCursor,
@@ -131,7 +140,7 @@ library.get("/bookmarks/by-url", (c) => {
     return errorResponse("not_found", "Bookmark not found", 404);
   }
 
-  return c.json({ item: bookmarkToApi(bookmark) });
+  return c.json({ item: bookmarkToApi(bookmark, shareOrigin(c)) });
 });
 
 library.post("/bookmarks", async (c) => {
@@ -161,7 +170,7 @@ library.patch("/bookmarks/:id", async (c) => {
   bookmark.updatedAt = nowIso();
   c.get("store").rename(bookmark.userId, bookmark.id, bookmark.title, bookmark.updatedAt);
   const content = c.get("store").getArticleContentByBookmarkId(c.get("auth").user.id, bookmark.id);
-  return c.json({ item: bookmarkMutationItem(bookmark, content) });
+  return c.json({ item: bookmarkMutationItem(c, bookmark, content) });
 });
 
 library.put("/bookmarks/:id/capture", async (c) => {
@@ -195,7 +204,7 @@ library.put("/bookmarks/:id/capture", async (c) => {
   const current = store.getBookmarkById(user.id, bookmark.id);
   if (!current) return errorResponse("not_found", "Bookmark not found", 404);
   const article = store.getArticleContentByBookmarkId(user.id, bookmark.id);
-  return c.json({ ...result, item: bookmarkMutationItem(current, article) });
+  return c.json({ ...result, item: bookmarkMutationItem(c, current, article) });
 });
 
 library.post("/bookmarks/:id/extract", (c) => {
@@ -224,17 +233,17 @@ library.post("/bookmarks/:id/extract", (c) => {
         409,
       );
     }
-    return c.json({ item: bookmarkMutationItem(bookmark, existing) });
+    return c.json({ item: bookmarkMutationItem(c, bookmark, existing) });
   }
 
   if (existing?.extractionStatus === "complete" && !force) {
-    return c.json({ item: bookmarkMutationItem(bookmark, existing) });
+    return c.json({ item: bookmarkMutationItem(c, bookmark, existing) });
   }
 
   const store = c.get("store");
   store.ensureJob(bookmark, force);
   const current = store.getBookmarkById(user.id, bookmark.id) ?? bookmark;
-  return c.json({ item: bookmarkMutationItem(current, existing) }, 202);
+  return c.json({ item: bookmarkMutationItem(c, current, existing) }, 202);
 });
 
 library.delete("/bookmarks/by-url", (c) => {

@@ -71,6 +71,8 @@ export const bookmarkSchema = z.object({
   created_at: z.string(),
   updated_at: z.string(),
   extraction_status: extractionStatusSchema.nullable(),
+  // The live public reader link. Older servers leave it out.
+  share_url: z.string().url().nullable().default(null),
 });
 
 export const contentSourceSchema = z.enum(["client", "server"]);

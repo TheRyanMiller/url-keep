@@ -93,8 +93,12 @@ describe("article write precedence", () => {
     store.putClientArticleContent(content, undefined, null);
     expect(store.getSyncRevision(item.userId)).toBe(afterArticle);
 
+    // A reader link shows in lists. Publishing the live link again changes nothing.
     store.enableBookmarkShare(item.userId, item.id, content.id, "share", nowIso());
-    expect(store.getSyncRevision(item.userId)).toBe(afterArticle);
+    const afterShare = store.getSyncRevision(item.userId);
+    expect(afterShare).toBeGreaterThan(afterArticle);
+    store.enableBookmarkShare(item.userId, item.id, content.id, "other", nowIso());
+    expect(store.getSyncRevision(item.userId)).toBe(afterShare);
   });
 });
 
