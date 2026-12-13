@@ -37,10 +37,16 @@ final class LibraryTests: XCTestCase {
             for scheme in [ColorScheme.light, .dark] {
                 let colors = palette.colors(scheme)
                 let page = luminance(colors.page)
-                for role in [colors.ink, colors.muted, colors.accent, colors.audio] {
+                if palette == .graphite && scheme == .dark {
+                    XCTAssertGreaterThan(luminance(colors.ink), luminance(colors.readerInk))
+                } else {
+                    XCTAssertEqual(colors.ink, colors.readerInk)
+                }
+                for role in [colors.ink, colors.readerInk, colors.muted, colors.accent, colors.audio] {
                     let ink = luminance(role)
                     let contrast = (max(page, ink) + 0.05) / (min(page, ink) + 0.05)
-                    XCTAssertGreaterThanOrEqual(contrast, role == colors.ink ? 10 : 4.5, palette.rawValue)
+                    let primary = role == colors.ink || role == colors.readerInk
+                    XCTAssertGreaterThanOrEqual(contrast, primary ? 10 : 4.5, palette.rawValue)
                 }
             }
         }

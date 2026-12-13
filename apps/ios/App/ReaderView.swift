@@ -85,7 +85,7 @@ struct ReaderView<Actions: View>: View {
                 let fraction = Double(min(max(viewport.minY / room, 0), 1))
                 return (fraction * 300).rounded() / 300
             } action: { progress.fraction = $0 }
-            .foregroundStyle(colors.ink, colors.muted)
+            .foregroundStyle(colors.readerInk, colors.muted)
             .textSelection(.enabled)
             .frame(maxWidth: 640, alignment: .leading)
             .padding(.horizontal, 22).padding(.vertical, 24)

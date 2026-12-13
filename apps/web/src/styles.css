@@ -4,10 +4,14 @@
 :root,
 [data-palette="graphite"] {
   --bg: light-dark(#fafaf9, #24262b);
-  --fg: light-dark(#252930, #e0e1e4);
+  --fg: light-dark(#252930, #f1f2f4);
   --muted: light-dark(#63666d, #b0b3bb);
   --accent: light-dark(#363d47, #c2c8d2);
   --audio-accent: light-dark(#0969da, #75b6ff);
+}
+
+:root[data-palette="graphite"][data-theme="dark"] {
+  --reader-fg: #e0e1e4;
 }
 
 [data-palette="paper"] {
@@ -1428,6 +1432,7 @@ a.bookmark-link:active {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 24px;
+  color: var(--reader-fg, var(--fg));
 }
 
 .reader-header {

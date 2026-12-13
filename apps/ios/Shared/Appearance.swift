@@ -8,7 +8,7 @@ enum Palette: String, CaseIterable {
         let dark = scheme == .dark
         switch self {
         case .graphite:
-            return dark ? PageColors(0x24262b, 0xe0e1e4, 0xb0b3bb, 0xc2c8d2, audio: 0x75b6ff)
+            return dark ? PageColors(0x24262b, 0xf1f2f4, 0xb0b3bb, 0xc2c8d2, audio: 0x75b6ff, readerInk: 0xe0e1e4)
                         : PageColors(0xfafaf9, 0x252930, 0x63666d, 0x363d47, audio: 0x0969da)
         case .paper:
             return dark ? PageColors(0x292724, 0xe9e1d4, 0xbdb3a4, 0xe0ab91)
@@ -27,16 +27,17 @@ enum Palette: String, CaseIterable {
 }
 
 struct PageColors {
-    let page, ink, muted, accent, audio: Color
+    let page, ink, readerInk, muted, accent, audio: Color
     var panel: Color { ink.opacity(0.045) }
 
-    init(_ page: Int, _ ink: Int, _ muted: Int, _ accent: Int, audio: Int? = nil) {
+    init(_ page: Int, _ ink: Int, _ muted: Int, _ accent: Int, audio: Int? = nil, readerInk: Int? = nil) {
         func rgb(_ value: Int) -> Color {
             Color(.sRGB, red: Double(value >> 16) / 255,
                   green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255)
         }
         self.page = rgb(page)
         self.ink = rgb(ink)
+        self.readerInk = rgb(readerInk ?? ink)
         self.muted = rgb(muted)
         self.accent = rgb(accent)
         self.audio = rgb(audio ?? accent)
