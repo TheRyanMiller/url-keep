@@ -257,8 +257,9 @@ export function cleanArticleHtml(html: string, known: { title: string | null; au
     if (headline || byline) remove(block);
   }
 
+  // Compare innermost blocks only: a caption's own paragraph is not a repeat of the caption.
   let previous = "";
-  for (const block of [...root.querySelectorAll("p, figcaption")]) {
+  for (const block of [...root.querySelectorAll("p, figcaption")].filter((block) => !block.querySelector("p, figcaption"))) {
     const text = textOf(block);
     if (words(text) >= 4 && same(text, previous)) remove(block);
     else if (text) previous = text;

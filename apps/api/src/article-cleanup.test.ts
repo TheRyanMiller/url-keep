@@ -31,6 +31,13 @@ describe("article cleanup", () => {
     expect(clean(figure + figure)).toBe(figure);
   });
 
+  it("keeps a caption written as a paragraph inside the caption", () => {
+    const figure =
+      '<figure><img src="https://x.example/a.jpg"><figcaption><div><p>The north pier at dusk, before the storm. ' +
+      "<span>Credit: Harbor Desk</span></p></div></figcaption></figure>";
+    expect(clean(figure)).toBe(figure);
+  });
+
   it("never removes a mislabeled box that holds the story", () => {
     const { document } = parseHTML(
       `<html><body><div class="related-content"><p>${"Story text here. ".repeat(60)}</p></div>
