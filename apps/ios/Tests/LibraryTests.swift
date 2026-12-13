@@ -289,6 +289,37 @@ final class LibraryTests: XCTestCase {
         XCTAssertNil(api([]).readerLink(foreign))
     }
 
+    @MainActor func testSharingSurvivesFailedRefreshAndRelaunch() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let current = session
+        let files = LibraryFiles(id: current.libraryID, root: root)
+        _ = try await files.open()
+        try await files.install(.init(revision: 1, entries: [entry], capabilities: info.capabilities))
+        try await files.saveArticle(Data("saved".utf8), id: article)
+        try await files.finishPhotos(article)
+        let live = #"{"item":{"enabled":true,"share_url":"https://library.example/s/0123456789abcdef0123456789abcdef"}}"#
+        let client = api([try json(info), #"{"revision":1}"#, live, "down", "{}", "down"]).client
+        let library = Library(current, client: client, root: root, outbox: nil)
+        await library.refresh()
+        let link = try await library.publish(entry)
+        XCTAssertEqual(library.entries.first?.bookmark.share_url, link)
+        await library.refresh()
+        XCTAssertNotNil(library.syncProblem)
+        XCTAssertTrue(try XCTUnwrap(library.entries.first).shared)
+        let published = try await files.open().snapshot
+        XCTAssertEqual(published?.entries.first?.bookmark.share_url, link)
+        XCTAssertNil(published?.revision)
+
+        try await library.revoke(try XCTUnwrap(library.entries.first))
+        await library.refresh()
+        XCTAssertNotNil(library.syncProblem)
+        XCTAssertFalse(try XCTUnwrap(library.entries.first).shared)
+        let revoked = try await files.open().snapshot
+        XCTAssertEqual(revoked?.entries.first?.shared, false)
+        try await library.close()
+    }
+
     func testPossiblePreviewCanBePublishedButAChangedCopyCannot() async throws {
         let preview = Entry(bookmark: entry.bookmark,
                             article: .init(id: article, status: "complete", word_count: 40, author: nil,

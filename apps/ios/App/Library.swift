@@ -51,6 +51,7 @@ final class Library {
     }
     private var closed = false
     private var again = false
+    private var shareChanges = 0
     private(set) var downloads: Task<Void, Never>?
 
     var entries: [Entry] { snapshot?.entries ?? [] }
@@ -119,11 +120,15 @@ final class Library {
             again = false
             await checkOutbox()
             do {
+                let before = shareChanges
                 let next = try await api.sync(after: snapshot)
                 guard !closed else { return }
                 if let next {
+                    guard before == shareChanges else { continue }
                     try await files.install(next)
                     guard !closed else { return }
+                    guard before == shareChanges else { continue }
+                    snapshot = next
                     let readable = Set(next.entries.compactMap { $0.readable?.id })
                     let audio = Set(next.entries.compactMap { $0.narration?.id })
                     articles.formIntersection(readable)
@@ -134,7 +139,6 @@ final class Library {
                     places = places.filter { readable.contains($0.key) }
                     if places.count != previousCount { try? await files.savePlaces(places) }
                     if let id = player.recordingID, !audio.contains(id) { player.stop() }
-                    snapshot = next
                     videos.reconcile(next.entries)
                 }
                 if entries.contains(where: \.video) { videos.sync() }
@@ -183,6 +187,32 @@ final class Library {
             await refresh()
             return true
         } catch { report(error); return false }
+    }
+
+    func publish(_ entry: Entry) async throws -> URL {
+        guard let link = try await api.share(entry, publish: true) else { throw KeepError.invalidShare }
+        try await recordSharing(entry, link: link)
+        return link
+    }
+
+    func revoke(_ entry: Entry) async throws {
+        try await api.revoke(entry)
+        try await recordSharing(entry, link: nil)
+    }
+
+    // A successful publish or revoke stands even if the next sync fails.
+    // Invalidate both the cached revision and any older manifest in flight.
+    private func recordSharing(_ entry: Entry, link: URL?) async throws {
+        guard !closed else { throw CancellationError() }
+        guard var local = snapshot, let index = local.entries.firstIndex(where: { $0.id == entry.id }),
+              local.entries[index].article?.id == entry.article?.id else { throw KeepError.changed }
+        local.entries[index].bookmark.share_url = link
+        local.revision = nil
+        snapshot = local
+        shareChanges += 1
+        if refreshing { again = true }
+        do { try await files.saveIndex(local) } catch { syncProblem = "Couldn’t store sharing status" }
+        guard !closed else { throw CancellationError() }
     }
 
     func body(_ id: String) async throws -> Data {

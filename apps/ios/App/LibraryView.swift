@@ -332,7 +332,7 @@ struct LibraryView: View {
         if entry.shared {
             Button("Stop sharing", systemImage: "eye.slash") {
                 Task {
-                    if await library.mutate({ try await library.api.revoke(entry) }) {
+                    if await library.mutate({ try await library.revoke(entry) }) {
                         library.notice = "Reader link turned off"
                     }
                 }
@@ -361,13 +361,10 @@ struct LibraryView: View {
         Task {
             defer { publishing = nil }
             do {
-                let link = try await library.api.share(entry, publish: true)
-                await library.refresh()
-                if let link { await ShareSheet.present(link) }
-            } catch {
-                library.report(error)
-                await library.refresh()
-            }
+                let link = try await library.publish(entry)
+                await ShareSheet.present(link)
+            } catch { library.report(error) }
+            await library.refresh()
         }
     }
 

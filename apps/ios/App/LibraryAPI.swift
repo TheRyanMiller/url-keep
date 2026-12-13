@@ -15,7 +15,7 @@ struct Entry: Codable, Identifiable {
         let created_at: String
         let extraction_status: String?
         // The live reader link, when this save is shared.
-        let share_url: URL?
+        var share_url: URL?
         var site_name: String? = nil
         var image_url: String? = nil
         var video: Video? = nil
@@ -39,7 +39,7 @@ struct Entry: Codable, Identifiable {
         let sha256: String
     }
 
-    let bookmark: Bookmark
+    var bookmark: Bookmark
     let article: Article?
     let narration: Recording?
 
@@ -70,8 +70,8 @@ struct Entry: Codable, Identifiable {
 }
 
 struct LibrarySnapshot: Codable {
-    let revision: Int
-    let entries: [Entry]
+    var revision: Int?
+    var entries: [Entry]
     let capabilities: Instance.Capabilities
 }
 

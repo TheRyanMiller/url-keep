@@ -97,7 +97,7 @@ describe("one-tap sharing", () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(readerUrl));
     expect(client.enableBookmarkShare).toHaveBeenCalledWith(story.id, "copy-1");
     expect(toasts).toEqual(["reader link copied"]);
-    expect(setShareUrl).toHaveBeenCalledWith(story.id, readerUrl);
+    expect(setShareUrl).toHaveBeenCalledWith(story.id, story.articleId, readerUrl);
 
     view.rerender(<Actions item={{ ...story, id: "story-2" }} />);
     fireEvent.click(screen.getByRole("button", { name: "share reader view" }));
@@ -147,6 +147,6 @@ describe("one-tap sharing", () => {
     fireEvent.click(screen.getByRole("button", { name: "stop sharing" }));
     await waitFor(() => expect(toasts).toContain("reader link turned off"));
     expect(client.disableBookmarkShare).toHaveBeenCalledWith(story.id);
-    expect(setShareUrl).toHaveBeenCalledWith(story.id, null);
+    expect(setShareUrl).toHaveBeenCalledWith(story.id, story.articleId, null);
   });
 });

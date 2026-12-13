@@ -207,9 +207,9 @@ export class SyncManager {
     return getOfflineArticle(bookmarkId);
   }
 
-  async setShareUrl(bookmarkId: string, shareUrl: string | null) {
+  async setShareUrl(bookmarkId: string, articleId: string | null, shareUrl: string | null) {
     if (!isPrivateStorageGenerationCurrent(this.generation)) return;
-    await setOfflineShareUrl(bookmarkId, shareUrl, this.generation);
+    await setOfflineShareUrl(bookmarkId, articleId, shareUrl, this.generation);
   }
 
   async waitForHydrationForTests() {

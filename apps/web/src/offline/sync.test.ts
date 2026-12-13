@@ -108,6 +108,29 @@ describe("SyncManager", () => {
     expect((await manager.getBookmarks())[0]?.video).toEqual(talk.bookmark.video);
   });
 
+  it("reconciles a late publish response after a different tab has synced a revoke", async () => {
+    const story = item("Tides");
+    await replaceOfflineManifest([story], 1);
+    const page = { items: [story], next_cursor: null };
+    const remote = client({ revisions: [3, 3, 3, 3], pages: [page, page] });
+    const publisher = new SyncManager(remote.api);
+    await new SyncManager(remote.api).syncOnce();
+    await publisher.setShareUrl(story.bookmark.id, story.article!.id, "https://example.com/expired");
+    expect((await getOfflineSyncState())?.accepted_revision).toBeNull();
+    await publisher.syncAfterMutation();
+    expect((await publisher.getBookmarks())[0]?.share_url).toBeNull();
+    expect((await getOfflineSyncState())?.accepted_revision).toBe(3);
+  });
+
+  it("never applies an earlier copy's link to its replacement", async () => {
+    const story = item("Revised");
+    await replaceOfflineManifest([story], 3);
+    const manager = new SyncManager(client({ revisions: [], pages: [] }).api);
+    await manager.setShareUrl(story.bookmark.id, "previous-copy", "https://example.com/expired");
+    expect((await manager.getBookmarks())[0]?.share_url).toBeNull();
+    expect((await getOfflineSyncState())?.accepted_revision).toBe(3);
+  });
+
   it("checks a fresh revision when a save completes during foreground sync", async () => {
     await replaceOfflineManifest([], 1);
     const remote = client({

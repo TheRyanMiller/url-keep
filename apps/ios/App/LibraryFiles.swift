@@ -85,9 +85,12 @@ actor LibraryFiles {
         allowed.formUnion(snapshot.entries.compactMap { $0.narration?.id })
     }
 
-    func install(_ snapshot: LibrarySnapshot) throws {
-        guard !closed else { throw CancellationError() }
+    func saveIndex(_ snapshot: LibrarySnapshot) throws {
         try write(JSONEncoder().encode(snapshot), "index")
+    }
+
+    func install(_ snapshot: LibrarySnapshot) throws {
+        try saveIndex(snapshot)
         allow(snapshot)
         for (ext, names) in try contents() where ["html", "mp3", "time", "photos"].contains(ext) {
             for name in names.subtracting(allowed) {

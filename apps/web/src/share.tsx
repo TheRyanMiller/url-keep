@@ -89,7 +89,7 @@ export function useSharing() {
       if (!share.share_url) throw new Error("couldn’t create the reader link");
       created = true;
       // The library has the link from here on, whatever becomes of the share sheet.
-      void offline.setShareUrl(item.id, share.share_url);
+      void offline.setShareUrl(item.id, item.articleId, share.share_url);
       return share.share_url;
     });
     setBusy(true);
@@ -108,7 +108,7 @@ export function useSharing() {
     try {
       await client.disableBookmarkShare(item.id);
       toast("reader link turned off");
-      await offline.setShareUrl(item.id, null);
+      await offline.setShareUrl(item.id, item.articleId, null);
     } catch (caught) {
       toast.error(formatError(caught, "couldn’t turn off the reader link"));
     } finally {

@@ -239,14 +239,22 @@ export async function replaceOfflineManifest(
 // A reader link made or turned off on this device. The next manifest replaces the row.
 export async function setOfflineShareUrl(
   bookmarkId: string,
+  articleId: string | null,
   shareUrl: string | null,
   generation = privateStorageGeneration,
 ) {
   const db = await getOfflineDb();
   if (!isPrivateStorageGenerationCurrent(generation)) return;
-  const tx = db.transaction("bookmarks", "readwrite");
-  const bookmark = await tx.store.get(bookmarkId);
-  if (bookmark) await tx.store.put({ ...bookmark, share_url: shareUrl });
+  const tx = db.transaction(["bookmarks", "article_meta", "sync_meta"], "readwrite");
+  const bookmarks = tx.objectStore("bookmarks");
+  const bookmark = await bookmarks.get(bookmarkId);
+  const article = await tx.objectStore("article_meta").get(bookmarkId);
+  if (bookmark && (article?.id ?? null) === articleId) {
+    await bookmarks.put({ ...bookmark, share_url: shareUrl });
+    // Another tab may already have synced a later revoke. This edited row
+    // no longer represents that revision, even when the server hasn't changed.
+    await tx.objectStore("sync_meta").put({ key: "state", accepted_revision: null });
+  }
   await tx.done;
 }
 
