@@ -40,4 +40,27 @@ describe("article cleanup", () => {
     expect(document.body.textContent).toContain("Story text here.");
     expect(document.body.textContent).not.toContain("Other story");
   });
+
+  it("keeps a short story in a mislabeled box and still drops promotions beside it", () => {
+    const story = "The pier reopens Friday after a month of repairs to its pilings. ".repeat(4);
+    const { document } = parseHTML(
+      `<html><body><div class="post related-tags"><p>${story}</p></div>
+       <div class="related-stories"><p><a href="/a">Bridge repairs begin across the bay this week</a></p>
+       <p><a href="/b">Night buses return to the far shore next month</a></p></div>
+       <div class="ad-container"><p>Advertisement</p></div></body></html>`,
+    );
+    preparePage(document);
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("The pier reopens Friday");
+    expect(text).not.toContain("Bridge repairs begin");
+    expect(text).not.toContain("Advertisement");
+  });
+
+  it("removes nothing by name from a page without paragraphs", () => {
+    const { document } = parseHTML(
+      `<html><body><div class="related-post">A post written without paragraph tags.</div></body></html>`,
+    );
+    preparePage(document);
+    expect(document.body.textContent).toContain("A post written without paragraph tags.");
+  });
 });

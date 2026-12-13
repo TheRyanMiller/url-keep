@@ -6,6 +6,8 @@ import { endsWithCutOffPrompt } from "./completeness";
 // After it, on the article alone: drop leftover labels, inserts and repeated lines.
 
 const MAX_IMAGE_WIDTH = 1600;
+// A box that holds this much of the page's prose may be the story, whatever its name.
+const STORY_SHARE = 1 / 3;
 const TEXT_BLOCKS = "p, div, section, aside, header, footer, h1, h2, h3, h4, h5, h6, li, figcaption";
 const STRUCTURE = "p, div, section, aside, h1, h2, h3, h4, h5, h6, ul, ol, li, figure, table, blockquote, pre";
 const PROTECTED = "table, blockquote, pre, code";
@@ -96,12 +98,21 @@ function remove(element: Element) {
   element.parentNode?.removeChild(element);
 }
 
-// A mislabeled box can wrap the story itself. Never drop one that does.
-function holdsStory(element: Element) {
+// Words of running text in paragraphs. Link text doesn't count: a list of headlines isn't prose.
+function proseWords(element: Element) {
+  const paragraphs = element.tagName === "P" ? [element] : [...element.querySelectorAll("p")];
+  return paragraphs.reduce((total, paragraph) => {
+    const linked = [...paragraph.querySelectorAll("a")].reduce((sum, link) => sum + words(textOf(link)), 0);
+    return total + Math.max(0, words(textOf(paragraph)) - linked);
+  }, 0);
+}
+
+// A mislabeled box can wrap the story itself, on a long page or a short one. Never drop one
+// that holds the page's main structure or a large share of its prose.
+function holdsStory(element: Element, pageProse: number) {
   if (["HTML", "BODY", "MAIN", "ARTICLE"].includes(element.tagName)) return true;
   if (element.querySelector("h1, article, main")) return true;
-  const prose = [...element.querySelectorAll("p")].map(textOf).join(" ");
-  return words(prose) > 150;
+  return proseWords(element) >= pageProse * STORY_SHARE;
 }
 
 function bestFromSrcset(value: string | null): string | null {
@@ -175,8 +186,9 @@ function isJunkImage(image: Element, src: string) {
 }
 
 export function preparePage(document: Document) {
+  const pageProse = proseWords(document.body ?? document.documentElement);
   for (const box of [...document.querySelectorAll(JUNK_BOXES)]) {
-    if (box.isConnected && !holdsStory(box)) remove(box);
+    if (box.isConnected && !holdsStory(box, pageProse)) remove(box);
   }
   for (const image of [...document.querySelectorAll("img")]) {
     const src = imageSource(image);
