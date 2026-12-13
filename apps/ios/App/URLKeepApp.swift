@@ -86,6 +86,7 @@ struct AccountView: View {
         do { try await current.close() }
         catch { message = "Couldn’t remove all downloads. Restart the app to finish cleanup." }
         if !expired {
+            Outbox.shared?.clear()
             do { try await current.api.client.logout(session.token) }
             catch KeepError.signIn { return }
             catch { message = "Signed out on this iPhone. Revoke the session in web settings when online." }

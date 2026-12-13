@@ -28,7 +28,7 @@ PUBLIC_ORIGIN=https://keep.example.com ./url-keep serve
 - **Chrome** — Load the unpacked extension, enter the server address, grant access to that host and sign in. Pin the extension for one-click saves. Turn off **one-click save** in its settings to confirm each save.
 - **Web** — Open the same address. The reader downloads the 20 most recently updated articles and articles you open. Settings shows offline coverage and lets you download the entire library. Remote images can still need a connection.
 
-Saving requires a connection. Safari and Chrome can send the loaded page, including personalized or subscriber text. The server operator can read stored content. Other apps can share a link. URL Keep saves the link first and tries the public page if a loaded copy never arrives.
+On iPhone, a page shared while offline waits on the phone, and the app sends it once it reaches your server. Elsewhere saving needs a connection. Safari and Chrome can send the loaded page, including personalized or subscriber text. The server operator can read stored content. Other apps can share a link. URL Keep saves the link first and tries the public page if a loaded copy never arrives.
 
 If the new page has at least 30% less readable text, URL Keep keeps your original and shows the shorter copy for review. Closing the sheet keeps the original. Replacing it removes its public link and audio. An identical page leaves both intact.
 
@@ -71,7 +71,7 @@ Restore refuses to overwrite a library. It preserves accounts and passwords, inv
 
 Use the Node version in `.nvmrc` and run `npm ci`, `npm run build`, then `npm run package`. Find the executable in `apps/api/dist` and the verified archive and SHA-256 checksum in `dist`. Run `npm run typecheck`, `npm test` and `npm run test:portable` to verify the build.
 
-For iPhone, open [URLKeep.xcodeproj](apps/ios/URLKeep.xcodeproj) in Xcode. Choose your signing team for URLKeep and Share, use matching shared Keychain entitlements and run the URLKeep scheme on iOS 17 or later.
+For iPhone, open [URLKeep.xcodeproj](apps/ios/URLKeep.xcodeproj) in Xcode. Choose your signing team for URLKeep and Share. Both targets share a Keychain group and the App Group named by the `URL_KEEP_APP_GROUP` build setting; change it if you use your own bundle identifiers. Run the URLKeep scheme on iOS 17 or later.
 
 ## Package a release
 

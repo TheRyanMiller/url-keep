@@ -137,7 +137,9 @@ struct LibraryView: View {
             .background(alignment: .bottom) { Divider() }
             if let problem = library.syncProblem, library.snapshot != nil {
                 HStack {
-                    Label("\(problem) · \(library.articles.count) downloaded", systemImage: "exclamationmark.circle")
+                    Label(([problem, "\(library.articles.count) downloaded"] +
+                           (library.waiting > 0 ? ["\(library.waiting) to send"] : [])).joined(separator: " · "),
+                          systemImage: "exclamationmark.circle")
                     Spacer()
                     Button("Retry") { Task { await library.refresh(retryDownloads: true) } }.underline()
                 }.font(.caption.monospaced()).padding(.horizontal, 20).frame(minHeight: 44)
@@ -145,6 +147,9 @@ struct LibraryView: View {
             } else if let notice = library.notice {
                 Text(notice).font(.footnote.monospaced()).frame(maxWidth: .infinity).padding(12)
                     .background(Color(uiColor: .secondarySystemBackground))
+            } else if library.waiting > 0 {
+                Text("\(library.waiting) waiting to send").font(.footnote.monospaced()).frame(maxWidth: .infinity)
+                    .padding(12).background(Color(uiColor: .secondarySystemBackground))
             }
             if library.snapshot == nil && library.syncProblem == nil {
                 Spacer()

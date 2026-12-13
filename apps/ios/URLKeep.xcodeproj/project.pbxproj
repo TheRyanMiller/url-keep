@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		B9A71120A9EA46A69B321130 /* SessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FEE4587E6F69D2A83B1D63C /* SessionStore.swift */; };
+		5D127DD4ADCC32408D86C0C4 /* Outbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD28FD672263EEBE45A2A23B /* Outbox.swift */; };
 		74696FDD0740BD77EE7BFD26 /* LibraryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02BBEACCBDAD7544D8B8EEE9 /* LibraryTests.swift */; };
 		4749AF6115BC2A60BA3BB344 /* Narration.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB98768F987A804224516B1A /* Narration.swift */; };
 		37945ADB0A77622CE9C001F2 /* Narration.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB98768F987A804224516B1A /* Narration.swift */; };
@@ -34,10 +35,12 @@
 		7A6DF8AFF4A1EA0DC7681B0F /* KeepClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = C64E5110939061231A622788 /* KeepClient.swift */; };
 		7DA018CE650EB607A26F4960 /* ShareTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 927099AEED0498302ABA4DFE /* ShareTests.swift */; };
 		7DD3410206776F8878E1457E /* SessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FEE4587E6F69D2A83B1D63C /* SessionStore.swift */; };
+		F078249D9295D32201ED5E0E /* Outbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD28FD672263EEBE45A2A23B /* Outbox.swift */; };
 		8116FBF2BB26E3A9BC8E0707 /* Capture.js in Resources */ = {isa = PBXBuildFile; fileRef = E0670DB2E845020C00ABE0DD /* Capture.js */; };
 		950EC41AF333D88B2632B238 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1A9FBC135237912A90BB451B /* Foundation.framework */; };
 		A5568A9CAD3E99E4056D4E00 /* Input.swift in Sources */ = {isa = PBXBuildFile; fileRef = 321FC46B7AF0B27C3E3DE544 /* Input.swift */; };
 		AE406E48B764817D979589DE /* SessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FEE4587E6F69D2A83B1D63C /* SessionStore.swift */; };
+		A30FC63650EA10E7AA936E9F /* Outbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD28FD672263EEBE45A2A23B /* Outbox.swift */; };
 		C186FE11BADB346EEFD3244E /* URLKeepApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51E152E8D4EDAEB173A29517 /* URLKeepApp.swift */; };
 		C2042012A8686D0FCD769E3F /* Brand.swift in Sources */ = {isa = PBXBuildFile; fileRef = EED38D3159ED18F17E8A790E /* Brand.swift */; };
 		C8501B4967839848A16695CA /* KeepClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = C64E5110939061231A622788 /* KeepClient.swift */; };
@@ -86,6 +89,7 @@
 		1A9FBC135237912A90BB451B /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
 		2C012F84600D7CACBC6B9731 /* ShareViewController.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ShareViewController.swift; path = Share/ShareViewController.swift; sourceTree = "<group>"; };
 		2FEE4587E6F69D2A83B1D63C /* SessionStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SessionStore.swift; path = Shared/SessionStore.swift; sourceTree = "<group>"; };
+		CD28FD672263EEBE45A2A23B /* Outbox.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = Outbox.swift; path = Shared/Outbox.swift; sourceTree = "<group>"; };
 		310FB740364C3EA5B7B66D89 /* ShareTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ShareTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		321FC46B7AF0B27C3E3DE544 /* Input.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = Input.swift; path = Share/Input.swift; sourceTree = "<group>"; };
 		5019E76BFA1B866575BFA351 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; name = Info.plist; path = Share/Info.plist; sourceTree = "<group>"; };
@@ -159,6 +163,7 @@
 				EED38D3159ED18F17E8A790E /* Brand.swift */,
 				C64E5110939061231A622788 /* KeepClient.swift */,
 				2FEE4587E6F69D2A83B1D63C /* SessionStore.swift */,
+				CD28FD672263EEBE45A2A23B /* Outbox.swift */,
 				5838E91573383627D1211A78 /* URLKeep.entitlements */,
 				927099AEED0498302ABA4DFE /* ShareTests.swift */,
 				5F6D3BA94EAA4460DCE8DFAE /* url-keep-logo.png */,
@@ -311,6 +316,7 @@
 				C2042012A8686D0FCD769E3F /* Brand.swift in Sources */,
 				C8501B4967839848A16695CA /* KeepClient.swift in Sources */,
 				AE406E48B764817D979589DE /* SessionStore.swift in Sources */,
+				A30FC63650EA10E7AA936E9F /* Outbox.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -330,6 +336,7 @@
 				560DE6F62DCE0162E20474C1 /* Brand.swift in Sources */,
 				68BE257A09659B2169F36FE3 /* KeepClient.swift in Sources */,
 				7DD3410206776F8878E1457E /* SessionStore.swift in Sources */,
+				F078249D9295D32201ED5E0E /* Outbox.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -344,6 +351,7 @@
 				3EA3DD6B2D8D9D3BA82FCAEA /* LibraryFiles.swift in Sources */,
 				335094BFB5C7B7D26A733E6F /* LibraryAPI.swift in Sources */,
 				B9A71120A9EA46A69B321130 /* SessionStore.swift in Sources */,
+				5D127DD4ADCC32408D86C0C4 /* Outbox.swift in Sources */,
 				A5568A9CAD3E99E4056D4E00 /* Input.swift in Sources */,
 				7A6DF8AFF4A1EA0DC7681B0F /* KeepClient.swift in Sources */,
 				7DA018CE650EB607A26F4960 /* ShareTests.swift in Sources */,
@@ -426,6 +434,7 @@
 		9BC3D8088B5A0C67CEF14E4F /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				URL_KEEP_APP_GROUP = group.com.url-keep.ios;
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
@@ -547,6 +556,7 @@
 		FEDAA0A44FB821821BA17B92 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				URL_KEEP_APP_GROUP = group.com.url-keep.ios;
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;

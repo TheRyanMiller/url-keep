@@ -2,8 +2,8 @@ import Foundation
 import Security
 
 enum SessionStore {
-    // Both targets declare the same first Keychain group. No App Group files,
-    // cookies, or pasteboard handoff are needed.
+    // Both targets declare the same first Keychain group, so the session needs no
+    // App Group files, cookies, or pasteboard handoff. Only saves made offline use the App Group.
     private static var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrAccount as String: "session",

@@ -179,6 +179,38 @@ final class LibraryTests: XCTestCase {
         catch KeepError.changed {}
     }
 
+    func testOfflineSavesWaitAndThenSendInOrder() async throws {
+        let outbox = Outbox(folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        defer { outbox.clear() }
+        let other = Session(origin: origin, instance: info, libraryID: UUID(), token: "other",
+                            user: .init(id: article, email: "other@example.test"))
+        try outbox.add(SharedPage(URL(string: "https://news.test/first")!, title: "First", html: "<p>One</p>")!,
+                       for: session)
+        try outbox.add(SharedPage(URL(string: "https://news.test/elsewhere")!)!, for: other)
+        try outbox.add(SharedPage(URL(string: "https://news.test/second")!, title: "Second")!, for: session)
+        XCTAssertEqual(outbox.items().map(\.url.path), ["/first", "/elsewhere", "/second"])
+        XCTAssertEqual(outbox.items().first?.html, "<p>One</p>")
+
+        // Still offline, or the server is down: nothing is sent and nothing is lost.
+        let offline = KeepClient(origin: origin) { _ in throw URLError(.notConnectedToInternet) }
+        for client in [offline, api(["down"]).client] {
+            let result = await outbox.deliver(as: session, client: client)
+            XCTAssertEqual(result.waiting, 2)
+            XCTAssertEqual(result.refused, [])
+        }
+        // Another account's save is never sent.
+        XCTAssertEqual(outbox.items().map(\.url.path), ["/first", "/second"])
+
+        var requests = [URLRequest]()
+        let queued = #"{"item":{"bookmark":{"id":"b"},"article":null},"outcome":"queued"}"#
+        let online = await outbox.deliver(as: session, client: api(["bad", queued]) { requests.append($0) }.client)
+        XCTAssertEqual(online.waiting, 0)
+        XCTAssertEqual(online.refused, ["First"])
+        XCTAssertEqual(try requests.map { try JSONDecoder().decode([String: String].self, from: $0.httpBody!)["url"] },
+                       ["https://news.test/first", "https://news.test/second"])
+        XCTAssertTrue(outbox.items().isEmpty)
+    }
+
     func testConnectExplainsAnAddressWithoutURLKeep() async throws {
         do { _ = try await replying404("404 Not Found").connect(); XCTFail("Expected no server") }
         catch KeepError.noServer {}

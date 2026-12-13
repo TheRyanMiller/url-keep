@@ -29,6 +29,9 @@ final class Library {
     }
     var notice: String?
     var issue: String?
+    // Saves shared while offline that haven't reached the server yet.
+    private(set) var waiting = 0
+    private let outbox: Outbox?
     var policy: DownloadPolicy {
         didSet {
             UserDefaults.standard.set(policy.rawValue, forKey: "downloads")
@@ -42,9 +45,10 @@ final class Library {
     var entries: [Entry] { snapshot?.entries ?? [] }
     var capabilities: Instance.Capabilities { snapshot?.capabilities ?? api.session.instance.capabilities }
 
-    init(_ session: Session, client: KeepClient? = nil, root: URL = LibraryFiles.root) {
+    init(_ session: Session, client: KeepClient? = nil, root: URL = LibraryFiles.root, outbox: Outbox? = .shared) {
         api = LibraryAPI(session, client: client)
         files = LibraryFiles(id: session.libraryID, root: root)
+        self.outbox = outbox
         policy = DownloadPolicy(rawValue: UserDefaults.standard.string(forKey: "downloads") ?? "") ?? .recent
     }
 
@@ -94,6 +98,7 @@ final class Library {
         }
         repeat {
             again = false
+            await sendWaiting()
             do {
                 let next = try await api.sync(after: snapshot)
                 guard !closed else { return }
@@ -125,6 +130,16 @@ final class Library {
                 syncProblem = error is URLError ? "Offline" : "Sync unavailable"
             }
         } while again && !closed && !expired && !Task.isCancelled
+    }
+
+    private func sendWaiting() async {
+        guard let outbox else { return }
+        let result = await outbox.deliver(as: api.session, client: api.client)
+        guard !closed else { return }
+        waiting = result.waiting
+        if let title = result.refused.first {
+            notice = result.refused.count == 1 ? "Couldn’t save “\(title)”" : "Couldn’t save \(result.refused.count) links"
+        }
     }
 
     func report(_ error: Error) {

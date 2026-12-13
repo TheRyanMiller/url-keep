@@ -85,7 +85,10 @@ final class ShareTests: XCTestCase {
 
     func testCapture() async throws {
         let (result, requests) = try await runSave([response(), response("captured")])
-        XCTAssertEqual(result, .captured)
+        XCTAssertEqual(result, .captured(minutes: nil, preview: false))
+        XCTAssertEqual(result.message, "Page saved")
+        XCTAssertEqual(SaveResult.captured(minutes: 8, preview: false).message, "Saved · 8 min read")
+        XCTAssertEqual(SaveResult.captured(minutes: 1, preview: true).message, "Saved · preview only")
         XCTAssertEqual(requests.map { $0.url!.path }, ["/api/bookmarks", "/api/bookmarks/b/capture"])
         XCTAssertEqual(requests.last?.httpMethod, "PUT")
         XCTAssertEqual(requests.last?.httpBody, Data("live".utf8))
@@ -132,7 +135,7 @@ final class ShareTests: XCTestCase {
         XCTAssertNil(initial.last?.value(forHTTPHeaderField: "X-URL-Keep-Replace"))
         XCTAssertEqual(candidate.candidate.text, "preview")
         let (approved, sent) = try await runSave([response("captured")], replacing: candidate)
-        XCTAssertEqual(approved, .captured)
+        XCTAssertEqual(approved, .captured(minutes: nil, preview: false))
         XCTAssertEqual(sent.count, 1)
         XCTAssertEqual(sent[0].httpBody, initial.last?.httpBody)
         XCTAssertEqual(sent[0].value(forHTTPHeaderField: "X-URL-Keep-Replace"), "proof")
@@ -160,6 +163,6 @@ final class ShareTests: XCTestCase {
         let result = try await client.save(SharedPage(url)!, token: session.token)
         XCTAssertEqual(result, .queued)
         let page = try await client.save(SharedPage(url, html: "page")!, token: session.token)
-        XCTAssertEqual(page, .captured)
+        XCTAssertEqual(page, .captured(minutes: 1, preview: false))
     }
 }

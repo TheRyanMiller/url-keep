@@ -10,9 +10,10 @@ enum ClientSmoke {
         let html = "<article><h1>Example</h1><p>" +
             String(repeating: "Subscriber article from the loaded page. ", count: 50) + "</p></article>"
         let page = SharedPage(URL(string: "https://news.example/saved")!, html: html)!
-        guard info.limits.capture_bytes >= html.utf8.count,
-              [SaveResult.captured, .unchanged].contains(try await client.save(page, token: session.token)) else {
-            throw KeepError.server
+        guard info.limits.capture_bytes >= html.utf8.count else { throw KeepError.server }
+        switch try await client.save(page, token: session.token) {
+        case .captured, .unchanged: break
+        default: throw KeepError.server
         }
         let library = LibraryAPI(session)
         guard let snapshot = try await library.sync(after: nil),

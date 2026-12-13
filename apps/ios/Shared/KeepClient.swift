@@ -54,12 +54,16 @@ struct CaptureReview: Equatable {
 }
 
 enum SaveResult: Equatable {
-    case captured, queued, preserved, link, unchanged, failedPending, failedPreserved, unconfirmed, stale
+    case queued, preserved, link, unchanged, failedPending, failedPreserved, unconfirmed, stale, waiting
+    case captured(minutes: Int?, preview: Bool)
     case review(CaptureReview)
 
     var message: String {
         switch self {
+        case .captured(_, true): "Saved · preview only"
+        case .captured(let minutes?, _): "Saved · \(minutes) min read"
         case .captured: "Page saved"
+        case .waiting: "Saved on iPhone · sends when online"
         case .queued: "Link saved · preparing reader"
         case .preserved: "Kept saved copy"
         case .link: "Link saved"
@@ -110,10 +114,19 @@ enum KeepError: LocalizedError {
 private struct Mutation: Decodable {
     struct Item: Decodable {
         struct Bookmark: Decodable { let id: String }
-        struct Article: Decodable { let id: String; let status: String }
+        struct Article: Decodable {
+            let id: String
+            let status: String
+            let word_count: Int?
+            let preview: Bool?
+        }
         let bookmark: Bookmark
         let article: Article?
         var completeID: String? { article?.status == "complete" ? article?.id : nil }
+        var minutes: Int? {
+            guard completeID != nil, let words = article?.word_count, words > 0 else { return nil }
+            return Int(ceil(Double(words) / 230))
+        }
     }
     let item: Item
     enum Outcome: String, Decodable {
@@ -333,7 +346,7 @@ struct KeepClient {
                                          base: base, approval: review?.candidate.approval)
             let result = try JSONDecoder().decode(Mutation.self, from: data)
             switch result.outcome {
-            case .captured: return .captured
+            case .captured: return .captured(minutes: result.item.minutes, preview: result.item.article?.preview == true)
             case .unchanged: return .unchanged
             case .failed_pending: return .failedPending
             case .failed_preserved: return .failedPreserved

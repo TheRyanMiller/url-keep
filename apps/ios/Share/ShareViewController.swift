@@ -123,6 +123,16 @@ private struct SaveView: View {
             } catch KeepError.signIn {
                 if try SessionStore.read()?.token == session.token { try SessionStore.clear() }
                 throw KeepError.signIn
+            } catch where replacement == nil && Outbox.later(error) {
+                // Keep the page on the phone. The app sends it once the server can be reached.
+                guard let outbox = Outbox.shared else { throw error }
+                try outbox.add(page, for: session)
+                outcome = .waiting
+            }
+            // The link arrived but the page didn't: the app sends the page again later.
+            if outcome == .unconfirmed, replacement == nil, page.html != nil, let outbox = Outbox.shared,
+               (try? outbox.add(page, for: session)) != nil {
+                outcome = .waiting
             }
             UIAccessibility.post(notification: .announcement, argument: outcome?.message)
             if outcome?.needsAttention == true { expand(); return }
