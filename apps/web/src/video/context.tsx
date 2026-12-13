@@ -22,8 +22,11 @@ export function Videos({ children }: { children: ReactNode }) {
       .getBookmarks()
       .then((items) => {
         if (!active) return;
-        if (online && items.some((item) => item.bucket === "videos"))
-          void history.sync().catch(() => {});
+        const ids = new Set(
+          items.filter((item) => item.bucket === "videos").map((item) => item.id),
+        );
+        history.reconcile(ids);
+        if (online && ids.size) void history.sync().catch(() => {});
         return files.reconcile(items);
       })
       .catch(() => {});

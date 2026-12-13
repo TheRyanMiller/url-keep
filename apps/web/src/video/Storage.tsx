@@ -16,8 +16,7 @@ function Quality() {
       aria-label="quality"
       value={files.quality}
       onChange={(e) => {
-        files.quality = Number(e.target.value);
-        files.update();
+        files.configure({ quality: Number(e.target.value) });
       }}
     >
       {[480, 720, 1080].map((n) => (
@@ -48,9 +47,8 @@ export function DownloadButton({ item, menu = false }: { item: Bookmark; menu?: 
   if (!files.supported || (!item.downloadable && !local)) return null;
   const title = local ? "remove download" : job && !job.error ? "cancel download" : "download";
   function download() {
-    files.confirmed = true;
     try {
-      files.update();
+      files.configure({ confirmed: true });
     } catch {
       toast.error("Browser storage unavailable");
       return;
@@ -177,8 +175,7 @@ export function VideoSettings() {
   const busy = files.transfer && !files.transfer.error;
   const setLimit = (n: number) => {
     if (n >= 0.1 && n <= 1000) {
-      files.limit = Math.round(n * GB);
-      files.update();
+      files.configure({ limit: Math.round(n * GB) });
     }
   };
   function remove(ids: string[]) {

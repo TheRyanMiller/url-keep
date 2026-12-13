@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { UrlKeepClient } from "@url-keep/api-client";
 import { bindPrivateStorage } from "../offline/db";
 import { WatchHistory, formatTime } from "./progress";
-import { availableBytes, GB } from "./files";
+import { VideoFiles, availableBytes, GB } from "./files";
 
 beforeEach(() => {
   const storage = new Map();
@@ -76,4 +76,26 @@ it("does not let an in-flight checkpoint erase a later mark watched", async () =
     watched: true,
   });
   expect(history.get("x")).toMatchObject({ sequence: 3, watched: true });
+});
+
+it("keeps another tab's file index when changing the limit", () => {
+  const tab = new VideoFiles({} as UrlKeepClient, vi.fn());
+  localStorage.setItem(
+    "url_keep_video:alice",
+    JSON.stringify({ copies: [{ id: "x", size: GB }], quality: 480 }),
+  );
+  tab.configure({ limit: GB });
+  expect(tab.has("x")).toBe(true);
+  expect(tab.used).toBe(GB);
+  expect(tab.quality).toBe(480);
+});
+
+it("drops deleted saves even when a checkpoint is waiting for a connection", async () => {
+  const client = {
+    saveWatch: vi.fn().mockRejectedValue(new Error("offline")),
+  } as unknown as UrlKeepClient;
+  const history = new WatchHistory(client, vi.fn());
+  history.set("gone", 17, 123);
+  history.reconcile(new Set());
+  expect(new WatchHistory(client, vi.fn()).get("gone").position).toBe(0);
 });

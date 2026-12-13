@@ -47,6 +47,16 @@ export class WatchHistory {
     } catch {}
     this.changed();
   }
+  reconcile(ids: Set<string>) {
+    let removed = false;
+    for (const id of this.entries.keys()) {
+      if (ids.has(id)) continue;
+      this.entries.delete(id);
+      this.pending.delete(id);
+      removed = true;
+    }
+    if (removed) this.emit();
+  }
   get(id: string) {
     return this.entries.get(id) ?? initial;
   }
@@ -79,6 +89,7 @@ export class WatchHistory {
         const sent = this.get(id);
         try {
           const { state, applied } = await this.client.saveWatch(id, sent);
+          if (!this.pending.has(id)) return;
           if (!applied || sent === this.get(id)) {
             this.entries.set(id, state);
             this.pending.delete(id);

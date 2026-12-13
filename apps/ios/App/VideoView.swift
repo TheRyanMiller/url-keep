@@ -69,6 +69,7 @@ struct VideoView: View {
     @State private var pausedByUser = false
     @State private var pause = 0
     @State private var start: Int?
+    @State private var playingFile: URL?
     private var videos: VideoLibrary { library.videos }
     private var point: WatchPoint { videos.point(entry.id) }
     private var local: URL? { videos.local(entry.id) }
@@ -113,11 +114,16 @@ struct VideoView: View {
         }
         .task {
             if library.player.playing { library.player.toggle() }
+            playingFile = local
             start = resume
         }
         .onChange(of: local) {
-            failed = false
-            start = resume
+            // Keep an active stream uninterrupted when the download finishes.
+            if local == nil || failed {
+                playingFile = local
+                failed = false
+                start = resume
+            }
         }
         .confirmationDialog("Download to this iPhone?", isPresented: $offer, titleVisibility: .visible) {
             if videos.available > 0 { Button("Download") { videos.download(entry) } }
@@ -165,10 +171,10 @@ struct VideoView: View {
         if failed {
             Link("Open original ↗", destination: entry.bookmark.url).foregroundStyle(.white)
         } else if let start {
-            if local != nil || video.provider == "file" {
-                NativeMovie(url: local ?? entry.bookmark.url, start: start, pause: pause,
+            if playingFile != nil || video.provider == "file" {
+                NativeMovie(url: playingFile ?? entry.bookmark.url, start: start, pause: pause,
                             onPlay: { pausedByUser = false }, onFailure: { failed = true }, save: record)
-                    .id(local)
+                    .id(playingFile)
             } else if let url = embed(start: start) {
                 EmbeddedMovie(url: url, pause: pause, onPlay: { pausedByUser = false },
                               onFailure: { failed = true }, save: record)

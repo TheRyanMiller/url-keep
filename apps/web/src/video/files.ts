@@ -56,7 +56,14 @@ export class VideoFiles {
       this.copies = state.copies ?? [];
     } catch {}
   }
-  update() {
+  // A second tab can change the allowance while this tab is downloading.
+  // Never write a stale copy list when only a preference changed.
+  configure(patch: Partial<Pick<VideoFiles, "quality" | "limit" | "confirmed">>) {
+    this.read();
+    Object.assign(this, patch);
+    this.update();
+  }
+  private update() {
     if (!this.scope || this.scope !== activeScope()) return;
     const { limit, quality, confirmed, copies } = this;
     localStorage.setItem(this.key, JSON.stringify({ limit, quality, confirmed, copies }));
@@ -91,7 +98,7 @@ export class VideoFiles {
         if (e.name === "NotFoundError") return null;
         throw e;
       });
-      const ids = new Set(items.map((b) => b.id));
+      const titles = new Map(items.map((b) => [b.id, b.title]));
       const keep: Copy[] = [];
       if (folder) {
         for await (const [name, handle] of folder.entries()) {
@@ -99,14 +106,15 @@ export class VideoFiles {
           const copy = this.copies.find((c) => c.id === name);
           if (
             copy &&
-            ids.has(name) &&
+            titles.has(name) &&
             (await (handle as FileSystemFileHandle).getFile()).size === copy.size
           )
-            keep.push(copy);
+            keep.push({ ...copy, title: titles.get(name)! });
           else await folder.removeEntry(name);
         }
       }
-      const different = keep.length !== this.copies.length;
+      const different =
+        keep.length !== this.copies.length || this.copies.some((c) => titles.get(c.id) !== c.title);
       this.copies = keep;
       if (different) this.update();
       else this.changed();
@@ -189,7 +197,8 @@ export class VideoFiles {
         signal.throwIfAborted();
         if (Date.now() > deadline) throw Error("Preparation timed out");
         await delay(1000);
-        job = await this.client.videoStatus(job.id);
+        signal.throwIfAborted();
+        job = await this.client.videoStatus(job.id, signal);
       }
       if (job.state === "failed")
         throw Error(
@@ -255,6 +264,8 @@ export class VideoFiles {
         signal.throwIfAborted();
         await writer.close();
         signal.throwIfAborted();
+        this.read();
+        if (this.used + job.bytes > this.limit) throw Error("Storage limit reached");
         this.copies.push({
           id: bookmark.id,
           title: bookmark.title,

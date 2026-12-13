@@ -19,9 +19,12 @@ function Player({ item, stop }: { item: Bookmark; stop: RefObject<(() => void) |
   });
   const [local, setLocal] = useState<string>();
   const [failed, setFailed] = useState(false);
+  const [fileError, setFileError] = useState(false);
   const frame = useRef<HTMLIFrameElement>(null);
   const media = useRef<HTMLVideoElement>(null);
-  const saved = files.has(item.id);
+  // Finishing a download must not interrupt an active stream.
+  const [preferLocal, setPreferLocal] = useState(() => files.has(item.id));
+  const saved = files.has(item.id) && (preferLocal || !online || failed);
 
   const last = useRef(0);
   const manual = useRef(false);
@@ -40,6 +43,8 @@ function Player({ item, stop }: { item: Bookmark; stop: RefObject<(() => void) |
       setLocal(undefined);
       return;
     }
+    setPreferLocal(true);
+    setFileError(false);
     let alive = true;
     let url: string | undefined;
     void files
@@ -49,7 +54,9 @@ function Player({ item, stop }: { item: Bookmark; stop: RefObject<(() => void) |
         url = URL.createObjectURL(blob);
         setLocal(url);
       })
-      .catch(() => setFailed(true));
+      .catch(() => {
+        if (alive) setFileError(true);
+      });
     return () => {
       alive = false;
       if (url) URL.revokeObjectURL(url);
@@ -100,7 +107,7 @@ function Player({ item, stop }: { item: Bookmark; stop: RefObject<(() => void) |
       window.removeEventListener("pagehide", persist);
     };
   }, [local, item.id]);
-  if (failed || (!saved && !online))
+  if (saved ? fileError : failed || !online)
     return (
       <div className="watch-error" role="status">
         {!online ? "offline" : "playback unavailable"}
@@ -120,9 +127,11 @@ function Player({ item, stop }: { item: Bookmark; stop: RefObject<(() => void) |
         autoPlay
         playsInline
         src={local ?? item.url}
-        onError={() => setFailed(true)}
+        onError={() => (local ? setFileError(true) : setFailed(true))}
         onLoadedMetadata={(e) => {
-          if (start) e.currentTarget.currentTime = start;
+          const time = local ? history.get(item.id) : null;
+          const from = time?.watched ? 0 : time?.position || start;
+          if (from && from < e.currentTarget.duration) e.currentTarget.currentTime = from;
         }}
         onPlay={() => {
           manual.current = false;
@@ -234,7 +243,7 @@ export function Watch() {
       {item ? (
         <>
           <section className="watch-player">
-            <Player key={item.id + String(files.has(item.id))} item={item} stop={stop} />
+            <Player key={item.id} item={item} stop={stop} />
           </section>
           <h1>{item.title}</h1>
           <div className="bookmark-meta">

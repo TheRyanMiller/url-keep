@@ -277,8 +277,8 @@ export class UrlKeepClient {
       method: "POST", body: {quality, available}, schema: downloadStatusSchema,
     });
   }
-  videoStatus(id: string) {
-    return this.request("/downloads/" + encodeURIComponent(id), { schema: downloadStatusSchema });
+  videoStatus(id: string, signal?: AbortSignal) {
+    return this.request("/downloads/" + encodeURIComponent(id), { schema: downloadStatusSchema, signal });
   }
   async videoFile(id: string, signal: AbortSignal, offset: number) {
     const res = await this.fetchResponse("/downloads/" + encodeURIComponent(id) + "/file", {

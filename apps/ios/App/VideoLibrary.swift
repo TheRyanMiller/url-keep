@@ -306,7 +306,9 @@ private final class VideoTransfer: NSObject, URLSessionDownloadDelegate {
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                     totalBytesWritten bytes: Int64, totalBytesExpectedToWrite expected: Int64) {
         guard bytes <= limit, expected <= limit else { downloadTask.cancel(); return }
-        update(Double(bytes) / Double(limit))
+        if bytes * 100 / Int64(limit) != (bytes - bytesWritten) * 100 / Int64(limit) {
+            update(Double(bytes) / Double(limit))
+        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
