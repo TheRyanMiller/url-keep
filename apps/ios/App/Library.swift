@@ -13,6 +13,7 @@ final class Library {
     let api: LibraryAPI
     let files: LibraryFiles
     let player = Narration()
+    let videos: VideoLibrary
     private(set) var snapshot: LibrarySnapshot?
     private var loaded = false
     var refreshing: Bool { syncTask != nil }
@@ -55,6 +56,7 @@ final class Library {
          photos: KeepClient.Transport? = nil) {
         api = LibraryAPI(session, client: client)
         files = LibraryFiles(id: session.libraryID, root: root)
+        videos = VideoLibrary(api: api, root: root)
         self.outbox = outbox
         fetch = photos ?? { try await Library.photoSession.data(for: $0) }
         policy = DownloadPolicy(rawValue: UserDefaults.standard.string(forKey: "downloads") ?? "") ?? .recent
@@ -95,6 +97,7 @@ final class Library {
                 let local = try await files.open()
                 guard !closed else { return }
                 snapshot = local.snapshot
+                videos.open()
                 articles = local.articles
                 recordings = local.recordings
                 places = local.places
@@ -125,7 +128,9 @@ final class Library {
                     if places.count != previousCount { try? await files.savePlaces(places) }
                     if let id = player.recordingID, !audio.contains(id) { player.stop() }
                     snapshot = next
+                    videos.reconcile(next.entries)
                 }
+                if entries.contains(where: \.video) { videos.sync() }
                 let reconnected = syncProblem != nil
                 syncProblem = nil
                 if next != nil || !downloading { download(retry: reconnected) }
@@ -335,6 +340,7 @@ final class Library {
 
     func close() async throws {
         closed = true
+        videos.close()
         syncTask?.cancel()
         downloads?.cancel()
         player.stop()

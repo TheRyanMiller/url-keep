@@ -83,6 +83,83 @@ final class LibraryTests: XCTestCase {
         String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
     }
 
+
+    @MainActor
+    func testOfflineWatchProgressIsPrivateAndNewerRemoteEditWins() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = session
+        let offline = KeepClient(origin: origin) { _ in throw URLError(.notConnectedToInternet) }
+        let local = VideoLibrary(api: LibraryAPI(original, client: offline), root: root)
+        local.open()
+        local.record(id, position: 95, duration: 300, watched: false)
+        await local.sync().value
+        local.close()
+        let other = VideoLibrary(api: LibraryAPI(session, client: offline), root: root)
+        other.open()
+        XCTAssertEqual(other.point(id).position, 0)
+        var sent = [URLRequest]()
+        let client = KeepClient(origin: origin) { [id] request in
+            sent.append(request)
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let newest = #"{"bookmark_id":"\#(id)","position":0,"duration":300,"watched":true,"sequence":7}"#
+            let json = request.httpMethod == "PUT" ? #"{"applied":false,"state":\#(newest)}"# : #"{"items":[\#(newest)]}"#
+            return (Data(json.utf8), response)
+        }
+        let restored = VideoLibrary(api: LibraryAPI(original, client: client), root: root)
+        restored.open()
+        XCTAssertEqual(restored.point(id).remaining, "3:25 left")
+        await restored.sync().value
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(sent.first?.url?.path, "/api/bookmarks/\(id)/progress")
+        let point = try JSONDecoder().decode(WatchPoint.self, from: XCTUnwrap(sent.first?.httpBody))
+        XCTAssertEqual(point.position, 95)
+        XCTAssertEqual(point.sequence, 0)
+        XCTAssertTrue(restored.point(id).watched)
+        XCTAssertEqual(restored.point(id).sequence, 7)
+    }
+
+    @MainActor
+    func testDownloadIsExplicitAndCanBeCancelledDuringPreparation() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let prepared = expectation(description: "prepared")
+        let released = expectation(description: "released")
+        var calls = [String]()
+        let client = KeepClient(origin: origin) { [id] request in
+            calls.append(request.httpMethod!)
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if request.httpMethod == "DELETE" {
+                XCTAssertEqual(request.url?.path, "/api/downloads/" + id)
+                released.fulfill()
+                return (Data(), response)
+            }
+            let body = try JSONDecoder().decode([String: Int].self, from: XCTUnwrap(request.httpBody))
+            XCTAssertEqual(body, ["quality": 720, "available": 100_000_000])
+            prepared.fulfill()
+            return (Data(#"{"id":"\#(id)","state":"preparing","bytes":0}"#.utf8), response)
+        }
+        let library = VideoLibrary(api: LibraryAPI(session, client: client), root: root)
+        library.open()
+        let saved = Entry(bookmark: .init(id: id, title: "Test", url: URL(string: "https://example.com/movie.mp4")!,
+                                          bucket: "videos", created_at: "", extraction_status: nil, downloadable: true),
+                          article: nil, narration: nil)
+        library.reconcile([saved])
+        XCTAssertTrue(calls.isEmpty)
+        XCTAssertTrue(library.wifiOnly)
+        XCTAssertEqual(library.limitGB, 5)
+        library.limitGB = 0.1
+        library.download(saved)
+        library.download(saved)
+        await fulfillment(of: [prepared], timeout: 2)
+        library.cancel()
+        await fulfillment(of: [released], timeout: 2)
+        XCTAssertEqual(calls, ["POST", "DELETE"])
+        XCTAssertEqual(library.used, 0)
+        XCTAssertNil(library.local(id))
+        XCTAssertNil(library.error)
+    }
+
     func testSyncDiscardsUnstablePagesAndSkipsUnchangedLibrary() async throws {
         let server = try json(info)
         let page = try #"{"items":[\#(json(entry))],"next_cursor":"page+2"}"#

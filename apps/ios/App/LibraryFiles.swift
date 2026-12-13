@@ -167,6 +167,10 @@ actor LibraryFiles {
     }
 
     static func verify(_ url: URL, _ expected: Entry.Recording) throws {
+        try verify(url, bytes: expected.byte_size, sha256: expected.sha256)
+    }
+
+    static func verify(_ url: URL, bytes: Int, sha256: String) throws {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         var hash = SHA256()
@@ -177,7 +181,7 @@ actor LibraryFiles {
             hash.update(data: chunk)
         }
         let digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
-        guard count == expected.byte_size, digest == expected.sha256 else { throw KeepError.incompatible }
+        guard count == bytes, digest == sha256 else { throw KeepError.incompatible }
     }
 
     func clearDownloads() throws {

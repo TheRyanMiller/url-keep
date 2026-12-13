@@ -54,7 +54,7 @@ struct CaptureReview: Equatable {
 }
 
 enum SaveResult: Equatable {
-    case queued, preserved, link, unchanged, failedPending, failedPreserved, unconfirmed, stale, waiting
+    case queued, preserved, link, video, unchanged, failedPending, failedPreserved, unconfirmed, stale, waiting
     case captured(minutes: Int?, preview: Bool)
     case review(CaptureReview)
 
@@ -67,6 +67,7 @@ enum SaveResult: Equatable {
         case .queued: "Link saved · preparing reader"
         case .preserved: "Kept saved copy"
         case .link: "Link saved"
+        case .video: "Video saved"
         case .unchanged: "This page is already saved"
         case .failedPending: "Page capture failed. The server will try the link."
         case .failedPreserved: "Page capture failed. Kept saved copy."
@@ -113,7 +114,7 @@ enum KeepError: LocalizedError {
 
 private struct Mutation: Decodable {
     struct Item: Decodable {
-        struct Bookmark: Decodable { let id: String }
+        struct Bookmark: Decodable { let id: String; let bucket: String? }
         struct Article: Decodable {
             let id: String
             let status: String
@@ -231,7 +232,7 @@ struct KeepClient {
 
     func request(_ path: String, method: String = "GET", token: String? = nil,
                  query: [URLQueryItem] = [],
-                 json: [String: String]? = nil, html: String? = nil,
+                 json: [String: String]? = nil, jsonData: Data? = nil, html: String? = nil,
                  base: String? = nil, approval: String? = nil,
                  allowMissing: Bool = false) async throws -> Data {
         try Task.checkCancellation()
@@ -256,9 +257,9 @@ struct KeepClient {
             request.setValue(base, forHTTPHeaderField: "X-URL-Keep-Base")
             request.setValue(approval, forHTTPHeaderField: "X-URL-Keep-Replace")
             request.httpBody = Data(html.utf8)
-        } else if let json {
+        } else if let body = try jsonData ?? json.map({ try JSONEncoder().encode($0) }) {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONEncoder().encode(json)
+            request.httpBody = body
         }
         let (data, response) = try await send(request)
         try Task.checkCancellation()
@@ -330,7 +331,7 @@ struct KeepClient {
             let data = try await request("bookmarks", method: "POST", token: token, json: fields)
             let saved = try JSONDecoder().decode(Mutation.self, from: data)
             switch saved.outcome {
-            case .link_saved: return .link
+            case .link_saved: return saved.item.bookmark.bucket == "videos" ? .video : .link
             case .preserved, .queued: break
             default: throw KeepError.incompatible
             }

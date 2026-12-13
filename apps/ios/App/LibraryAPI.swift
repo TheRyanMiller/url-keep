@@ -1,6 +1,12 @@
 import Foundation
 
 struct Entry: Codable, Identifiable {
+    struct Video: Codable {
+        let provider: String
+        let id: String
+        let start: Int
+    }
+
     struct Bookmark: Codable {
         let id: String
         let title: String
@@ -10,6 +16,10 @@ struct Entry: Codable, Identifiable {
         let extraction_status: String?
         // The live reader link, when this save is shared.
         var share_url: URL? = nil
+        var site_name: String? = nil
+        var image_url: String? = nil
+        var video: Video? = nil
+        var downloadable: Bool? = nil
     }
 
     struct Article: Codable {
@@ -54,6 +64,7 @@ struct Entry: Codable, Identifiable {
     func matches(_ query: String) -> Bool {
         query.isEmpty || title.localizedStandardContains(query) ||
             bookmark.url.absoluteString.localizedStandardContains(query) ||
+            bookmark.site_name?.localizedStandardContains(query) == true ||
             article?.author?.localizedStandardContains(query) == true
     }
 }

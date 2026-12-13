@@ -124,6 +124,10 @@ final class ShareTests: XCTestCase {
         XCTAssertEqual(pending, .failedPending)
         let (video, _) = try await runSave([response("link_saved")])
         XCTAssertEqual(video, .link)
+        let videoSaved = #"{"item":{"bookmark":{"id":"b","bucket":"videos"}},"outcome":"link_saved"}"#
+        let (result, sent) = try await runSave([videoSaved])
+        XCTAssertEqual(result, .video)
+        XCTAssertEqual(sent.count, 1)
         let (link, _) = try await runSave([response(), "error"], html: nil)
         XCTAssertEqual(link, .queued)
     }
