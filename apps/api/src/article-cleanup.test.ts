@@ -86,6 +86,65 @@ const read = (body: string) =>
   }).contentHtml;
 
 describe("cleanup of a saved page", () => {
+  it("keeps the photo, caption and credit together through nested media containers", () => {
+    const html = read(`
+      <figure>
+        <div><div class="story-media" role="img"><!--start--><picture>
+          <source srcset="/beacon.gif" width="1" height="1">
+          <source type="image/jpeg" srcset="/pier.jpg" width="1050" height="700">
+          <img loading="lazy" src="/small.jpg" width="400" height="300" alt="The pier">
+        </picture><!--end--></div></div>
+        <div><p><span class="photo-caption">A pier in fog.</span> <span class="credit">Harbor Desk</span></p></div>
+      </figure>
+      <figure>
+        <div class="media" aria-hidden="true"><img src="/crossing.jpg" alt=""></div>
+        <figcaption>The crossing at sunset.</figcaption>
+      </figure>`);
+    const { document } = parseHTML(`<html><body>${html}</body></html>`);
+    const photos = [...document.querySelectorAll("figure img")];
+    expect(photos.map((img) => img.getAttribute("src"))).toEqual([
+      "https://example.com/pier.jpg",
+      "https://example.com/crossing.jpg",
+    ]);
+    expect(photos[0].getAttribute("alt")).toBe("The pier");
+    expect(photos[0].getAttribute("width")).toBe("1050");
+    expect(photos[0].getAttribute("height")).toBe("700");
+    expect([...document.querySelectorAll("figure figcaption")].map((el) => el.textContent)).toEqual([
+      "A pier in fog. Harbor Desk",
+      "The crossing at sunset.",
+    ]);
+  });
+
+  it("does not unwrap hidden photos, tracking pixels, links or unrelated prose", () => {
+    const html = read(`
+      <figure><div hidden><img src="/hidden.jpg"></div>
+        <div style="display: none"><img src="/unused.jpg"></div>
+        <div class="media"><img width="1" height="1" src="/tiny.gif"></div>
+        <a href="/full"><picture><img src="/real.jpg"></picture></a>
+        <p>The passengers walked home after leaving the ferry.</p>
+      </figure>`);
+    expect(html).not.toMatch(/hidden\.jpg|unused\.jpg|tiny\.gif|figcaption/);
+    expect(html).toContain('href="https://example.com/full"');
+    expect(html).toContain('src="https://example.com/real.jpg"');
+    expect(html).toContain("The passengers walked home");
+  });
+
+  it("collapses matching mobile and desktop text, preserving different material and ordinary refrains", () => {
+    const line = "<figure><div><p>The ferry returned before dawn.</p></div></figure>";
+    const html = read(`
+      <div class="note-mobile">${line}</div><div class="note-desktop">${line}</div>
+      <div class="desktop"><p>The route continues north.</p></div><div class="mobile"><p>The route continues south.</p></div>
+      <div class="mobile"><p>The ferry schedule is available on the <a href="/one">map</a>.</p></div>
+      <div class="desktop"><p>The ferry schedule is available on the <a href="/two">map</a>.</p></div>
+      <p>The sea is calm.</p><p>The sea is calm.</p>`);
+    expect(html.match(/The ferry returned before dawn/g)).toHaveLength(1);
+    expect(html).toContain("continues north");
+    expect(html).toContain("continues south");
+    expect(html).toContain('href="https://example.com/one"');
+    expect(html).toContain('href="https://example.com/two"');
+    expect(html.match(/The sea is calm/g)).toHaveLength(2);
+  });
+
   it.each([
     ["a heading whose id starts like an ad slot", '<h2 id="ad-hoc-queries">Ad hoc queries</h2>', "Ad hoc queries"],
     [

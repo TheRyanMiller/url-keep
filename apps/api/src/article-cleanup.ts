@@ -177,27 +177,28 @@ function bestFromSrcset(value: string | null): string | null {
   ).url;
 }
 
-function imageSource(image: Element): string | null {
+function imageSource(image: Element): { src: string; source?: Element } | null {
   const own =
     bestFromSrcset(image.getAttribute("srcset")) ??
     bestFromSrcset(image.getAttribute("data-srcset")) ??
     bestFromSrcset(image.getAttribute("data-lazy-srcset"));
-  if (own) return own;
+  if (own) return { src: own };
   const picture = image.parentElement?.tagName === "PICTURE" ? image.parentElement : null;
   for (const source of picture?.querySelectorAll("source") ?? []) {
     const type = source.getAttribute("type");
     if (type && !/^image\/(?:jpeg|jpg|png|webp|avif|gif)$/i.test(type)) continue;
+    if (isTinyImage(source)) continue;
     const url =
       bestFromSrcset(source.getAttribute("srcset")) ??
       bestFromSrcset(source.getAttribute("data-srcset"));
-    if (url) return url;
+    if (url) return { src: url, source };
   }
   for (const name of LAZY_SOURCES) {
     const url = image.getAttribute(name)?.trim();
-    if (url && !PLACEHOLDER_SOURCE.test(url)) return url;
+    if (url && !PLACEHOLDER_SOURCE.test(url)) return { src: url };
   }
   const src = image.getAttribute("src")?.trim();
-  return src && !PLACEHOLDER_SOURCE.test(src) ? src : null;
+  return src && !PLACEHOLDER_SOURCE.test(src) ? { src } : null;
 }
 
 function dimension(image: Element, name: "width" | "height") {
@@ -205,35 +206,103 @@ function dimension(image: Element, name: "width" | "height") {
   return value && /^\d{1,5}$/.test(value.trim()) ? Number(value) : null;
 }
 
-function isJunkImage(image: Element, src: string) {
+function isTinyImage(image: Element) {
   const width = dimension(image, "width");
   const height = dimension(image, "height");
   if ((width !== null && width <= 2) || (height !== null && height <= 2)) return true;
-  if (width !== null && height !== null && width < 64 && height < 64) return true;
+  return width !== null && height !== null && width < 64 && height < 64;
+}
+
+function isJunkImage(image: Element, src: string) {
+  if (isTinyImage(image)) return true;
   const names = [image, image.parentElement, image.parentElement?.parentElement]
     .map((element) => `${element?.getAttribute("class") ?? ""} ${element?.getAttribute("id") ?? ""}`)
     .join(" ");
   return JUNK_IMAGE_NAME.test(names) || JUNK_IMAGE_URL.test(src);
 }
 
+function hiddenByLayout(element: Element) {
+  const { display, visibility } = (element as HTMLElement).style;
+  return element.hasAttribute("hidden") || display === "none" || visibility === "hidden";
+}
+
+// Readability penalizes containers named "media", even inside a figure. Collapse
+// only shells around a single photo. An aria-hidden wrapper can still be visible
+// when the caption describes the photo. Leave links and hidden variants intact.
+function simplifyFigures(document: Document) {
+  for (const image of document.querySelectorAll("figure img")) {
+    let box = image.parentElement;
+    while (box?.matches("picture, div, span") && box.childElementCount === 1 && !textOf(box)) {
+      if (hiddenByLayout(box) || box.matches(JUNK_BOXES)) break;
+      box.replaceWith(image);
+      box = image.parentElement;
+    }
+  }
+
+  for (const figure of document.querySelectorAll("figure")) {
+    if (!figure.querySelector("img") || figure.querySelector("figure, figcaption")) continue;
+    const paragraphs = figure.querySelectorAll("p");
+    if (paragraphs.length !== 1) continue;
+    const line = paragraphs[0];
+    const marker = '[class*="caption" i], [itemprop="caption"]';
+    if (line.querySelector("img") || !(line.matches(marker) || line.querySelector(marker))) continue;
+    const caption = document.createElement("figcaption");
+    line.replaceWith(caption);
+    caption.appendChild(line);
+  }
+}
+
+// Some responsive layouts render two copies of the same passage side by side
+// in the DOM. Require both layout labels and identical prose. Leave ordinary
+// repetitions and variants with their own links or media alone.
+function dropResponsiveRepeats(document: Document) {
+  const variant = (element: Element) =>
+    /(?:^|[\s_-])(mobile|desktop)(?:$|[\s_-])/i.exec(element.className)?.[1].toLowerCase();
+  const distinct = "a, img, picture, svg, video, audio, iframe, canvas, pre, code, table";
+  const variants = '[class*="mobile" i], [class*="desktop" i]';
+  for (const first of document.querySelectorAll(variants)) {
+    const second = first.nextElementSibling;
+    if (!second || first.tagName !== second.tagName || first.matches(distinct)) continue;
+    const a = variant(first);
+    const b = variant(second);
+    if (!a || !b || a === b || !first.querySelector("p") || !second.querySelector("p")) continue;
+    if (first.querySelector(distinct) || second.querySelector(distinct)) continue;
+    const text = textOf(first);
+    if (text && text === textOf(second)) {
+      remove(hiddenByLayout(first) || first.getAttribute("aria-hidden") === "true" ? first : second);
+    }
+  }
+}
+
 export function preparePage(document: Document) {
   for (const link of document.querySelectorAll("a[href]")) removeLinkHint(link);
+  dropResponsiveRepeats(document);
   const pageProse = proseWords(document.body ?? document.documentElement);
   for (const box of [...document.querySelectorAll(JUNK_BOXES)]) {
     if (box.isConnected && !holdsStory(box, pageProse) && isPromotion(box)) remove(box);
   }
   for (const image of [...document.querySelectorAll("img")]) {
-    const src = imageSource(image);
-    if (!src || isJunkImage(image, src)) {
+    const selected = imageSource(image);
+    if (!selected || isJunkImage(image, selected.src)) {
       remove(image);
       continue;
     }
-    image.setAttribute("src", src);
+    image.setAttribute("src", selected.src);
+    // The selected crop can have a different aspect ratio from the fallback.
+    if (selected.source) {
+      const width = dimension(selected.source, "width");
+      const height = dimension(selected.source, "height");
+      if (width && height) {
+        image.setAttribute("width", String(width));
+        image.setAttribute("height", String(height));
+      }
+    }
     for (const name of ["srcset", "data-srcset", "data-lazy-srcset", "sizes", "loading"]) {
       image.removeAttribute(name);
     }
   }
   for (const source of [...document.querySelectorAll("picture source")]) remove(source);
+  simplifyFigures(document);
 }
 
 function isLeaf(element: Element) {
