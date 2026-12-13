@@ -44,8 +44,12 @@ struct LibraryView: View {
                 .toolbar(.hidden, for: .navigationBar)
                 .navigationDestination(for: String.self) { id in
                     if let entry = library.entries.first(where: { $0.id == id }) {
-                        ReaderView(library: library, entry: entry) { menu(entry) }
-                            .id(entry.readable?.id)
+                        if entry.video, let video = entry.bookmark.video {
+                            VideoView(library: library, entry: entry, video: video)
+                        } else {
+                            ReaderView(library: library, entry: entry) { menu(entry) }
+                                .id(entry.readable?.id)
+                        }
                     } else {
                         ContentUnavailableView("No longer saved", systemImage: "bookmark.slash")
                     }
@@ -171,7 +175,7 @@ struct LibraryView: View {
                 List(shown) { entry in
                     HStack(spacing: 4) {
                         Button {
-                            if entry.video { openURL(entry.bookmark.url) }
+                            if entry.video && entry.bookmark.video == nil { openURL(entry.bookmark.url) }
                             else { path.append(entry.id) }
                         } label: {
                             LibraryRow(entry: entry, library: library)
@@ -247,6 +251,12 @@ struct LibraryView: View {
 
     @ViewBuilder private func menu(_ entry: Entry) -> some View {
         Link(destination: entry.bookmark.url) { Label("Open original", systemImage: "arrow.up.right.square") }
+        if entry.video {
+            let watched = library.videos.point(entry.id).watched
+            Button(watched ? "Mark unwatched" : "Mark watched", systemImage: watched ? "circle" : "checkmark.circle") {
+                library.videos.toggle(entry.id)
+            }
+        }
         if let link = library.api.readerLink(entry) {
             ShareLink(item: link) { Label("Share reader view", systemImage: "square.and.arrow.up") }
         } else if library.capabilities.public_sharing && entry.readable != nil && !entry.preview {
@@ -316,10 +326,15 @@ private struct LibraryRow: View {
     let library: Library
 
     var body: some View {
+        if entry.video {
+            VideoRow(entry: entry, videos: library.videos)
+        } else { articleRow }
+    }
+
+    private var articleRow: some View {
         VStack(alignment: .leading, spacing: 9) {
             Text(entry.title).font(.body.weight(.medium)).lineLimit(3).multilineTextAlignment(.leading)
             HStack(spacing: 7) {
-                if entry.video { Image(systemName: "play.rectangle") }
                 Text(entry.domain).lineLimit(1).truncationMode(.middle)
                 if let article = entry.readable {
                     let fraction = library.places[article.id]?.fraction ?? 0
