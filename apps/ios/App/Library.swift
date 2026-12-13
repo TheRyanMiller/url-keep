@@ -268,12 +268,13 @@ final class Library {
             guard case .image(let url, _, _) = block.kind, seen.insert(url).inserted else { return nil }
             return url
         }
-        for url in urls.prefix(40) {
-            do { _ = try await photo(url, article: id, prefetch: true) }
+        // Enough for a photo essay, not for a gallery of originals.
+        var bytes = 0
+        for url in urls.prefix(40) where bytes < 30_000_000 {
+            do { bytes += try await photo(url, article: id, prefetch: true).count }
             catch let error as URLError where error.networkUnavailableReason != nil { return .paused }
-            catch let error as URLError where [.notConnectedToInternet, .networkConnectionLost].contains(error.code) {
-                return .offline
-            } catch {
+            catch let error as URLError where error.code == .notConnectedToInternet { return .offline }
+            catch {
                 // A photo that's gone or isn't a picture is skipped. The rest still count.
                 if Task.isCancelled { return .paused }
             }
