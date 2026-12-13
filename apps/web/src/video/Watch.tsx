@@ -167,7 +167,12 @@ export function Watch() {
     let alive = true;
     void Promise.all([
       getOfflineDb().then((db) => db.get("bookmarks", id)),
-      online ? history.sync().catch(() => {}) : null,
+      online && !files.has(id)
+        ? Promise.race([
+            history.sync().catch(() => {}),
+            new Promise((resolve) => setTimeout(resolve, 1500)),
+          ])
+        : null,
     ])
       .then(([b]) => {
         if (alive) setItem(b?.bucket === "videos" && videoInfo(b.url) ? b : null);
@@ -178,7 +183,7 @@ export function Watch() {
     return () => {
       alive = false;
     };
-  }, [initialized, online, history, id, syncVersion]);
+  }, [initialized, online, history, files, id, syncVersion]);
   const state = history.get(id ?? "");
   const action = state.watched ? "mark unwatched" : "mark watched";
   return (

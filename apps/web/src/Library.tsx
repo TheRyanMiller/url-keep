@@ -27,6 +27,7 @@ import {
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useVideos } from "./video/context";
+import { DownloadButton } from "./video/Storage";
 import { formatTime } from "./video/progress";
 import { resolveBookmarkDestination } from "./bookmark-destination";
 import { haptic } from "./haptics";
@@ -347,9 +348,12 @@ function BookmarkRow({
             role="menu"
             aria-label="bookmark actions"
             className={`menu${above ? " above" : ""}`}
-            onClick={() => setOpen(false)}
+            onClick={(event) => {
+              if (!(event.target as Element).closest("dialog")) setOpen(false);
+            }}
             onKeyDown={moveMenuFocus}
           >
+            {video && <DownloadButton item={bookmark} menu />}
             {video && (
               <button className="menu-item" role="menuitem" type="button"
                 onClick={() => history.set(bookmark.id, 0, watch.duration, !watch.watched)}>
@@ -437,6 +441,7 @@ function BookmarkRow({
 
 export function Library() {
   const { compact } = useTheme();
+  const { history, files } = useVideos();
   const { client } = useAuth();
   const offline = useOffline();
   const location = useLocation();
@@ -471,7 +476,17 @@ export function Library() {
         : bookmarks,
     [bookmarks, needle],
   );
-  const filtered = activeTab === "all" ? matches : matches.filter((b) => b.bucket === activeTab);
+  const videoFilter = activeTab === "videos" ? params.get("show") ?? "all" : "all";
+  const filtered = activeTab === "all" ? matches : matches.filter((b) => {
+    if (b.bucket !== activeTab) return false;
+    switch (videoFilter) {
+      case "watched": return history.get(b.id).watched;
+      case "unwatched": return !history.get(b.id).watched;
+      case "in progress": return history.get(b.id).position > 0;
+      case "downloaded": return files.has(b.id);
+      default: return true;
+    }
+  });
   const pending = loading || !offline.initialized;
   const preparing = bookmarks.some((item) =>
     item.extraction_status === "pending" ||
@@ -481,7 +496,7 @@ export function Library() {
   const [positions] = useState(readPositions);
 
   // The page count belongs to one view of the list and starts over when it changes.
-  const view = activeTab + "\n" + needle;
+  const view = activeTab + "\n" + videoFilter + "\n" + needle;
   const [page, setPage] = useState(() => ({
     view,
     count: lastListPosition?.key === location.key ? lastListPosition.count : PAGE_SIZE,
@@ -627,6 +642,7 @@ export function Library() {
             {tabs.map((tab) => {
               const Icon = tab === "all" ? null : tabIcons[tab];
               const next = new URLSearchParams(shared ? undefined : params);
+              next.delete("show");
               if (tab === "all") next.delete("tab");
               else next.set("tab", tab);
               const total =
@@ -695,6 +711,24 @@ export function Library() {
             )}
           </div>
         </div>
+        {activeTab === "videos" && (videoFilter !== "all" || matches.some(item =>
+          item.bucket === "videos" && (history.get(item.id).sequence || history.get(item.id).watched ||
+            history.get(item.id).position || files.has(item.id)))) && (
+          <div className="video-filter">
+            <select aria-label="filter videos" value={videoFilter} onChange={e=>{
+              const next = new URLSearchParams(params);
+              if (e.target.value==="all") next.delete("show");
+              else next.set("show",e.target.value);
+              setParams(next, {replace:true});
+            }}>
+              <option value="all">all videos</option>
+              <option>unwatched</option>
+              <option>in progress</option>
+              <option>watched</option>
+              {(files.copies.length>0 || videoFilter==="downloaded") && <option>downloaded</option>}
+            </select>
+          </div>
+        )}
         {error && (
           <p className="error" role="alert">
             {error}
@@ -740,6 +774,8 @@ export function Library() {
                     clear search
                   </button>
                 </>
+              ) : videoFilter !== "all" ? (
+                <p>no videos in this view</p>
               ) : bookmarks.length > 0 ? (
                 <p>no {activeTab === "videos" ? "videos" : "links"} here yet</p>
               ) : (

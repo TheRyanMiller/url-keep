@@ -24,8 +24,11 @@ async function directory(scope: string, create = true) {
 export async function clearVideos(scope: string) {
   if (!navigator.storage?.getDirectory) return;
   if (scope === activeScope()) return;
-  const folder = await directory(scope, false);
-  await (await navigator.storage.getDirectory()).removeEntry(folder.name, { recursive: true });
+  await navigator.locks.request("url_keep_video:" + scope, async () => {
+    if (scope === activeScope()) return;
+    const folder = await directory(scope, false);
+    await (await navigator.storage.getDirectory()).removeEntry(folder.name, { recursive: true });
+  });
 }
 
 export class VideoFiles {
@@ -84,7 +87,10 @@ export class VideoFiles {
     await navigator.locks.request(this.key, { ifAvailable: true }, async (lock) => {
       if (!lock || this.scope !== activeScope()) return;
       this.read();
-      const folder = await directory(this.scope, false).catch(() => null);
+      const folder = await directory(this.scope, false).catch((e) => {
+        if (e.name === "NotFoundError") return null;
+        throw e;
+      });
       const ids = new Set(items.map((b) => b.id));
       const keep: Copy[] = [];
       if (folder) {
@@ -146,7 +152,16 @@ export class VideoFiles {
         if (!lock) throw Error("Another tab is downloading");
         this.read();
         if (this.has(bookmark.id)) return;
-        await directory(this.scope);
+        const dir = await directory(this.scope);
+        // Some private windows expose the file API but deny writes.
+        const probe = await dir.getFileHandle("check", { create: true });
+        try {
+          await (await probe.createWritable()).abort();
+        } catch {
+          throw Error("Browser storage unavailable");
+        } finally {
+          await dir.removeEntry("check").catch(() => {});
+        }
         await this.receive(bookmark, state, controller.signal);
       });
       this.transfer = undefined;
@@ -225,10 +240,11 @@ export class VideoFiles {
                 this.used + state.received + next.value.length > this.limit
               )
                 throw Error("Storage limit reached");
+              const previous = Math.floor((state.received * 100) / job.bytes);
               hash.update(next.value);
               await writer.write(next.value);
               state.received += next.value.length;
-              this.changed();
+              if (Math.floor((state.received * 100) / job.bytes) !== previous) this.changed();
             }
           } finally {
             await reader.cancel().catch(() => {});

@@ -57,7 +57,7 @@ export function SaveDialog({
       });
       // Back can dismiss the dialog while the request is in flight.
       if (form.isConnected) {
-        toast(OUTCOMES[result.outcome]);
+        toast(result.item.bookmark.bucket === "videos" ? "video saved" : OUTCOMES[result.outcome]);
         onClose();
       }
       void refresh(true);

@@ -59,10 +59,17 @@ export class WatchHistory {
       watched,
     };
     if (!checkpointSchema.safeParse(next).success) return;
+    const current = this.get(id);
+    if (
+      current.position === next.position &&
+      current.duration === next.duration &&
+      current.watched === next.watched
+    )
+      return;
     this.entries.set(id, next);
     this.pending.add(id);
     this.emit();
-    void this.flush(id);
+    if (typeof navigator === "undefined" || navigator.onLine !== false) void this.flush(id);
   }
   private flush(id: string) {
     const active = this.writing.get(id);

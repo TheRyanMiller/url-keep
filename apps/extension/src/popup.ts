@@ -211,9 +211,9 @@ async function openPage(autoSave: boolean) {
       return;
     }
     const client = await createStoredClient();
-    await client.getBookmarkByUrl(tab.url);
+    const { item } = await client.getBookmarkByUrl(tab.url);
     remove.hidden = false;
-    save.textContent = "update saved page";
+    save.textContent = item.bucket === "videos" ? "update saved video" : "update saved page";
     save.disabled = false;
   } catch (caught) {
     if (!(caught instanceof ApiError && caught.status === 404)) await handleError(caught);

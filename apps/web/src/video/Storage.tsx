@@ -28,7 +28,7 @@ function Quality() {
     </select>
   );
 }
-export function DownloadButton({ item }: { item: Bookmark }) {
+export function DownloadButton({ item, menu = false }: { item: Bookmark; menu?: boolean }) {
   const { files } = useVideos();
   const { online } = useOffline();
   const [open, setOpen] = useState(false);
@@ -37,10 +37,13 @@ export function DownloadButton({ item }: { item: Bookmark }) {
   const local = files.has(item.id);
   useEffect(() => {
     if (job?.error)
-      void files.available().then((bytes) => {
-        setFree(bytes);
-        setOpen(true);
-      });
+      void files
+        .available()
+        .catch(() => 0)
+        .then((bytes) => {
+          setFree(bytes);
+          setOpen(true);
+        });
   }, [files, job?.error]);
   if (!files.supported || (!item.downloadable && !local)) return null;
   const title = local ? "remove download" : job && !job.error ? "cancel download" : "download";
@@ -74,11 +77,19 @@ export function DownloadButton({ item }: { item: Bookmark }) {
     <>
       <button
         type="button"
-        className="icon-button"
+        className={menu ? "menu-item" : "icon-button"}
+        role={menu ? "menuitem" : undefined}
         title={title}
         aria-label={title}
-        onClick={() => void select()}
-        disabled={!local && (!online || !!(files.transfer && !files.transfer.error && !job))}
+        onClick={(event) => {
+          if (menu) event.stopPropagation();
+          void select();
+        }}
+        disabled={
+          !local &&
+          ((!online && (!job || !!job.error)) ||
+            !!(files.transfer && !files.transfer.error && !job))
+        }
       >
         {local ? (
           <CircleArrowDown size={19} />
@@ -92,6 +103,7 @@ export function DownloadButton({ item }: { item: Bookmark }) {
         ) : (
           <Download size={19} />
         )}
+        {menu && title}
       </button>
       {open && (
         <Dialog
@@ -183,7 +195,7 @@ export function VideoSettings() {
       <div className="setting-row" id="offline-video">
         <label htmlFor="video-limit">
           storage limit
-          <small>
+          <small style={{ display: "block" }}>
             {space(files.used)} used · {files.copies.length} videos
           </small>
         </label>
