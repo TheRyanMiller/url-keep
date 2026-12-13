@@ -8,6 +8,20 @@ var ExtensionPreprocessingJS = {
       // but omit app state, form values and editable drafts before transport.
       const inert = document.implementation.createHTMLDocument("");
       const root = inert.importNode(document.documentElement, true);
+      // Keep the photo the browser actually chose and loaded, and its shape, which
+      // lazy loaders and responsive markup otherwise hide from the server.
+      const live = document.documentElement.querySelectorAll("img");
+      const copies = root.querySelectorAll("img");
+      if (live.length === copies.length) {
+        live.forEach((image, index) => {
+          const copy = copies[index];
+          if (/^https:/.test(image.currentSrc || "")) copy.setAttribute("src", image.currentSrc);
+          if (image.naturalWidth && image.naturalHeight) {
+            copy.setAttribute("width", String(image.naturalWidth));
+            copy.setAttribute("height", String(image.naturalHeight));
+          }
+        });
+      }
       root
         .querySelectorAll(
           'script:not([type="application/ld+json"]),style,link,iframe,object,embed,' +

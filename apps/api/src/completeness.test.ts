@@ -23,8 +23,8 @@ describe("preview copies", () => {
   });
 
   it("trusts the publisher's own access and length markers", () => {
-    expect(preview(words(120), { accessibleForFree: false, declaredWords: null })).toBe(true);
-    expect(preview(words(800), { accessibleForFree: false, declaredWords: null })).toBe(false);
+    expect(preview(words(80), { accessibleForFree: false, declaredWords: null })).toBe(true);
+    expect(preview(words(130), { accessibleForFree: false, declaredWords: null })).toBe(false);
     expect(preview(words(300), { accessibleForFree: null, declaredWords: 2000 })).toBe(true);
     expect(preview(words(850), { accessibleForFree: null, declaredWords: 900 })).toBe(false);
   });

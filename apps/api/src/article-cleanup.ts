@@ -1,0 +1,266 @@
+import { parseHTML } from "linkedom";
+import { endsWithCutOffPrompt } from "./completeness";
+
+// Runs around Readability. Before it, on the whole page, while class names still say what
+// a box is for: recover lazy and responsive photos and drop promotions and junk images.
+// After it, on the article alone: drop leftover labels, inserts and repeated lines.
+
+const MAX_IMAGE_WIDTH = 1600;
+const TEXT_BLOCKS = "p, div, section, aside, header, footer, h1, h2, h3, h4, h5, h6, li, figcaption";
+const STRUCTURE = "p, div, section, aside, h1, h2, h3, h4, h5, h6, ul, ol, li, figure, table, blockquote, pre";
+const PROTECTED = "table, blockquote, pre, code";
+
+const JUNK_BOXES = [
+  '[class*="newsletter" i]',
+  '[id*="newsletter" i]',
+  '[class*="signup" i]',
+  '[class*="sign-up" i]',
+  '[class*="related" i]',
+  '[id*="related" i]',
+  '[class*="recirc" i]',
+  '[class*="recommend" i]',
+  '[class*="more-stories" i]',
+  '[class*="most-popular" i]',
+  '[class*="trending" i]',
+  '[class*="outbrain" i]',
+  '[class*="taboola" i]',
+  '[class*="advert" i]',
+  '[id*="advert" i]',
+  '[class*="sponsor" i]',
+  '[class~="ad" i]',
+  '[class*="ad-slot" i]',
+  '[class*="ad-container" i]',
+  '[class*="ad-wrapper" i]',
+  '[class*="adslot" i]',
+  '[id^="ad-" i]',
+  '[id^="google_ads" i]',
+  "[data-ad]",
+  "[data-ad-slot]",
+  '[class*="social-share" i]',
+  '[class*="share-tools" i]',
+  '[class*="share-bar" i]',
+  '[aria-label*="advertisement" i]',
+].join(", ");
+
+const PLACEHOLDER_SOURCE =
+  /^data:|placeholder|blank\.(?:gif|png)|spacer\.|transparent\.(?:gif|png)|\/1x1[./]|lazy[-_]?load/i;
+const LAZY_SOURCES = [
+  "data-src",
+  "data-lazy-src",
+  "data-original",
+  "data-hi-res-src",
+  "data-full-src",
+  "data-url",
+];
+const JUNK_IMAGE_NAME =
+  /avatar|gravatar|author[-_]?(?:image|photo|pic|headshot)|byline|logo|sprite|(?:^|[\s_-])icon(?:$|[\s_-])|emoji|badge|profile[-_]?(?:pic|photo|image)/i;
+const JUNK_IMAGE_URL =
+  /\/(?:pixel|tracking|beacon|spacer)(?:[./?_-]|$)|\/1x1[./]|gravatar\.com|\/avatars?\/|\/logos?\/|sprite|\/emoji\//i;
+
+const LABELS =
+  /^(?:advertisement|ad|ads|sponsored(?: content)?|paid (?:post|content|partner content)|partner content|supported by|story continues below(?: this)? (?:advertisement|ad)|article continues below(?: this)? (?:advertisement|ad)?|skip (?:advertisement|ad)|continue reading the main story|scroll to continue(?: with content)?|share(?: this)?(?: article| story)?|share on \w+|copy link|link copied|gift(?: this)? (?:article|story)|save(?: article| story)?|print|comments?|listen(?: to)?(?: this)?(?: article| story)?(?: \d+ min(?:utes?)?)?|\d+ min(?:ute)? (?:read|listen))$/i;
+// Sign-up boxes open with the call to action; prose that mentions a newsletter does not.
+const NEWSLETTER =
+  /^(?:sign up|subscribe|get|join|want|love|enjoy|like)\b.{0,100}\bnewsletters?\b|^(?:thanks|thank you) for (?:reading|signing up|subscribing)\b.{0,100}\bsubscri|\benter your email\b|\bdelivered (?:straight )?to your inbox\b/i;
+const PROMPT_START =
+  /^(?:subscribe|sign in|sign up|log in|register|create|already|to (?:continue|keep)|continue|keep reading|unlock|become|start|join|you(?:'ve| have))\b/i;
+const PROMO =
+  /^(?:related|read|read more|read next|see also|also read|more(?: from| on)?[^:|—–]{0,40}|recommended(?: reading)?|most popular|trending|you (?:might|may) also like|keep reading|watch|listen|explore more)\s*[:|—–]/i;
+const LIST_HEADING =
+  /^(?:related(?: stories| articles| coverage)?|more(?: stories| from .{0,40}| on .{0,40})?|recommended(?: for you| reading)?|read (?:more|next)|most (?:popular|read)|trending(?: now)?|you (?:might|may) also like|latest(?: news| stories)?|editors'? picks)\s*:?$/i;
+// "Updated Dec. 7, 2026", but not "Updated rates take effect Monday."
+const DATELINE =
+  /^(?:published|updated|posted)(?: on)?:?\s+(?:[a-z]{3,9}\.? \d{1,2}\b|\d{1,2} [a-z]{3,9}\b|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2})/i;
+
+function textOf(element: Element) {
+  return (element.textContent ?? "").replace(/\s+/g, " ").trim();
+}
+
+function words(text: string) {
+  return text ? text.split(" ").length : 0;
+}
+
+function same(a: string, b: string) {
+  const plain = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  return plain(a) === plain(b);
+}
+
+// "By Ana Ruiz and Lee Park", but not "By noon, the line stretched around the block."
+function isByline(text: string) {
+  const names = /^by\s+(.+)$/i.exec(text)?.[1];
+  return !!names && names.split(/[\s,]+/).every((word) => /^(?:and|&|\|)$/i.test(word) || /^\p{Lu}/u.test(word));
+}
+
+function remove(element: Element) {
+  element.parentNode?.removeChild(element);
+}
+
+// A mislabeled box can wrap the story itself. Never drop one that does.
+function holdsStory(element: Element) {
+  if (["HTML", "BODY", "MAIN", "ARTICLE"].includes(element.tagName)) return true;
+  if (element.querySelector("h1, article, main")) return true;
+  const prose = [...element.querySelectorAll("p")].map(textOf).join(" ");
+  return words(prose) > 150;
+}
+
+function bestFromSrcset(value: string | null): string | null {
+  if (!value) return null;
+  const candidates = value
+    .split(/,\s+/)
+    .map((part) => {
+      const [url, descriptor = "1x"] = part.trim().split(/\s+/);
+      const size = Number.parseFloat(descriptor);
+      return {
+        url,
+        width: descriptor.endsWith("w") ? size : null,
+        density: descriptor.endsWith("x") ? size : null,
+      };
+    })
+    .filter((candidate) => candidate.url && !PLACEHOLDER_SOURCE.test(candidate.url));
+  if (!candidates.length) return null;
+  const sized = candidates.filter((candidate) => candidate.width);
+  if (sized.length) {
+    const fitting = sized.filter((candidate) => candidate.width! <= MAX_IMAGE_WIDTH);
+    const pool = fitting.length ? fitting : sized;
+    return pool.reduce((best, candidate) =>
+      (fitting.length ? candidate.width! > best.width! : candidate.width! < best.width!)
+        ? candidate
+        : best,
+    ).url;
+  }
+  const dense = candidates.filter((candidate) => (candidate.density ?? 1) <= 2);
+  return (dense.length ? dense : candidates).reduce((best, candidate) =>
+    (candidate.density ?? 1) > (best.density ?? 1) ? candidate : best,
+  ).url;
+}
+
+function imageSource(image: Element): string | null {
+  const own =
+    bestFromSrcset(image.getAttribute("srcset")) ??
+    bestFromSrcset(image.getAttribute("data-srcset")) ??
+    bestFromSrcset(image.getAttribute("data-lazy-srcset"));
+  if (own) return own;
+  const picture = image.parentElement?.tagName === "PICTURE" ? image.parentElement : null;
+  for (const source of picture?.querySelectorAll("source") ?? []) {
+    const type = source.getAttribute("type");
+    if (type && !/^image\/(?:jpeg|jpg|png|webp|avif|gif)$/i.test(type)) continue;
+    const url =
+      bestFromSrcset(source.getAttribute("srcset")) ??
+      bestFromSrcset(source.getAttribute("data-srcset"));
+    if (url) return url;
+  }
+  for (const name of LAZY_SOURCES) {
+    const url = image.getAttribute(name)?.trim();
+    if (url && !PLACEHOLDER_SOURCE.test(url)) return url;
+  }
+  const src = image.getAttribute("src")?.trim();
+  return src && !PLACEHOLDER_SOURCE.test(src) ? src : null;
+}
+
+function dimension(image: Element, name: "width" | "height") {
+  const value = image.getAttribute(name);
+  return value && /^\d{1,5}$/.test(value.trim()) ? Number(value) : null;
+}
+
+function isJunkImage(image: Element, src: string) {
+  const width = dimension(image, "width");
+  const height = dimension(image, "height");
+  if ((width !== null && width <= 2) || (height !== null && height <= 2)) return true;
+  if (width !== null && height !== null && width < 64 && height < 64) return true;
+  const names = [image, image.parentElement, image.parentElement?.parentElement]
+    .map((element) => `${element?.getAttribute("class") ?? ""} ${element?.getAttribute("id") ?? ""}`)
+    .join(" ");
+  return JUNK_IMAGE_NAME.test(names) || JUNK_IMAGE_URL.test(src);
+}
+
+export function preparePage(document: Document) {
+  for (const box of [...document.querySelectorAll(JUNK_BOXES)]) {
+    if (box.isConnected && !holdsStory(box)) remove(box);
+  }
+  for (const image of [...document.querySelectorAll("img")]) {
+    const src = imageSource(image);
+    if (!src || isJunkImage(image, src)) {
+      remove(image);
+      continue;
+    }
+    image.setAttribute("src", src);
+    for (const name of ["srcset", "data-srcset", "data-lazy-srcset", "sizes", "loading"]) {
+      image.removeAttribute(name);
+    }
+  }
+  for (const source of [...document.querySelectorAll("picture source")]) remove(source);
+}
+
+function isLeaf(element: Element) {
+  return !element.querySelector(STRUCTURE);
+}
+
+function isMostlyLinks(element: Element) {
+  const text = textOf(element);
+  const linked = [...element.querySelectorAll("a")].map(textOf).join(" ");
+  return text.length > 0 && linked.length >= text.length * 0.5;
+}
+
+function isJunkBlock(element: Element, text: string) {
+  if (!text) return false;
+  if (LABELS.test(text)) return true;
+  if (!isLeaf(element)) return false;
+  const count = words(text);
+  if (count <= 40 && NEWSLETTER.test(text)) return true;
+  // A prompt on its own. A paragraph of story that ends in one keeps its text.
+  if (count <= 25 && PROMPT_START.test(text) && endsWithCutOffPrompt(text)) return true;
+  return count <= 30 && PROMO.test(text);
+}
+
+export function cleanArticleHtml(html: string, known: { title: string | null; author: string | null }) {
+  const { document } = parseHTML("<html><body></body></html>");
+  const root = document.createElement("div");
+  root.innerHTML = html;
+
+  for (const block of [...root.querySelectorAll(TEXT_BLOCKS)]) {
+    if (!root.contains(block) || block.closest(PROTECTED)) continue;
+    const text = textOf(block);
+    if (isJunkBlock(block, text)) {
+      remove(block);
+      continue;
+    }
+    if (/^H[2-6]$|^P$/.test(block.tagName) && LIST_HEADING.test(text)) {
+      const list = block.nextElementSibling;
+      if (list && /^(?:UL|OL|DIV)$/.test(list.tagName) && isMostlyLinks(list)) {
+        remove(list);
+        remove(block);
+      }
+    }
+  }
+
+  // The reader shows the headline, byline and date itself.
+  for (const block of [...root.querySelectorAll(TEXT_BLOCKS)].filter(isLeaf).slice(0, 4)) {
+    const text = textOf(block);
+    if (words(text) > 25) break;
+    const headline = /^H[1-3]$/.test(block.tagName) && known.title && same(text, known.title);
+    const byline =
+      words(text) <= 15 &&
+      (isByline(text) || (known.author && same(text, known.author)) || DATELINE.test(text));
+    if (headline || byline) remove(block);
+  }
+
+  let previous = "";
+  for (const block of [...root.querySelectorAll("p, figcaption")]) {
+    const text = textOf(block);
+    if (words(text) >= 4 && same(text, previous)) remove(block);
+    else if (text) previous = text;
+  }
+
+  const seen = new Set<string>();
+  for (const image of [...root.querySelectorAll("img")]) {
+    const src = image.getAttribute("src");
+    if (!src) continue;
+    if (seen.has(src)) remove(image);
+    seen.add(src);
+  }
+
+  for (const block of [...root.querySelectorAll("p, div, section, aside, figure, li, ul, ol")].reverse()) {
+    if (!textOf(block) && !block.querySelector("img, table, hr, br")) remove(block);
+  }
+  return root.innerHTML;
+}

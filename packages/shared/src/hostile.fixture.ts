@@ -43,4 +43,14 @@ export const ARTICLE_SANITIZER_HOSTILE_FIXTURES = [
       'title="not allowed here"',
     ],
   },
+  {
+    name: "image sizes",
+    html: `
+      <img src="https://example.com/a.jpg" width="1200" height="800">
+      <img src="https://example.com/b.jpg" width="100%" height="auto">
+      <p width="10">Sized paragraph</p>
+    `,
+    retained: ['width="1200"', 'height="800"', "Sized paragraph"],
+    removed: ['width="100%"', 'height="auto"', 'width="10"'],
+  },
 ] as const;

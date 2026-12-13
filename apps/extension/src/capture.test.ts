@@ -33,6 +33,23 @@ describe("Safari and Chrome page capture", () => {
     expect(script.capture()).toEqual(page);
   });
 
+  it("keeps the photo the browser loaded and its natural size", () => {
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      `<img id="lazy" src="data:image/gif;base64,R0lGOD" data-src="https://cdn.example/small.jpg">
+       <img id="plain" src="https://cdn.example/plain.jpg">`,
+    );
+    const lazy = document.getElementById("lazy")!;
+    Object.defineProperty(lazy, "currentSrc", { value: "https://cdn.example/large.jpg" });
+    Object.defineProperty(lazy, "naturalWidth", { value: 1600 });
+    Object.defineProperty(lazy, "naturalHeight", { value: 900 });
+    const html = script.capture().html as string;
+    expect(html).toContain('src="https://cdn.example/large.jpg"');
+    expect(html).toContain('width="1600" height="900"');
+    expect(html).toContain('src="https://cdn.example/plain.jpg"');
+    expect(lazy.getAttribute("src")).toMatch(/^data:/);
+  });
+
   it("leaves oversized UTF-8 pages for URL extraction", () => {
     document.body.textContent = "é".repeat(CAPTURE_PREFLIGHT_MAX_BYTES / 2);
     expect(script.capture()).toEqual({ url: location.href, title: "Live article" });

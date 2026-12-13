@@ -37,7 +37,8 @@ export const ARTICLE_SANITIZER_POLICY = {
   ],
   allowedAttributes: {
     a: ["href", "title", "target", "rel"],
-    img: ["src", "alt", "title"],
+    // Width and height let readers reserve a photo's space before it loads.
+    img: ["src", "alt", "title", "width", "height"],
   },
   allowedSchemes: ["http", "https"],
 } as const;

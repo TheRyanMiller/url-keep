@@ -15,6 +15,7 @@ import { parseHTML } from "linkedom";
 import { extractMarkdownTitle, renderMarkdownToHtml } from "./markdown";
 import { sanitizeClientHtml } from "./sanitize";
 import { isPreviewCopy, readAccessMarkers, type AccessMarkers } from "./completeness";
+import { cleanArticleHtml, preparePage } from "./article-cleanup";
 import { makeId, nowIso } from "./utils";
 import type { Store } from "./store";
 import type { ArticleContentRecord, BookmarkRecord } from "./types";
@@ -262,6 +263,7 @@ function parseReadableDocument(html: string): {
   }
 
   const metadata = readExtractionMetadata(document);
+  preparePage(document);
   scopeDocumentToSingleArticle(document);
 
   try {
@@ -352,7 +354,13 @@ export function extractReadableSnapshot(input: {
     throw new ExtractionFailure("no_readable_content", "No readable article content was found");
   }
 
-  const contentHtml = sanitizeClientHtml(resolveArticleUrls(readable.content, baseUrl));
+  const title = cleanOptionalText(readable.title, ARTICLE_TITLE_MAX_CHARS);
+  const author =
+    cleanOptionalText(readable.byline, ARTICLE_AUTHOR_MAX_CHARS) ??
+    cleanOptionalText(metadata.author, ARTICLE_AUTHOR_MAX_CHARS);
+  const contentHtml = sanitizeClientHtml(
+    cleanArticleHtml(resolveArticleUrls(readable.content, baseUrl), { title, author }),
+  );
   const sanitizedText = stripHtml(contentHtml).trim();
   if (sanitizedText.length < 100) {
     throw new ExtractionFailure("no_readable_content", "Sanitized article content was empty");
@@ -366,16 +374,15 @@ export function extractReadableSnapshot(input: {
     );
   }
 
-  const wordCount = countWords(sanitizedText);
+  // Judge completeness before cleanup removes the prompt where the text stopped.
+  const fullText = textContent.replace(/\s+/g, " ");
   return {
     contentHtml,
     textContent: sanitizedText,
-    wordCount,
-    preview: isPreviewCopy({ text: sanitizedText, words: wordCount, markers: metadata.access }),
-    title: cleanOptionalText(readable.title, ARTICLE_TITLE_MAX_CHARS),
-    author:
-      cleanOptionalText(readable.byline, ARTICLE_AUTHOR_MAX_CHARS) ??
-      cleanOptionalText(metadata.author, ARTICLE_AUTHOR_MAX_CHARS),
+    wordCount: countWords(sanitizedText),
+    preview: isPreviewCopy({ text: fullText, words: countWords(fullText), markers: metadata.access }),
+    title,
+    author,
     imageUrl: resolveHttpsImageUrl(metadata.imageUrls, baseUrl),
     publishedDate:
       cleanOptionalText(readable.publishedTime, ARTICLE_PUBLISHED_DATE_MAX_CHARS) ??

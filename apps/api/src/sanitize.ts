@@ -12,6 +12,13 @@ const SANITIZE_OPTIONS: sanitizeHtml.IOptions = {
   allowedSchemes: [...ARTICLE_SANITIZER_POLICY.allowedSchemes],
   disallowedTagsMode: "discard",
   transformTags: {
+    img: (_tagName, attributes) => {
+      const attribs = { ...attributes };
+      for (const name of ["width", "height"]) {
+        if (attribs[name] !== undefined && !/^\d{1,5}$/.test(attribs[name].trim())) delete attribs[name];
+      }
+      return { tagName: "img", attribs };
+    },
     a: (_tagName, attributes) => ({
       tagName: "a",
       attribs: {

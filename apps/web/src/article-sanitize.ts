@@ -20,7 +20,11 @@ export function sanitizeArticleHtml(contentHtml: string, apiOrigin: string) {
       tag as keyof typeof ARTICLE_SANITIZER_POLICY.allowedAttributes
     ] ?? [];
     for (const attribute of [...element.attributes]) {
-      if (!(allowed as readonly string[]).includes(attribute.name)) {
+      const size = attribute.name === "width" || attribute.name === "height";
+      if (
+        !(allowed as readonly string[]).includes(attribute.name) ||
+        (size && !/^\d{1,5}$/.test(attribute.value.trim()))
+      ) {
         element.removeAttribute(attribute.name);
       }
     }

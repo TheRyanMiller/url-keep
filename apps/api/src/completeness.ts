@@ -82,6 +82,6 @@ export function isPreviewCopy(input: { text: string; words: number; markers: Acc
   const { text, words, markers } = input;
   if (markers.declaredWords && words < markers.declaredWords * 0.6) return true;
   if (words < LONG_COPY_WORDS && endsWithCutOffPrompt(text)) return true;
-  // A paid article this short is the teaser, not the story.
-  return markers.accessibleForFree === false && words < 150;
+  // A paid article this short is the teaser, not the story. Teasers run 30 to 100 words.
+  return markers.accessibleForFree === false && words < 100;
 }
