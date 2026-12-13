@@ -2,6 +2,19 @@ import AVKit
 import SwiftUI
 import WebKit
 
+extension Entry {
+    var canDownloadVideo: Bool {
+        video && bookmark.downloadable == true && bookmark.url.pathExtension.lowercased() != "webm"
+    }
+}
+
+extension VideoLibrary {
+    func offer(for entry: Entry) -> String {
+        let quality = entry.bookmark.video?.provider == "file" ? "Original" : "Up to \(self.quality)p"
+        return "\(quality) · \(size(available)) available" + (wifiOnly ? " · Wi-Fi only" : "")
+    }
+}
+
 struct VideoRow: View {
     let entry: Entry
     let videos: VideoLibrary
@@ -19,7 +32,9 @@ struct VideoRow: View {
                     if let remaining = point.remaining, !point.watched {
                         Text(remaining).layoutPriority(1)
                     }
-                    if videos.copies[entry.id] != nil {
+                    if videos.downloading == entry.id {
+                        ProgressView(value: videos.progress).controlSize(.small).frame(maxWidth: 44)
+                    } else if videos.copies[entry.id] != nil {
                         Image(systemName: "arrow.down.circle").accessibilityLabel("Downloaded")
                     }
                 }.font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -108,8 +123,7 @@ struct VideoView: View {
             if videos.available > 0 { Button("Download") { videos.download(entry) } }
             Button("Manage downloads") { manage = true }
         } message: {
-            let quality = video.provider == "file" ? "Original" : "Up to \(videos.quality)p"
-            Text("\(quality) · \(size(videos.available)) available" + (videos.wifiOnly ? " · Wi-Fi only" : ""))
+            Text(videos.offer(for: entry))
         }
         .confirmationDialog("Remove download and keep the bookmark?", isPresented: $removing, titleVisibility: .visible) {
             Button("Remove download", role: .destructive) { videos.remove([entry.id]) }
@@ -137,7 +151,7 @@ struct VideoView: View {
                     Image(systemName: "stop.fill").font(.caption2)
                 }
             }.accessibilityLabel("Cancel download")
-        } else if entry.bookmark.downloadable == true && entry.bookmark.url.pathExtension.lowercased() != "webm" {
+        } else if entry.canDownloadVideo {
             Button {
                 if videos.confirmed && videos.available > 0 { videos.download(entry) }
                 else { offer = true }
@@ -343,7 +357,9 @@ struct VideoSettings: View {
             if videos.downloading != nil {
                 Button("Cancel download", role: .destructive) { videos.cancel() }
             }
-            if let error = videos.error { Text(error).font(.footnote) }
+            if let error = videos.error {
+                Button { videos.error = nil } label: { Label(error, systemImage: "xmark.circle").font(.footnote) }
+            }
             if !sorted.isEmpty {
                 Section {
                     Picker("Sort by", selection: $sort) {

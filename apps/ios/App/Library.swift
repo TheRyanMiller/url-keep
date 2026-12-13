@@ -65,7 +65,10 @@ final class Library {
     func activate() async {
         await refresh(retryDownloads: true)
         while !Task.isCancelled && !closed && !expired {
-            let pending = entries.contains(where: \.pending)
+            let pending = entries.contains { entry in
+                entry.pending || (entry.video && entry.bookmark.site_name == nil &&
+                    entry.bookmark.video?.provider != "file" && (entry.savedDate?.timeIntervalSinceNow ?? -60) > -60)
+            }
             do { try await Task.sleep(for: .seconds(pending && syncProblem == nil ? 5 : 45)) }
             catch { break }
             await refresh()
