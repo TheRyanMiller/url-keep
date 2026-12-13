@@ -8,7 +8,9 @@
 
 /* Begin PBXBuildFile section */
 		4BE35AB19B204171A62FD171 /* Appearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BE35AB19B204171A62FD170 /* Appearance.swift */; };
+		EE25CC1B5BC345CE97F79801 /* CaptureReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE25CC1B5BC345CE97F79800 /* CaptureReviewView.swift */; };
 		4BE35AB19B204171A62FD172 /* Appearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BE35AB19B204171A62FD170 /* Appearance.swift */; };
+		EE25CC1B5BC345CE97F79802 /* CaptureReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE25CC1B5BC345CE97F79800 /* CaptureReviewView.swift */; };
 		4BE35AB19B204171A62FD173 /* Appearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BE35AB19B204171A62FD170 /* Appearance.swift */; };
 		B9A71120A9EA46A69B321130 /* SessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FEE4587E6F69D2A83B1D63C /* SessionStore.swift */; };
 		5D127DD4ADCC32408D86C0C4 /* Outbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD28FD672263EEBE45A2A23B /* Outbox.swift */; };
@@ -83,6 +85,7 @@
 
 /* Begin PBXFileReference section */
 		4BE35AB19B204171A62FD170 /* Appearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Appearance.swift; path = Shared/Appearance.swift; sourceTree = "<group>"; };
+		EE25CC1B5BC345CE97F79800 /* CaptureReviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CaptureReviewView.swift; path = Shared/CaptureReviewView.swift; sourceTree = "<group>"; };
 		02BBEACCBDAD7544D8B8EEE9 /* LibraryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/LibraryTests.swift; sourceTree = "<group>"; };
 		BB98768F987A804224516B1A /* Narration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/Narration.swift; sourceTree = "<group>"; };
 		AD14E43450F44092AD649D3D /* VideoLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/VideoLibrary.swift; sourceTree = "<group>"; };
@@ -178,6 +181,7 @@
 				321FC46B7AF0B27C3E3DE544 /* Input.swift */,
 				2C012F84600D7CACBC6B9731 /* ShareViewController.swift */,
 				4BE35AB19B204171A62FD170 /* Appearance.swift */,
+				EE25CC1B5BC345CE97F79800 /* CaptureReviewView.swift */,
 				EED38D3159ED18F17E8A790E /* Brand.swift */,
 				C64E5110939061231A622788 /* KeepClient.swift */,
 				2FEE4587E6F69D2A83B1D63C /* SessionStore.swift */,
@@ -334,6 +338,7 @@
 				01972D37413418ACDD66BF79 /* ShareViewController.swift in Sources */,
 				C2042012A8686D0FCD769E3F /* Brand.swift in Sources */,
 				4BE35AB19B204171A62FD171 /* Appearance.swift in Sources */,
+				EE25CC1B5BC345CE97F79801 /* CaptureReviewView.swift in Sources */,
 				C8501B4967839848A16695CA /* KeepClient.swift in Sources */,
 				AE406E48B764817D979589DE /* SessionStore.swift in Sources */,
 				A30FC63650EA10E7AA936E9F /* Outbox.swift in Sources */,
@@ -358,6 +363,7 @@
 				C186FE11BADB346EEFD3244E /* URLKeepApp.swift in Sources */,
 				560DE6F62DCE0162E20474C1 /* Brand.swift in Sources */,
 				4BE35AB19B204171A62FD172 /* Appearance.swift in Sources */,
+				EE25CC1B5BC345CE97F79802 /* CaptureReviewView.swift in Sources */,
 				68BE257A09659B2169F36FE3 /* KeepClient.swift in Sources */,
 				7DD3410206776F8878E1457E /* SessionStore.swift in Sources */,
 				F078249D9295D32201ED5E0E /* Outbox.swift in Sources */,

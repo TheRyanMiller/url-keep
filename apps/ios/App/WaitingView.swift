@@ -6,10 +6,16 @@ struct WaitingView: View {
     let library: Library
     @Environment(\.dismiss) private var dismiss
     @Environment(\.pageColors) private var colors
-    @State private var reviewing: QueuedSave?
+    private struct Review: Identifiable {
+        let item: QueuedSave
+        let capture: CaptureReview
+        var id: UUID { item.id }
+    }
+
+    @State private var reviewing: Review?
     @State private var discarding: QueuedSave?
     @State private var problem: String?
-    @State private var replacing = false
+    @State private var busy = false
 
     var body: some View {
         Form {
@@ -21,8 +27,11 @@ struct WaitingView: View {
                         .foregroundStyle(.secondary).lineLimit(1)
                     if item.held != nil {
                         HStack(spacing: 20) {
-                            if item.held == .conflict { Button("Review new copy") { reviewing = item } }
-                            Button("Retry") { Task { await retry(item) } }
+                            if item.held == .conflict {
+                                Button("Review new copy") { Task { await review(item) } }
+                            } else {
+                                Button("Retry") { Task { await retry(item) } }
+                            }
                             Button("Discard", role: .destructive) { discarding = item }
                         }.buttonStyle(.borderless).font(.footnote).padding(.top, 2)
                     }
@@ -30,18 +39,21 @@ struct WaitingView: View {
             }.listRowBackground(colors.panel)
             if let problem { Text(problem).foregroundStyle(.red).listRowBackground(colors.panel) }
         }
-        .disabled(replacing)
+        .disabled(busy)
         .readingForm()
         .navigationTitle("Waiting to send").navigationBarTitleDisplayMode(.inline)
         .toolbar { Button("Done") { dismiss() } }
         .presentationDetents([.medium, .large])
-        .alert("Review new copy", isPresented: .init(get: { reviewing != nil }, set: { if !$0 { reviewing = nil } }),
-               presenting: reviewing) { item in
-            Button("Keep original") { Task { await discard(item) } }.keyboardShortcut(.defaultAction)
-            Button("Use new copy", role: .destructive) { Task { await replace(item) } }
-            Button("Cancel", role: .cancel) {}
-        } message: { item in
-            Text("Another copy of “\(name(item))” is saved. Using the new copy replaces it and removes any public link and audio.")
+        .sheet(item: $reviewing) { pending in
+            CaptureReviewView(review: pending.capture) {
+                reviewing = nil
+                Task { await discard(pending.item) }
+            } replace: {
+                reviewing = nil
+                Task { await review(pending.item, approving: pending.capture) }
+            }
+            .padding(24).background(colors.page).foregroundStyle(colors.ink, colors.muted)
+            .presentationDragIndicator(.visible)
         }
         .confirmationDialog("Discard this page?", isPresented: .init(
             get: { discarding != nil }, set: { if !$0 { discarding = nil } }
@@ -57,7 +69,7 @@ struct WaitingView: View {
         case nil: "waiting"
         case .conflict: "another copy is saved"
         case .rejected: "couldn’t be saved"
-        case .restored: "server was restored"
+        case .restored: "confirm before sending"
         }
     }
 
@@ -73,15 +85,23 @@ struct WaitingView: View {
         await library.checkOutbox()
     }
 
-    // An explicit replacement, as when sharing the page again and approving it.
-    private func replace(_ item: QueuedSave) async {
-        guard let outbox = library.outbox else { return }
+    private func review(_ item: QueuedSave, approving approval: CaptureReview? = nil) async {
+        guard !busy, let outbox = library.outbox else { return }
         problem = nil
-        replacing = true
-        defer { replacing = false }
+        busy = true
+        defer { busy = false }
         do {
-            let result = try await outbox.replace(item, as: library.api.session, client: library.api.client)
-            if result.needsAttention { problem = result.message } else { library.notice = result.message }
+            let result = try await outbox.review(item, as: library.api.session, client: library.api.client,
+                                                 approving: approval)
+            switch result {
+            case .review(let capture):
+                reviewing = Review(item: item, capture: capture)
+                return
+            case .stale: problem = "The saved copy changed. Review it again."
+            case .unconfirmed: problem = "Couldn’t confirm replacement. Review it again."
+            default:
+                if result.needsAttention { problem = result.message } else { library.notice = result.message }
+            }
             await library.refresh()
         } catch KeepError.signIn { library.report(KeepError.signIn) }
         catch { problem = error.localizedDescription }

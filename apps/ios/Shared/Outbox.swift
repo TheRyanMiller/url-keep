@@ -18,7 +18,7 @@ struct QueuedSave: Codable, Equatable, Identifiable {
     let title: String?
     let html: String?
     let queued: Date
-    // Everything below is optional so a page queued by an earlier version still reads.
+    // An unknown epoch also requires a fresh decision.
     var epoch: String?
     // The bookmark, and the copy it had, when the first request reached the server.
     var bookmark: String?
@@ -62,9 +62,13 @@ struct Outbox {
     // are left where they are.
     func items(for session: Session) async -> [QueuedSave] {
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        return files.filter { $0.pathExtension == "json" }.compactMap { file in
-            (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(QueuedSave.self, from: $0) }
-        }.filter { $0.owner == Self.owner(session) }.sorted { $0.queued < $1.queued }
+        return files.filter { $0.pathExtension == "json" }.compactMap { file -> QueuedSave? in
+            guard let data = try? Data(contentsOf: file),
+                  var item = try? JSONDecoder().decode(QueuedSave.self, from: data),
+                  item.owner == Self.owner(session) else { return nil }
+            if item.epoch != session.instance.epoch { item.held = .restored }
+            return item
+        }.sorted { $0.queued < $1.queued }
     }
 
     // Finishes this account's saves in order, each as it stood when it was shared. A page that
@@ -73,11 +77,6 @@ struct Outbox {
     func deliver(as session: Session, client: KeepClient) async -> Int {
         var sent = 0
         for var item in await items(for: session) where item.held == nil {
-            // A page queued before epochs were recorded has none and is sent as it is.
-            guard item.epoch == nil || item.epoch == session.instance.epoch else {
-                hold(item, .restored)
-                continue
-            }
             let known = item.bookmark
             do {
                 switch try await client.retry(&item, token: session.token) {
@@ -100,6 +99,7 @@ struct Outbox {
 
     // The user asked for another try. After a restore it starts over as a new save.
     func release(_ item: QueuedSave, for session: Session) async {
+        guard item.owner == Self.owner(session) else { return }
         var item = item
         if item.epoch != session.instance.epoch {
             item.epoch = session.instance.epoch
@@ -110,18 +110,20 @@ struct Outbox {
         update(item)
     }
 
-    // The user chose the queued page over the saved copy. Unlike a retry this is a new save made
-    // now: it replaces the copy saved at this moment and approves what the server asks to review.
-    func replace(_ item: QueuedSave, as session: Session, client: KeepClient) async throws -> SaveResult {
-        guard let page = item.page else { throw KeepError.unsupported }
-        var result = try await client.save(page, token: session.token)
-        if case .review(let review) = result {
+    // The review and its approval both use the held HTML and bookmark. Never start a fresh save.
+    func review(_ item: QueuedSave, as session: Session, client: KeepClient,
+                approving review: CaptureReview? = nil) async throws -> SaveResult {
+        guard item.owner == Self.owner(session), item.epoch == session.instance.epoch,
+              item.held == .conflict, let bookmark = item.bookmark, let page = item.page,
+              FileManager.default.fileExists(atPath: file(item.id).path) else { throw KeepError.changed }
+        let result: SaveResult
+        if let review {
+            guard review.bookmark == bookmark else { throw KeepError.changed }
             result = try await client.save(page, token: session.token, replacing: review)
+        } else {
+            result = try await client.review(page, bookmark: bookmark, token: session.token)
         }
-        switch result {
-        case .captured, .unchanged, .link, .video, .queued, .preserved: discard(item)
-        case .stale, .review, .failedPending, .failedPreserved, .unconfirmed, .waiting: break
-        }
+        if !result.needsAttention { discard(item) }
         return result
     }
 

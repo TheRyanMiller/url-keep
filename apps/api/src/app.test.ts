@@ -339,8 +339,8 @@ describe("api", () => {
     const id = (
       await createBookmark(token, "https://example.com/subscriber", { saved_via: "ios_share" })
     ).item.bookmark.id;
-    const upload = async (body: string, base?: string, approval?: string) => {
-      const response = await request(`http://localhost/bookmarks/${id}/capture`, {
+    const upload = async (body: string, base?: string, approval?: string, review = false) => {
+      const response = await request(`http://localhost/bookmarks/${id}/capture` + (review ? "?review=1" : ""), {
         method: "PUT",
         headers: {
           Authorization: `Bearer ${token}`,
@@ -356,6 +356,7 @@ describe("api", () => {
     const teaser = "Read the introduction and subscribe for full access. ".repeat(6);
     expect((await upload("Too short")).outcome).toBe("failed_pending");
     expect(store.db.get("SELECT 1 FROM extraction_jobs WHERE bookmark_id=?", id)).toBeTruthy();
+    expect((await upload(full, undefined, undefined, true)).outcome).toBe("stale");
     const saved = await upload(full);
     expect(saved.outcome).toBe("captured");
     const base = saved.item.article!.id;
@@ -368,6 +369,12 @@ describe("api", () => {
     );
     expect((await upload(full, base)).outcome).toBe("unchanged");
     expect((await upload("logged out", base)).outcome).toBe("failed_preserved");
+    // Opening an outbox conflict must never write, even for a longer page.
+    const queued = await upload(full + full, undefined, undefined, true);
+    if (queued.outcome !== "review") throw Error(queued.outcome);
+    expect(queued.item.article!.id).toBe(base);
+    expect(queued.review.text).toContain("Members");
+    expect((await upload(full + full, base, queued.review.approval, true)).outcome).toBe("review");
     const shorter = await upload(teaser, base);
     if (shorter.outcome !== "review") throw Error(shorter.outcome);
     expect(shorter.review.text).toContain("subscribe");
@@ -384,6 +391,10 @@ describe("api", () => {
     expect(store.db.get("SELECT 1 FROM narration_cleanup_jobs")).toBeTruthy();
     const improved = await upload(full, replacement.item.article!.id);
     expect(improved.outcome).toBe("captured");
+    const latest = improved.item.article!.id;
+    store.enableBookmarkShare(user.id, id, latest, "new-link", nowIso());
+    expect((await upload(full + full, base, queued.review.approval)).outcome).toBe("stale");
+    expect(store.getBookmarkShare(user.id, id)?.shareId).toBe("new-link");
     // A retry of the save that already landed is not a conflict. An older page is.
     expect((await upload(full)).outcome).toBe("unchanged");
     expect((await upload(full, base)).outcome).toBe("unchanged");

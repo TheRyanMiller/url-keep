@@ -296,9 +296,11 @@ struct KeepClient {
         guard let http = response as? HTTPURLResponse else { throw KeepError.server }
         if http.statusCode == 429 { throw KeepError.limited }
         if http.statusCode == 401 { throw authenticated ? KeepError.signIn : KeepError.credentials }
-        if http.statusCode == 400 { throw KeepError.invalidRequest }
         if http.statusCode == 404 { throw KeepError.unavailable }
         if http.statusCode == 409 { throw KeepError.changed }
+        if (400..<500).contains(http.statusCode), http.statusCode != 408 {
+            throw KeepError.invalidRequest
+        }
         guard (200..<300).contains(http.statusCode) else { throw KeepError.server }
     }
 
@@ -369,14 +371,20 @@ struct KeepClient {
         return try JSONDecoder().decode(Mutation.self, from: data)
     }
 
+    // Review never writes. The server returns the version and proof for the text it extracted.
+    func review(_ page: SharedPage, bookmark: String, token: String) async throws -> SaveResult {
+        try await capture(page, bookmark: bookmark, base: nil, reviewOnly: true, token: token)
+    }
+
     // Without a base the server takes the page only when the bookmark has no complete copy.
     private func capture(_ page: SharedPage, bookmark: String, base: String?, approval: String? = nil,
-                         token: String) async throws -> SaveResult {
+                         reviewOnly: Bool = false, token: String) async throws -> SaveResult {
         guard let html = page.html, html.utf8.count <= captureBytes else {
             return base == nil ? .failedPending : .failedPreserved
         }
-        let data = try await request("bookmarks/\(bookmark)/capture", method: "PUT", token: token, html: html,
-                                     base: base, approval: approval)
+        let data = try await request("bookmarks/\(bookmark)/capture", method: "PUT", token: token,
+                                     query: reviewOnly ? [URLQueryItem(name: "review", value: "1")] : [],
+                                     html: html, base: base, approval: approval)
         let result = try JSONDecoder().decode(Mutation.self, from: data)
         switch result.outcome {
         case .captured: return .captured(minutes: result.item.minutes, preview: result.item.article?.preview == true)
@@ -385,7 +393,8 @@ struct KeepClient {
         case .failed_preserved: return .failedPreserved
         case .stale: return .stale
         case .review:
-            guard let candidate = result.review, let base else { throw KeepError.incompatible }
+            guard let candidate = result.review, let base = reviewOnly ? result.item.completeID : base,
+                  result.item.bookmark.id == bookmark else { throw KeepError.incompatible }
             return .review(CaptureReview(bookmark: bookmark, base: base, candidate: candidate))
         default: throw KeepError.incompatible
         }

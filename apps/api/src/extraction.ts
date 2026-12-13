@@ -652,12 +652,12 @@ function reviewText(html: string) {
 
 // Compare visible text independent of markup and word boundaries. A preview never
 // silently replaces a full copy, even when the publisher padded it.
-function shorterCopy(existing: ArticleContentRecord, snapshot: ExtractedSnapshot) {
+function replacementReview(existing: ArticleContentRecord, snapshot: ExtractedSnapshot, always = false) {
   if (!existing.contentHtml) return null;
   const saved_chars = reviewText(existing.contentHtml).length;
   const text = reviewText(snapshot.contentHtml);
   const lessComplete = snapshot.preview && !existing.preview;
-  return saved_chars > 0 && (lessComplete || text.length <= saved_chars * 0.7)
+  return saved_chars > 0 && (always || lessComplete || text.length <= saved_chars * 0.7)
     ? { saved_chars, text }
     : null;
 }
@@ -694,13 +694,14 @@ export function runCapturedPageExtraction(options: {
   documentHtml: string;
   base?: string;
   approval?: string;
+  reviewOnly?: boolean;
   secret: string;
 }) {
   const { store, bookmark: saved, base, approval } = options;
   const existing = store.getArticleContentByBookmarkId(saved.userId, saved.id);
   const current = existing?.extractionStatus === "complete" ? existing : null;
   // The client is working from a copy that no longer exists.
-  if (!current && (base !== undefined || approval)) return { outcome: "stale" } as const;
+  if (!current && (options.reviewOnly || base !== undefined || approval)) return { outcome: "stale" } as const;
   let snapshot: ExtractedSnapshot;
   try {
     snapshot = extractReadableSnapshot({ documentHtml: options.documentHtml, baseUrl: saved.url });
@@ -713,15 +714,18 @@ export function runCapturedPageExtraction(options: {
   if (current) {
     // A retry of a save that already landed is not a conflict, whatever the client last saw.
     if (current.contentHtml === snapshot.contentHtml) return { outcome: "unchanged" } as const;
-    if (base !== current.id) return { outcome: "stale" } as const;
+    if (!options.reviewOnly && base !== current.id) return { outcome: "stale" } as const;
     // Only the exact reviewed snapshot can replace this particular generation.
     const proof = () =>
       createHmac("sha256", options.secret)
         .update(JSON.stringify(["replace", saved.userId, saved.id, current.id, snapshot]))
         .digest("hex");
     if (approval && approval !== proof()) return { outcome: "stale" } as const;
-    const shorter = !approval && shorterCopy(current, snapshot);
-    if (shorter) return { outcome: "review", review: { ...shorter, approval: proof() } } as const;
+    if (!approval || options.reviewOnly) {
+      const review = replacementReview(current, snapshot, options.reviewOnly);
+      if (review) return { outcome: "review", review: { ...review, approval: proof() } } as const;
+      if (options.reviewOnly) return { outcome: "stale" } as const;
+    }
   }
   const complete = completeArticle(saved, snapshot, "client", makeId());
   const bookmark = bookmarkMetadataForSnapshot(saved, snapshot, "client", complete.updatedAt);
@@ -789,7 +793,7 @@ export async function runBookmarkExtraction(
 
     if (
       existing?.extractionStatus === "complete" &&
-      (existing.contentHtml === snapshot.contentHtml || shorterCopy(existing, snapshot))
+      (existing.contentHtml === snapshot.contentHtml || replacementReview(existing, snapshot))
     )
       return existing;
     const complete = completeArticle(options.bookmark, snapshot, "server", generationId);

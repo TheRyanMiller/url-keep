@@ -65,7 +65,7 @@ final class LibraryTests: XCTestCase {
             guard !remaining.isEmpty else { XCTFail("Unexpected request"); throw KeepError.server }
             let text = remaining.removeFirst()
             let status = ["expired": 401, "limit": 429, "down": 503, "missing": 404, "bad": 400,
-                          "conflict": 409][text] ?? 200
+                          "conflict": 409, "large": 413][text] ?? 200
             let reply = HTTPURLResponse(url: request.url!, statusCode: status,
                                         httpVersion: nil, headerFields: nil)!
             return (Data(text.utf8), reply)
@@ -317,7 +317,9 @@ final class LibraryTests: XCTestCase {
         return #"{"item":{"bookmark":{"id":"\#(bookmark)"},"article":\#(article)},"outcome":"\#(outcome)"}"#
     }
 
-    private let shorter = #"{"item":{"bookmark":{"id":"b"},"article":null},"outcome":"review","review":{"text":"teaser","saved_chars":900,"approval":"proof"}}"#
+    private func shorter(bookmark: String, copy: String) -> String {
+        #"{"item":{"bookmark":{"id":"\#(bookmark)"},"article":{"id":"\#(copy)","status":"complete","preview":false}},"outcome":"review","review":{"text":"teaser","saved_chars":900,"approval":"proof"}}"#
+    }
 
     func testRetrySendsOnlyTheCopyRecordedWithThePage() async throws {
         let outbox = newOutbox()
@@ -359,7 +361,7 @@ final class LibraryTests: XCTestCase {
             try outbox.add(page(name), for: session, bookmark: name, base: "copy")
         }
         var requests = [URLRequest]()
-        let replies = [shorter, saved("failed_preserved", copy: "copy"), "missing", saved("captured", copy: "next")]
+        let replies = [shorter(bookmark: "shorter", copy: "copy"), saved("failed_preserved", copy: "copy"), "missing", saved("captured", copy: "next")]
         let sent = await outbox.deliver(as: session, client: api(replies) { requests.append($0) }.client)
         XCTAssertEqual(sent, 1)
         XCTAssertEqual(requests.map { $0.url!.pathComponents[3] }, ["shorter", "failed", "gone", "fine"])
@@ -459,44 +461,66 @@ final class LibraryTests: XCTestCase {
         XCTAssertNil(requests[1].value(forHTTPHeaderField: "X-URL-Keep-Base"))
     }
 
-    func testPageQueuedByAnEarlierVersionStillSends() async throws {
+    func testUnknownEpochRequiresConfirmation() async throws {
         let outbox = newOutbox()
         try FileManager.default.createDirectory(at: outbox.folder, withIntermediateDirectories: true)
         let name = UUID().uuidString
         let old = #"{"id":"\#(name)","owner":"\#(Outbox.owner(session))","url":"https://news.test/old","title":"Old","html":"<p>Old</p>","queued":700000000}"#
         try Data(old.utf8).write(to: outbox.folder.appending(path: name + ".json"))
-        var requests = [URLRequest]()
-        let sent = await outbox.deliver(as: session, client: api([saved("queued"), saved("captured", copy: "x")]) {
-            requests.append($0)
-        }.client)
-        XCTAssertEqual(sent, 1)
-        XCTAssertEqual(requests.last?.httpBody, Data("<p>Old</p>".utf8))
-        XCTAssertNil(requests.last?.value(forHTTPHeaderField: "X-URL-Keep-Base"))
+        let sent = await outbox.deliver(as: session, client: api([]).client)
+        XCTAssertEqual(sent, 0)
         let left = await outbox.items(for: session)
-        XCTAssertTrue(left.isEmpty)
+        XCTAssertEqual(left.map(\.held), [.restored])
+        XCTAssertEqual(left.first?.html, "<p>Old</p>")
+        await outbox.release(left[0], for: session)
+        let confirmed = await outbox.items(for: session)
+        XCTAssertNil(confirmed.first?.held)
+        XCTAssertEqual(confirmed.first?.epoch, session.instance.epoch)
     }
 
-    func testUsingTheNewCopyIsAnExplicitReplacement() async throws {
+    func testUploadTooLargeDoesNotBlockLaterSaves() async throws {
+        let outbox = newOutbox()
+        try outbox.add(page("large"), for: session, bookmark: "b")
+        try outbox.add(page("next", html: nil), for: session)
+        let sent = await outbox.deliver(as: session, client: api(["large", saved("queued")]).client)
+        XCTAssertEqual(sent, 1)
+        let left = await outbox.items(for: session)
+        XCTAssertEqual(left.map(\.held), [.rejected])
+        XCTAssertEqual(left.first?.html, "<p>Page</p>")
+    }
+
+    func testReplacementUsesOnlyTheReviewedVersionAndKeepsThePageOnConflict() async throws {
         let outbox = newOutbox()
         try outbox.add(page("held"), for: session, bookmark: "b", base: "old")
         _ = await outbox.deliver(as: session, client: api([saved("stale", copy: "newer")]).client)
         let held = await outbox.items(for: session)
         XCTAssertEqual(held.map(\.held), [.conflict])
-
-        // Unreachable: the page stays held.
-        let lost = try await outbox.replace(held[0], as: session, client: api([saved("preserved", copy: "newer"), "down"]).client)
+        var requests = [URLRequest]()
+        let candidate = shorter(bookmark: "b", copy: "newer")
+        let client = api([candidate, "down", saved("stale", copy: "latest")]) { requests.append($0) }.client
+        let result = try await outbox.review(held[0], as: session, client: client)
+        guard case .review(let review) = result else { return XCTFail("Expected review") }
+        XCTAssertEqual(review.candidate.text, "teaser")
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests.first?.url?.query, "review=1")
+        let lost = try await outbox.review(held[0], as: session, client: client, approving: review)
         XCTAssertEqual(lost, .unconfirmed(bookmark: "b", base: "newer"))
+        let stale = try await outbox.review(held[0], as: session, client: client, approving: review)
+        XCTAssertEqual(stale, .stale)
+        XCTAssertEqual(requests.map(\.httpMethod), ["PUT", "PUT", "PUT"])
+        XCTAssertEqual(requests.map { $0.value(forHTTPHeaderField: "X-URL-Keep-Base") }, [nil, "newer", "newer"])
+        XCTAssertEqual(requests.map { $0.value(forHTTPHeaderField: "X-URL-Keep-Replace") }, [nil, "proof", "proof"])
+        XCTAssertTrue(requests.allSatisfy { $0.httpBody == Data("<p>Page</p>".utf8) })
         var left = await outbox.items(for: session)
         XCTAssertEqual(left, held)
 
-        // The copy saved now is the base, and the approval the server asks for is given.
-        var requests = [URLRequest]()
-        let replies = [saved("preserved", copy: "newer"), shorter, saved("captured", copy: "mine")]
-        let result = try await outbox.replace(held[0], as: session, client: api(replies) { requests.append($0) }.client)
-        XCTAssertEqual(result, .captured(minutes: nil, preview: false))
-        XCTAssertEqual(requests.map(\.httpMethod), ["POST", "PUT", "PUT"])
-        XCTAssertEqual(requests.map { $0.value(forHTTPHeaderField: "X-URL-Keep-Base") }, [nil, "newer", "newer"])
-        XCTAssertEqual(requests.map { $0.value(forHTTPHeaderField: "X-URL-Keep-Replace") }, [nil, nil, "proof"])
+        let again = api([shorter(bookmark: "b", copy: "latest"),
+                         saved("captured", copy: "mine")]).client
+        guard case .review(let next) = try await outbox.review(held[0], as: session, client: again)
+        else { return XCTFail("Expected a fresh review") }
+        XCTAssertEqual(next.base, "latest")
+        let approved = try await outbox.review(held[0], as: session, client: again, approving: next)
+        XCTAssertEqual(approved, .captured(minutes: nil, preview: false))
         left = await outbox.items(for: session)
         XCTAssertTrue(left.isEmpty)
     }

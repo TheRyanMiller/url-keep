@@ -36,6 +36,28 @@ enum ClientSmoke {
         }
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
+        // A queued teaser reviewed against A must never replace a later, published B.
+        let queue = Outbox(folder: root.appending(path: "queue"))
+        let address = URL(string: "https://news.example/conflict")!
+        _ = try await client.save(SharedPage(address, html: html)!, token: session.token)
+        guard let first = try await library.sync(after: nil)?.entries.first(where: { $0.bookmark.url == address })
+        else { throw KeepError.server }
+        let teaser = SharedPage(address, html: "<article><p>" + String(repeating: "Brief intro. ", count: 15) + "</p></article>")!
+        try queue.add(teaser, for: session, bookmark: first.id, base: first.readable?.id)
+        _ = await queue.deliver(as: session, client: client)
+        guard let held = await queue.items(for: session).first,
+              case .review(let review) = try await queue.review(held, as: session, client: client),
+              review.base == first.readable?.id, review.candidate.text.contains("Brief intro")
+        else { throw KeepError.server }
+        let revised = html.replacingOccurrences(of: "Subscriber", with: "Updated subscriber")
+        _ = try await client.save(SharedPage(address, html: revised)!, token: session.token)
+        guard let second = try await library.sync(after: nil)?.entries.first(where: { $0.id == first.id }),
+              let link = try await library.share(second, publish: true),
+              try await queue.review(held, as: session, client: client, approving: review) == .stale,
+              try await library.share(second) == link,
+              await queue.items(for: session).first == held else { throw KeepError.server }
+        try await library.remove(second)
+
         let videos = VideoLibrary(api: library, root: root)
         videos.open()
         videos.reconcile(updated.entries)

@@ -58,23 +58,10 @@ private struct SaveView: View {
                     }.underline().frame(minHeight: 44)
                 }
             } else if case let .review(review) = outcome {
-                Text("Review new copy").font(.headline.monospaced())
-                Text("\(review.candidate.text.utf16.count) characters · saved \(review.candidate.saved_chars)")
-                    .font(.caption.monospaced()).foregroundStyle(.secondary)
-                ScrollView {
-                    Text(verbatim: review.candidate.text).font(.callout)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                Text("Replacing removes any public link and audio.").font(.footnote)
-                HStack {
-                    Button("Keep original") { close() }.buttonStyle(.borderedProminent).tint(colors.accent)
-                        .foregroundStyle(colors.page)
-                    Spacer()
-                    Button("Use new copy", role: .destructive) {
-                        replacement = review
-                        outcome = nil
-                        attempt += 1
-                    }.foregroundStyle(.red).frame(minHeight: 44)
+                CaptureReviewView(review: review, keep: close) {
+                    replacement = review
+                    outcome = nil
+                    attempt += 1
                 }
             } else {
                 HStack(spacing: 12) {
