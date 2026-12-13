@@ -4,15 +4,30 @@ import CryptoKit
 struct ReadingPlace: Codable, Equatable {
     let block: Int
     let fraction: Double
+
+    init(block: Int, count: Int, atEnd: Bool) {
+        self.block = min(block, count - 1)
+        fraction = atEnd ? 1 : Double(max(0, self.block)) / Double(max(1, count))
+    }
 }
 
 // One directory per login. Only immutable article and recording IDs name content.
 // Serializing writes here also prevents a late request from recreating a signed-out library.
 actor LibraryFiles {
     static let root = URL.applicationSupportDirectory.appending(path: "Library", directoryHint: .isDirectory)
-    static func removeUnused() async {
-        // The extension can end a session while the app is closed.
-        try? FileManager.default.removeItem(at: root)
+
+    // A missing or unreadable Keychain must not leave a detached library on disk.
+    static func restoreSession(root: URL = LibraryFiles.root, read: () throws -> Session?) async throws -> Session? {
+        let session = Result { try read() }
+        let keep = (try? session.get())?.libraryID.uuidString
+        let manager = FileManager.default
+        if manager.fileExists(atPath: root.path) {
+            for folder in try manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+                where folder.lastPathComponent != keep {
+                try manager.removeItem(at: folder)
+            }
+        }
+        return try session.get()
     }
 
     private let directory: URL

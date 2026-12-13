@@ -10,14 +10,39 @@ enum SessionStore {
          kSecAttrService as String: "url-keep.connection"]
     }
 
-    static func read() throws -> Session? {
+    private static func data() throws -> Data? {
         var search = query
         search[kSecReturnData as String] = true
         var value: CFTypeRef?
         let status = SecItemCopyMatching(search as CFDictionary, &value)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = value as? Data else { throw KeepError.storage }
+        return data
+    }
+
+    static func read() throws -> Session? {
+        guard let data = try data() else { return nil }
         return try? JSONDecoder().decode(Session.self, from: data)
+    }
+
+    // An unusable session must never grant access. Its credential is only for logout.
+    static func revokeUnusable(_ data: Data, send: @escaping KeepClient.Transport = {
+        try await KeepClient.session.data(for: $0)
+    }) async throws {
+        struct Credential: Decodable { let origin: String; let token: String }
+        let credential = try JSONDecoder().decode(Credential.self, from: data)
+        let origin = try KeepClient.server(credential.origin)
+        do { try await KeepClient(origin: origin, send: send).logout(credential.token) }
+        catch KeepError.signIn { return }
+    }
+
+    static func retireUnusable() async throws -> Bool {
+        guard let value = try data(), (try? JSONDecoder().decode(Session.self, from: value)) == nil else {
+            return false
+        }
+        try await revokeUnusable(value)
+        if try data() == value { try clear() }
+        return true
     }
 
     static func write(_ session: Session) throws {

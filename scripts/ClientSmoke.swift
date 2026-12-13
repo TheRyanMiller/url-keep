@@ -5,8 +5,7 @@ import Foundation
 enum ClientSmoke {
     static func main() async throws {
         let origin = try KeepClient.server(CommandLine.arguments[1])
-        let client = KeepClient(origin: origin)
-        let info = try await client.discover()
+        let (client, info) = try await KeepClient(origin: origin).connect()
         let session = try await client.login(email: "owner@example.com", password: "testing password", instance: info)
         let html = "<article><h1>Example</h1><p>" +
             String(repeating: "Subscriber article from the loaded page. ", count: 50) + "</p></article>"
@@ -23,7 +22,18 @@ enum ClientSmoke {
               try await String(decoding: library.body(article.id), as: UTF8.self).contains("Subscriber article"),
               try await library.share(entry, publish: true) != nil else { throw KeepError.server }
         try await library.revoke(entry)
+        // Insert the URL as seen by a browser, before Foundation escapes it.
+        let raw = "https://www.youtube.com/watch?v=Abc12345xyz&tag=[a|b]"
+        _ = try await client.request("bookmarks", method: "POST", token: session.token,
+                                     json: ["url": raw, "saved_via": "ios_share"])
+        guard let updated = try await library.sync(after: snapshot),
+              let video = updated.entries.first(where: { $0.bookmark.url.host == "www.youtube.com" }) else {
+            throw KeepError.server
+        }
+        try await library.remove(video)
+        guard let final = try await library.sync(after: updated),
+              Set(final.entries.map(\.id)) == Set(snapshot.entries.map(\.id)) else { throw KeepError.server }
         try await client.logout(session.token)
-        print("Swift capture, reader sync and publishing verified at", origin)
+        print("Swift capture, reader sync, publishing and deletion verified at", origin)
     }
 }

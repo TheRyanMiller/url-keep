@@ -598,6 +598,24 @@ describe("api", () => {
     ).toBe(false);
   });
 
+  it("deletes only the selected bookmark even if an encoded URL looks the same", async () => {
+    const { token } = await login();
+    const literal = await createBookmark(token, "https://example.com/a|b?[x]=a+b");
+    const encoded = await createBookmark(token, "https://example.com/a%7Cb?%5Bx%5D=a+b");
+    const id = literal.item.bookmark.id;
+    const remove = () =>
+      request("http://localhost/bookmarks/" + id, {
+        method: "DELETE",
+        headers: { Authorization: "Bearer " + token },
+      });
+    expect((await remove()).status).toBe(204);
+    expect(store.getBookmarkById(user.id, id)).toBeNull();
+    expect(store.getBookmarkById(user.id, encoded.item.bookmark.id)).not.toBeNull();
+    await createBookmark(token, literal.item.bookmark.url);
+    expect((await remove()).status).toBe(404);
+    expect(store.getBookmarkByNormalizedUrl(user.id, literal.item.bookmark.normalized_url)).not.toBeNull();
+  });
+
   it("deletes bookmarks idempotently and creates revocable access tokens", async () => {
     const { token } = await login();
     await createBookmark(token, "https://example.com/delete");

@@ -81,7 +81,9 @@ it("accepts eight characters without composition rules for new and changed passw
 
 it("claims an owner once, validates web requests and revokes all credentials on recovery", async () => {
   const { setup, call, store } = server();
-  expect((await call("/instance")).status).toBe(200);
+  const discovery = await call("/instance", "GET", { Host: "www.keep.example" });
+  expect(discovery.status).toBe(200);
+  expect(discovery.headers.get("Content-Location")).toBe("https://keep.example/api/instance");
   expect((await call("/auth/session", "POST", { Origin: "https://wrong.example" }, owner)).status).toBe(
     403,
   );
@@ -152,6 +154,7 @@ it("isolates private resources, bounds storage, gates sharing and queues recordi
     ["/tokens/" + tokenId, "DELETE"],
     ["/articles/" + article!.id + "/body", "GET"],
     [path, "PATCH", { title: "changed" }],
+    [path, "DELETE"],
     [path + "/capture", "PUT", "test"],
     [path + "/extract", "POST"],
     [path + "/share", "GET"],

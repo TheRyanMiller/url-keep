@@ -12,7 +12,7 @@ final class LibraryTests: XCTestCase {
                 user: .init(id: id, email: "person@example.test"))
     }
     private var entry: Entry {
-        Entry(bookmark: .init(id: id, title: "Tides", url: URL(string: "https://news.test/?q=a+b&ref=1")!,
+        Entry(bookmark: .init(id: id, title: "Tides", url: URL(string: "https://news.test/a|b?[x]=a+b&ref=1")!,
                               bucket: "reading", created_at: "2026-12-12T00:00:00.000Z", extraction_status: "complete"),
               article: .init(id: article, status: "complete", word_count: 360, author: "Jane", published_date: nil),
               narration: nil)
@@ -24,7 +24,8 @@ final class LibraryTests: XCTestCase {
             inspect(request)
             guard !remaining.isEmpty else { XCTFail("Unexpected request"); throw KeepError.server }
             let text = remaining.removeFirst()
-            let reply = HTTPURLResponse(url: request.url!, statusCode: text == "expired" ? 401 : 200,
+            let status = ["expired": 401, "limit": 429, "down": 503, "missing": 404, "bad": 400][text] ?? 200
+            let reply = HTTPURLResponse(url: request.url!, statusCode: status,
                                         httpVersion: nil, headerFields: nil)!
             return (Data(text.utf8), reply)
         }
@@ -70,21 +71,178 @@ final class LibraryTests: XCTestCase {
         }
     }
 
-    func testMutationsPreserveExactURLAndCopy() async throws {
+    func testMutationsUseBookmarkIDAndExactCopy() async throws {
         var requests = [URLRequest]()
-        let api = api(["{}", "{}", "{}", #"{"item":{"share_url":"https://library.example/s/123"}}"#, "{}"]) {
+        let api = api(["{}", "{}", "{}", #"{"item":{"enabled":true,"share_url":"https://library.example/s/0123456789abcdef0123456789abcdef"}}"#, "{}"]) {
             requests.append($0)
         }
         try await api.rename(entry, to: "Hello")
         try await api.retry(entry)
         try await api.remove(entry)
         let link = try await api.share(entry, publish: true)
-        XCTAssertEqual(link?.path, "/s/123")
+        XCTAssertEqual(link?.path, "/s/0123456789abcdef0123456789abcdef")
         try await api.revoke(entry)
         XCTAssertEqual(requests.map(\.httpMethod), ["PATCH", "POST", "DELETE", "PUT", "DELETE"])
-        XCTAssertTrue(requests[2].url!.absoluteString.contains("a%2Bb%26ref"))
+        XCTAssertEqual(requests[2].url?.absoluteString, "https://library.example/api/bookmarks/" + id)
         let body = try JSONDecoder().decode([String: String].self, from: requests[3].httpBody!)
         XCTAssertEqual(body, ["article_id": article])
+    }
+
+    func testSetupAndPublicLinksRespectCanonicalOrigin() async throws {
+        let alias = try KeepClient.server("HTTPS://WWW.Library.Example:443/")
+        XCTAssertEqual(alias.absoluteString, "https://www.library.example")
+        let data = try JSONEncoder().encode(info)
+        for redirect in [true, false] {
+            var requests = [URLRequest]()
+            let client = KeepClient(origin: alias) { request in
+                requests.append(request)
+                let redirecting = redirect && request.url?.host == alias.host
+                let reply = HTTPURLResponse(url: request.url!, statusCode: redirecting ? 302 : 200,
+                    httpVersion: nil, headerFields: [redirecting ? "Location" : "Content-Location":
+                        "https://library.example/api/instance"])!
+                return (data, reply)
+            }
+            let connection = try await client.connect()
+            XCTAssertEqual(connection.client.origin, origin)
+            try await connection.client.redeem(email: "reader@example.test", password: "password", code: "setup")
+            XCTAssertEqual(requests.map { $0.url?.host }, [alias.host, origin.host, origin.host])
+            XCTAssertEqual(requests.map(\.httpMethod), ["GET", "GET", "POST"])
+            XCTAssertEqual(requests.last?.value(forHTTPHeaderField: "Origin"), origin.absoluteString)
+            XCTAssertTrue(requests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == nil })
+        }
+
+        let path = "/s/" + String(repeating: "a", count: 32)
+        for host in ["LIBRARY.EXAMPLE:443", "www.library.example", "library.example"] {
+            let response = #"{"item":{"enabled":true,"share_url":"https://\#(host)\#(path)"}}"#
+            let link = try await api([response]).share(entry, publish: true)
+            XCTAssertEqual(link?.path, path)
+            XCTAssertEqual(link?.host, host.lowercased().split(separator: ":").first.map(String.init))
+        }
+    }
+
+    func testRefusesUnsafeAliasAndCanRevokeEvenIfLinkIsInvalid() async throws {
+        let client = KeepClient(origin: origin)
+        for address in ["https://library.example.evil.test", "https://www.library.example:4433",
+                        "http://library.example", "https://person@library.example", "https://library.example/sub"] {
+            XCTAssertThrowsError(try client.serverFor(URL(string: address + "/api/instance")!, path: "/api/instance"))
+        }
+        var requests = [URLRequest]()
+        let api = api([#"{"item":{"enabled":true,"share_url":"https://elsewhere.test/s/0123456789abcdef0123456789abcdef"}}"#, ""]) {
+            requests.append($0)
+        }
+        do { _ = try await api.share(entry, publish: true); XCTFail("Unexpected public link") }
+        catch KeepError.invalidShare {}
+        try await api.revoke(entry)
+        XCTAssertEqual(requests.map(\.httpMethod), ["PUT", "DELETE"])
+        XCTAssertTrue(requests.allSatisfy { $0.url?.host == origin.host })
+    }
+
+    func testRejectedShareExplainsWhatToShare() async throws {
+        let page = SharedPage(entry.bookmark.url, html: "<p>Read me</p>")!
+        do { _ = try await api(["bad"]).client.save(page, token: "fixture"); XCTFail("Unexpected save") }
+        catch KeepError.rejectedLink {}
+    }
+
+    @MainActor
+    func testBrokenDownloadDoesNotBlockLaterCopiesOrRepeatOnPoll() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let previous = UserDefaults.standard.string(forKey: "downloads")
+        defer { UserDefaults.standard.set(previous, forKey: "downloads") }
+        let first = try json(entry)
+        let other = UUID().uuidString
+        let second = first.replacingOccurrences(of: id, with: UUID().uuidString)
+            .replacingOccurrences(of: article, with: other)
+        let page = #"{"items":[\#(first),\#(second)],"next_cursor":null}"#
+        let server = try json(info)
+        let version = #"{"revision":1}"#
+        var bodies = [String]()
+        let api = api([server, version, page, version, "missing", "good", server, version, server, version, "fixed"]) {
+            if let url = $0.url, url.lastPathComponent == "body" {
+                bodies.append(url.deletingLastPathComponent().lastPathComponent)
+            }
+        }
+        let library = Library(api.session, client: api.client, root: root)
+        library.policy = .recent
+        await library.refresh()
+        await library.downloads?.value
+        XCTAssertEqual(library.articles, [other])
+        XCTAssertNotNil(library.downloadError)
+        XCTAssertNil(library.issue)
+        await library.refresh()
+        await library.downloads?.value
+        XCTAssertEqual(bodies, [article, other])
+        await library.refresh(retryDownloads: true)
+        await library.downloads?.value
+        XCTAssertEqual(bodies, [article, other, article])
+        XCTAssertNil(library.downloadError)
+        XCTAssertEqual(library.articles, [article, other])
+        try await library.close()
+    }
+
+    @MainActor
+    func testSyncOutagesKeepLibraryAndRecoverWithoutAlerts() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = try json(info)
+        let version = #"{"revision":1}"#
+        let api = api([server, version, #"{"items":[],"next_cursor":null}"#, version, "down",
+                       "<html>Captive portal</html>", "limit", server, version, server, "expired"])
+        let library = Library(api.session, client: api.client, root: root)
+        await library.refresh()
+        for _ in 0..<3 {
+            await library.refresh()
+            XCTAssertNotNil(library.syncProblem)
+            XCTAssertNil(library.issue)
+            XCTAssertFalse(library.expired)
+            XCTAssertEqual(library.snapshot?.revision, 1)
+        }
+        await library.refresh()
+        XCTAssertNil(library.syncProblem)
+        await library.refresh()
+        XCTAssertTrue(library.expired)
+        try await library.close()
+    }
+
+    func testUnreadableSignInPurgesAllDetachedLibraries() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: root) }
+        let current = session
+        for account in [current.libraryID, UUID()] {
+            let directory = root.appending(path: account.uuidString)
+            try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+            for file in ["index", "a.html", "b.mp3"] { try Data("private".utf8).write(to: directory.appending(path: file)) }
+        }
+        _ = try await LibraryFiles.restoreSession(root: root) { current }
+        XCTAssertEqual(try manager.contentsOfDirectory(atPath: root.path), [current.libraryID.uuidString])
+        do {
+            _ = try await LibraryFiles.restoreSession(root: root) { throw KeepError.storage }
+            XCTFail("Expected Keychain error")
+        } catch KeepError.storage {}
+        XCTAssertEqual(try manager.contentsOfDirectory(atPath: root.path), [])
+    }
+
+    func testUnusableCredentialCanOnlyLogOut() async throws {
+        let data = Data(#"{"origin":"https://library.example","token":"fixture","user":{"email":"reader@example.test"}}"#.utf8)
+        XCTAssertThrowsError(try JSONDecoder().decode(Session.self, from: data))
+        for status in [204, 401, 503] {
+            do {
+                try await SessionStore.revokeUnusable(data) { request in
+                    XCTAssertEqual(request.url?.absoluteString, "https://library.example/api/auth/logout")
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
+                    XCTAssertEqual(request.httpMethod, "POST")
+                    return (Data(), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+                }
+                XCTAssertNotEqual(status, 503)
+            } catch KeepError.server { XCTAssertEqual(status, 503) }
+        }
+    }
+
+    func testReadRequiresReachingBottomEvenWhenLastBlockIsVisible() {
+        XCTAssertEqual(ReadingPlace(block: 1, count: 1, atEnd: false).fraction, 0)
+        XCTAssertLessThan(ReadingPlace(block: 1000, count: 1000, atEnd: false).fraction, 1)
+        XCTAssertEqual(ReadingPlace(block: -1, count: 2, atEnd: true).fraction, 1)
     }
 
     func testNativeTextAndSafeLinks() throws {
@@ -116,7 +274,7 @@ final class LibraryTests: XCTestCase {
         try await files.install(.init(revision: 1, entries: [entry], capabilities: info.capabilities))
         let data = Data("private".utf8)
         try await files.saveArticle(data, id: article)
-        let place = ReadingPlace(block: 3, fraction: 0.2)
+        let place = ReadingPlace(block: 3, count: 15, atEnd: false)
         try await files.savePlaces([article: place])
         let reopened = LibraryFiles(id: account, root: root)
         let local = try await reopened.open()

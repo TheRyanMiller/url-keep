@@ -128,8 +128,7 @@ struct LibraryAPI {
     }
 
     func remove(_ entry: Entry) async throws {
-        _ = try await client.request("bookmarks/by-url", method: "DELETE", token: session.token,
-                                     query: [URLQueryItem(name: "url", value: entry.bookmark.url.absoluteString)])
+        _ = try await client.request("bookmarks/\(entry.id)", method: "DELETE", token: session.token)
     }
 
     func retry(_ entry: Entry) async throws {
@@ -138,17 +137,22 @@ struct LibraryAPI {
 
     func share(_ entry: Entry, publish: Bool = false) async throws -> URL? {
         struct Response: Decodable {
-            struct Item: Decodable { let share_url: URL? }
+            struct Item: Decodable { let enabled: Bool; let share_url: URL? }
             let item: Item
         }
         guard let article = entry.readable else { throw KeepError.changed }
         let data = try await client.request("bookmarks/\(entry.id)/share", method: publish ? "PUT" : "GET",
                                             token: session.token, json: publish ? ["article_id": article.id] : nil)
-        let url = try JSONDecoder().decode(Response.self, from: data).item.share_url
-        guard url?.absoluteString.hasPrefix(session.origin.absoluteString + "/s/") ?? !publish else {
-            throw KeepError.incompatible
+        guard let item = try? JSONDecoder().decode(Response.self, from: data).item else {
+            throw KeepError.invalidShare
         }
-        return url
+        if !item.enabled && !publish && item.share_url == nil { return nil }
+        guard item.enabled, let url = item.share_url,
+              url.path.wholeMatch(of: #/\/s\/[a-f0-9]{32}/#) != nil,
+              let origin = try? client.serverFor(url, path: url.path) else {
+            throw KeepError.invalidShare
+        }
+        return origin.appending(path: url.path)
     }
 
     func revoke(_ entry: Entry) async throws {

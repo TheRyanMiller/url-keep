@@ -121,18 +121,18 @@ struct LibraryView: View {
             }
             .padding(.horizontal, 20)
             .background(alignment: .bottom) { Divider() }
-            if library.offline {
+            if let problem = library.syncProblem, library.snapshot != nil {
                 HStack {
-                    Label("Offline · \(library.articles.count) downloaded", systemImage: "wifi.slash")
+                    Label("\(problem) · \(library.articles.count) downloaded", systemImage: "exclamationmark.circle")
                     Spacer()
-                    Button("Retry") { Task { await library.refresh() } }.underline()
+                    Button("Retry") { Task { await library.refresh(retryDownloads: true) } }.underline()
                 }.font(.caption.monospaced()).padding(.horizontal, 20).frame(minHeight: 44)
                     .background(Color(uiColor: .secondarySystemBackground))
             } else if let notice = library.notice {
                 Text(notice).font(.footnote.monospaced()).frame(maxWidth: .infinity).padding(12)
                     .background(Color(uiColor: .secondarySystemBackground))
             }
-            if library.snapshot == nil && (!library.loaded || library.refreshing) {
+            if library.snapshot == nil && library.syncProblem == nil {
                 Spacer()
                 ProgressView("Loading library…")
                 Spacer()
@@ -163,7 +163,7 @@ struct LibraryView: View {
                     }
                 }
                 .listStyle(.plain).scrollDismissesKeyboard(.immediately)
-                .refreshable { await library.refresh() }
+                .refreshable { await library.refresh(retryDownloads: true) }
                 .id(shelf)
             }
         }
@@ -190,8 +190,8 @@ struct LibraryView: View {
         if library.snapshot == nil {
             ContentUnavailableView {
                 Label("Library unavailable", systemImage: "wifi.exclamationmark")
-            } description: { Text("Connect to your server to download your library.") }
-            actions: { Button("Try again") { Task { await library.refresh() } } }
+            } description: { Text(library.syncProblem ?? "Connect to your server to download your library.") }
+            actions: { Button("Try again") { Task { await library.refresh(retryDownloads: true) } } }
         } else if !search.isEmpty {
             ContentUnavailableView.search(text: search)
         } else {
@@ -258,7 +258,7 @@ private struct LibraryRow: View {
                     let fraction = library.places[article.id]?.fraction ?? 0
                     let minutes = max(1, Int(ceil(Double(entry.minutes) * (1 - fraction))))
                     Text("·")
-                    Text(fraction >= 0.99 ? "read" : fraction > 0 ? "\(minutes) min left" : "\(minutes) min")
+                    Text(fraction == 1 ? "read" : fraction > 0 ? "\(minutes) min left" : "\(minutes) min")
                         .layoutPriority(1)
                     if library.articles.contains(article.id) {
                         Image(systemName: "arrow.down.circle").accessibilityLabel("Downloaded")

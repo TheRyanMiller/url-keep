@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		B9A71120A9EA46A69B321130 /* SessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FEE4587E6F69D2A83B1D63C /* SessionStore.swift */; };
 		74696FDD0740BD77EE7BFD26 /* LibraryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02BBEACCBDAD7544D8B8EEE9 /* LibraryTests.swift */; };
 		4749AF6115BC2A60BA3BB344 /* Narration.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB98768F987A804224516B1A /* Narration.swift */; };
 		37945ADB0A77622CE9C001F2 /* Narration.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB98768F987A804224516B1A /* Narration.swift */; };
@@ -342,6 +343,7 @@
 				3A346FDB0D318A876FEF59E9 /* ArticleText.swift in Sources */,
 				3EA3DD6B2D8D9D3BA82FCAEA /* LibraryFiles.swift in Sources */,
 				335094BFB5C7B7D26A733E6F /* LibraryAPI.swift in Sources */,
+				B9A71120A9EA46A69B321130 /* SessionStore.swift in Sources */,
 				A5568A9CAD3E99E4056D4E00 /* Input.swift in Sources */,
 				7A6DF8AFF4A1EA0DC7681B0F /* KeepClient.swift in Sources */,
 				7DA018CE650EB607A26F4960 /* ShareTests.swift in Sources */,

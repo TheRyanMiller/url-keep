@@ -82,9 +82,14 @@ enum SaveResult: Equatable {
 
 enum KeepError: LocalizedError {
     case signIn, credentials, storage, unsupported, server, address, incompatible, limited, invalidCode, changed, invalidRequest
+    case rejectedLink, wrongServer, invalidShare, unavailable
 
     var errorDescription: String? {
         switch self {
+        case .wrongServer: "Use the server address shown in URL Keep web settings."
+        case .invalidShare: "A public link may be active. Check again or revoke it."
+        case .rejectedLink: "The server rejected this link. Try sharing the original webpage."
+        case .unavailable: "This saved copy is no longer available. Refresh your library."
         case .address: "Enter an HTTPS server address without a path or credentials."
         case .incompatible: "This server doesn’t support URL Keep protocol 1."
         case .invalidCode: "Check the email and code. The code may have expired."
@@ -140,10 +145,14 @@ struct KeepClient {
         guard var parts = URLComponents(string: input.trimmingCharacters(in: .whitespacesAndNewlines)),
               let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
               parts.query == nil, parts.fragment == nil, ["", "/"].contains(parts.percentEncodedPath),
-              parts.scheme?.lowercased() == "https" ||
-                (parts.scheme == "http" && ["localhost","127.0.0.1","[::1]"].contains(host)) else {
+              let scheme = parts.scheme?.lowercased(),
+              scheme == "https" ||
+                (scheme == "http" && ["localhost","127.0.0.1","[::1]"].contains(host.lowercased())) else {
             throw KeepError.address
         }
+        parts.scheme = scheme
+        parts.host = host.lowercased()
+        if parts.port == (scheme == "https" ? 443 : 80) { parts.port = nil }
         parts.path = ""
         guard let url = parts.url else { throw KeepError.address }
         return url
@@ -156,12 +165,50 @@ struct KeepClient {
         self.send = send
     }
 
+    // Only the credential-free discovery step may change hosts. A server can
+    // advertise its canonical www spelling or redirect that precise endpoint.
+    func serverFor(_ address: URL, path: String) throws -> URL {
+        guard var parts = URLComponents(url: address, resolvingAgainstBaseURL: false),
+              parts.percentEncodedPath == path else { throw KeepError.wrongServer }
+        parts.path = ""
+        guard let raw = parts.string, let target = try? Self.server(raw),
+              let current = try? Self.server(origin.absoluteString) else { throw KeepError.wrongServer }
+        if target == current { return target }
+        guard current.scheme == "https", target.scheme == "https", target.port == current.port,
+              let host = current.host, let other = target.host,
+              host == "www." + other || other == "www." + host else { throw KeepError.wrongServer }
+        return target
+    }
+
+    func connect(allowAlias: Bool = true) async throws -> (client: KeepClient, info: Instance) {
+        var client = self
+        for _ in 0...1 {
+            let url = client.origin.appending(path: "api/instance")
+            let (data, response) = try await send(URLRequest(url: url, timeoutInterval: 15))
+            try Task.checkCancellation()
+            guard let http = response as? HTTPURLResponse else { throw KeepError.server }
+            let redirect = [301, 302, 303, 307, 308].contains(http.statusCode)
+            if !redirect { try Self.validate(http, authenticated: false) }
+            if let location = http.value(forHTTPHeaderField: redirect ? "Location" : "Content-Location") {
+                guard let address = URL(string: location, relativeTo: url)?.absoluteURL else { throw KeepError.wrongServer }
+                let target = try serverFor(address, path: "/api/instance")
+                if allowAlias && target != client.origin {
+                    client = KeepClient(origin: target, send: send)
+                    continue
+                }
+            }
+            guard !redirect else { throw KeepError.wrongServer }
+            guard let info = try? JSONDecoder().decode(Instance.self, from: data),
+                  info.protocol == 1, info.id.count == 32, info.epoch.count == 32,
+                  info.limits.capture_bytes > 0 else { throw KeepError.incompatible }
+            return (client, info)
+        }
+        throw KeepError.wrongServer
+    }
+
     func discover() async throws -> Instance {
-        let data = try await request("instance")
-        guard let info = try? JSONDecoder().decode(Instance.self, from: data),
-              info.protocol == 1, info.id.count == 32, info.epoch.count == 32,
-              info.limits.capture_bytes > 0 else { throw KeepError.incompatible }
-        return info
+        // Never follow a redirect for an established session.
+        try await connect(allowAlias: false).info
     }
 
     func request(_ path: String, method: String = "GET", token: String? = nil,
@@ -196,7 +243,8 @@ struct KeepClient {
         }
         let (data, response) = try await send(request)
         try Task.checkCancellation()
-        try Self.validate(response, authenticated: token != nil)
+        do { try Self.validate(response, authenticated: token != nil) }
+        catch KeepError.invalidRequest where path == "bookmarks" { throw KeepError.rejectedLink }
         return data
     }
 
@@ -205,6 +253,7 @@ struct KeepClient {
         if http.statusCode == 429 { throw KeepError.limited }
         if http.statusCode == 401 { throw authenticated ? KeepError.signIn : KeepError.credentials }
         if http.statusCode == 400 { throw KeepError.invalidRequest }
+        if http.statusCode == 404 { throw KeepError.unavailable }
         if http.statusCode == 409 { throw KeepError.changed }
         guard (200..<300).contains(http.statusCode) else { throw KeepError.server }
     }

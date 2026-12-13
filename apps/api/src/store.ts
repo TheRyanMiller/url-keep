@@ -663,6 +663,10 @@ export class Store {
     return this.putArticleContent(content, undefined, true, expectedArticleId);
   }
 
+  deleteBookmark(userId: string, id: string): boolean {
+    return this.db.run("DELETE FROM bookmarks WHERE user_id = ? AND id = ?", userId, id).changes > 0;
+  }
+
   deleteBookmarkByNormalizedUrl(userId: string, normalizedUrl: string): BookmarkRecord | null {
     const bookmark = this.getBookmarkByNormalizedUrl(userId, normalizedUrl);
     if (!bookmark) {

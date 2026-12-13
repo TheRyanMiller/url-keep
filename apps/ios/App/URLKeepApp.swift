@@ -19,6 +19,7 @@ struct AccountView: View {
     @Environment(\.scenePhase) private var phase
     @State private var library: Library?
     @State private var ready = false
+    @State private var startupProblem: String?
     @State private var message: String?
     @State private var address = ""
 
@@ -35,20 +36,39 @@ struct AccountView: View {
                                 return
                             }
                             await library.activate()
-                        } catch { library.report(error) }
+                        } catch {
+                            try? await library.close()
+                            self.library = nil
+                            ready = false
+                            startupProblem = error.localizedDescription
+                        }
                     }
                     .onChange(of: library.expired) {
                         if library.expired { Task { await signOut(library, expired: true) } }
                     }
+            } else if let startupProblem {
+                ContentUnavailableView {
+                    Label("Can’t open your library", systemImage: "lock")
+                } description: { Text(startupProblem) }
+                actions: { Button("Try again") { self.startupProblem = nil } }
             } else if ready {
                 ConnectionView(address: $address, message: $message) { library = Library($0) }
             } else {
                 ProgressView().task {
                     do {
-                        if let session = try SessionStore.read() { library = Library(session) }
-                        else { await LibraryFiles.removeUnused() }
-                    } catch { message = error.localizedDescription }
-                    ready = true
+                        if let session = try await LibraryFiles.restoreSession(read: SessionStore.read) {
+                            library = Library(session)
+                        } else {
+                            do {
+                                if try await SessionStore.retireUnusable() {
+                                    message = "Sign in again to use the new library. Your previous sign-in has ended."
+                                }
+                            } catch {
+                                message = "Couldn’t end your previous sign-in. Reopen the app online to retry or revoke it in web settings."
+                            }
+                        }
+                        ready = true
+                    } catch { startupProblem = error.localizedDescription }
                 }
             }
         }
@@ -139,9 +159,6 @@ private struct ConnectionView: View {
                     }
                 }
                 if let message { Text(message).font(.callout).foregroundStyle(.red) }
-                Divider()
-                Text("Sign in once to read and save. Sharing from Safari sends the loaded page, including personalized text, to this server. Other apps send a link.")
-                    .font(.footnote).foregroundStyle(.secondary)
             }
             .disabled(busy).frame(maxWidth: 480, alignment: .leading).padding(24)
         }
@@ -205,10 +222,9 @@ private struct ConnectionView: View {
         do {
             let input = address.trimmingCharacters(in: .whitespacesAndNewlines)
             let origin = try KeepClient.server(input.contains("://") ? input : "https://" + input)
-            let client = KeepClient(origin: origin)
-            let info = try await client.discover()
-            server = (client, info)
-            redeeming = info.setup_required
+            let connection = try await KeepClient(origin: origin).connect()
+            server = connection
+            redeeming = connection.info.setup_required
             focus = .email
         } catch { message = error.localizedDescription }
     }

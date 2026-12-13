@@ -83,7 +83,9 @@ async function login(details = credentials) {
   return { Cookie: cookie.split(";")[0] };
 }
 async function info() {
-  return (await fetch(url + "/instance")).json();
+  const instance = await fetch(url + "/instance");
+  assert.equal(instance.headers.get("content-location"), url + "/instance");
+  return instance.json();
 }
 async function read(cookie) {
   const manifest = await (await fetch(url + "/sync/manifest", { headers: cookie })).json();

@@ -43,7 +43,10 @@ export function createApp() {
       return errorResponse("disabled", "Feature disabled on this server", 404);
     await next();
   });
-  app.get("/instance", (c) => c.json(describeInstance(c.env)));
+  app.get("/instance", (c) => {
+    c.header("Content-Location", configuration(c.env).origin + "/api/instance");
+    return c.json(describeInstance(c.env));
+  });
   app.route("/", accounts);
   app.route("/", transfer);
   app.route("/", shares);

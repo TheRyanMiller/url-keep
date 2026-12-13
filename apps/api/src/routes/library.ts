@@ -258,3 +258,9 @@ library.delete("/bookmarks/by-url", (c) => {
 
   return c.body(null, 204);
 });
+
+library.delete("/bookmarks/:id", (c) => {
+  if (!c.get("store").deleteBookmark(c.get("auth").user.id, c.req.param("id")))
+    return errorResponse("not_found", "Bookmark not found", 404);
+  return c.body(null, 204);
+});

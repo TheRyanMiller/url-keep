@@ -37,7 +37,7 @@ struct SettingsView: View {
                 }
                 if let error = library.downloadError {
                     Text(error).font(.footnote)
-                    Button("Retry downloads") { Task { await library.refresh() } }
+                    Button("Retry downloads") { Task { await library.refresh(retryDownloads: true) } }
                 }
                 if !library.articles.isEmpty || !library.recordings.isEmpty || library.downloading {
                     Button("Clear downloads", role: .destructive) { clearing = true }
@@ -160,6 +160,7 @@ struct PublishView: View {
     @State private var problem: String?
     @State private var confirming = false
     @State private var copied = false
+    @State private var mayBePublic = false
 
     var body: some View {
         Form {
@@ -172,6 +173,9 @@ struct PublishView: View {
             } else if let problem {
                 Text(problem)
                 Button("Check again") { Task { await load() } }
+                if mayBePublic {
+                    Button("Revoke public link", role: .destructive) { confirming = true }
+                }
             } else if let link {
                 Section {
                     Text(link.absoluteString).font(.footnote.monospaced()).textSelection(.enabled)
@@ -192,10 +196,10 @@ struct PublishView: View {
         .navigationTitle("Public link").navigationBarTitleDisplayMode(.inline)
         .toolbar { Button("Done") { dismiss() } }
         .task { await load() }
-        .confirmationDialog(link == nil ? "Publish this saved copy?" : "Disable this public link?",
+        .confirmationDialog(mayBePublic ? "Disable this public link?" : "Publish this saved copy?",
                             isPresented: $confirming, titleVisibility: .visible) {
-            if link == nil { Button("Publish") { Task { await load(publish: true) } } }
-            else { Button("Revoke link", role: .destructive) { Task { await load(revoke: true) } } }
+            if mayBePublic { Button("Revoke link", role: .destructive) { Task { await load(revoke: true) } } }
+            else { Button("Publish") { Task { await load(publish: true) } } }
         }
     }
 
@@ -209,7 +213,14 @@ struct PublishView: View {
                 try await library.api.revoke(entry)
                 link = nil
             } else { link = try await library.api.share(entry, publish: publish) }
+            mayBePublic = link != nil
         } catch KeepError.signIn { library.report(KeepError.signIn) }
-        catch { problem = error.localizedDescription }
+        catch {
+            let failure = error as? KeepError
+            if failure == .invalidShare || (publish && (failure == nil || failure == .server)) {
+                mayBePublic = true
+            }
+            problem = mayBePublic ? KeepError.invalidShare.localizedDescription : error.localizedDescription
+        }
     }
 }

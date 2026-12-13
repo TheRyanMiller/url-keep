@@ -41,12 +41,14 @@ struct ReaderView<Actions: View>: View {
                         Image(systemName: "bookmark").foregroundStyle(.secondary)
                         Rectangle().frame(height: 1).foregroundStyle(.quaternary)
                     }.frame(maxWidth: .infinity)
-                        .onAppear { atEnd = true }
-                        .onDisappear { atEnd = false }
                         .id(blocks.count)
                 }
             }
             .scrollTargetLayout()
+            .onGeometryChange(for: Bool.self) { proxy in
+                guard let viewport = proxy.bounds(of: .scrollView) else { return false }
+                return viewport.maxY >= proxy.size.height
+            } action: { atEnd = $0 }
             .textSelection(.enabled)
             .frame(maxWidth: 640, alignment: .leading)
             .padding(.horizontal, 22).padding(.vertical, 24)
@@ -168,9 +170,8 @@ struct ReaderView<Actions: View>: View {
 
     private func savePlace() {
         guard loaded, let id = entry.readable?.id, !blocks.isEmpty else { return }
-        let block = position ?? -1
-        let fraction = atEnd ? 1.0 : Double(max(0, block)) / Double(blocks.count)
-        library.remember(ReadingPlace(block: block, fraction: fraction), articleID: id)
+        let place = ReadingPlace(block: position ?? -1, count: blocks.count, atEnd: atEnd)
+        library.remember(place, articleID: id)
     }
 }
 

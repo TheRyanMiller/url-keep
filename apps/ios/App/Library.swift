@@ -13,27 +13,31 @@ final class Library {
     let files: LibraryFiles
     let player = Narration()
     private(set) var snapshot: LibrarySnapshot?
-    private(set) var loaded = false
+    private var loaded = false
     var refreshing: Bool { syncTask != nil }
     private var syncTask: Task<Void, Never>?
-    private(set) var offline = false
+    private(set) var syncProblem: String?
     private(set) var expired = false
     private(set) var articles = Set<String>()
     private(set) var recordings = Set<String>()
     private(set) var places = [String: ReadingPlace]()
-    private(set) var downloading = false
-    private(set) var downloadError: String?
+    var downloading: Bool { downloads != nil }
+    private var failedDownloads = Set<String>()
+    private var downloadProblem: String?
+    var downloadError: String? {
+        downloadProblem ?? (failedDownloads.isEmpty ? nil : "Some articles didn’t download.")
+    }
     var notice: String?
     var issue: String?
     var policy: DownloadPolicy {
         didSet {
             UserDefaults.standard.set(policy.rawValue, forKey: "downloads")
-            download()
+            download(retry: true)
         }
     }
     private var closed = false
     private var again = false
-    private var downloads: Task<Void, Never>?
+    private(set) var downloads: Task<Void, Never>?
 
     var entries: [Entry] { snapshot?.entries ?? [] }
     var capabilities: Instance.Capabilities { snapshot?.capabilities ?? api.session.instance.capabilities }
@@ -45,28 +49,21 @@ final class Library {
     }
 
     func activate() async {
-        if !loaded {
-            do {
-                let local = try await files.open()
-                guard !closed else { return }
-                snapshot = local.snapshot
-                articles = local.articles
-                recordings = local.recordings
-                places = local.places
-            } catch { report(error) }
-            loaded = true
-        }
-        await refresh()
+        await refresh(retryDownloads: true)
         while !Task.isCancelled && !closed && !expired {
             let pending = entries.contains(where: \.pending)
-            do { try await Task.sleep(for: .seconds(pending && !offline ? 5 : 45)) }
+            do { try await Task.sleep(for: .seconds(pending && syncProblem == nil ? 5 : 45)) }
             catch { break }
             await refresh()
         }
     }
 
-    func refresh() async {
-        guard loaded, !closed, !expired else { return }
+    func refresh(retryDownloads: Bool = false) async {
+        guard !closed, !expired else { return }
+        if retryDownloads {
+            failedDownloads.removeAll()
+            downloadProblem = nil
+        }
         if let syncTask {
             again = true
             await syncTask.value
@@ -81,6 +78,20 @@ final class Library {
     }
 
     private func synchronize() async {
+        if !loaded {
+            do {
+                let local = try await files.open()
+                guard !closed else { return }
+                snapshot = local.snapshot
+                articles = local.articles
+                recordings = local.recordings
+                places = local.places
+            } catch {
+                syncProblem = "Couldn’t open downloads"
+                return
+            }
+            loaded = true
+        }
         repeat {
             again = false
             do {
@@ -92,6 +103,7 @@ final class Library {
                     let readable = Set(next.entries.compactMap { $0.readable?.id })
                     let audio = Set(next.entries.compactMap { $0.narration?.id })
                     articles.formIntersection(readable)
+                    failedDownloads.formIntersection(readable)
                     recordings.formIntersection(audio)
                     let previousCount = places.count
                     places = places.filter { readable.contains($0.key) }
@@ -99,22 +111,26 @@ final class Library {
                     if let id = player.recordingID, !audio.contains(id) { player.stop() }
                     snapshot = next
                 }
-                offline = false
-                if next != nil || !downloading { download() }
-            } catch is CancellationError {
-                return
-            } catch is URLError where Task.isCancelled {
-                return
-            } catch let error as URLError where error.code != .cancelled {
-                offline = true
-            } catch { report(error) }
+                let reconnected = syncProblem != nil
+                syncProblem = nil
+                if next != nil || !downloading { download(retry: reconnected) }
+            } catch KeepError.signIn {
+                expired = true
+            } catch KeepError.limited {
+                syncProblem = "Rate limited"
+            } catch KeepError.wrongServer {
+                syncProblem = "Check server address"
+            } catch {
+                guard !Task.isCancelled else { return }
+                syncProblem = error is URLError ? "Offline" : "Sync unavailable"
+            }
         } while again && !closed && !expired && !Task.isCancelled
     }
 
     func report(_ error: Error) {
         if closed || error is CancellationError || (error as? URLError)?.code == .cancelled { return }
         if case KeepError.signIn = error { expired = true; return }
-        if error is URLError { offline = true }
+        if error is URLError { syncProblem = "Offline" }
         issue = error.localizedDescription
     }
 
@@ -133,34 +149,48 @@ final class Library {
         do {
             try await files.saveArticle(data, id: id)
             articles.insert(id)
+            failedDownloads.remove(id)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            downloadError = "Couldn’t store this article. Check the available space on your iPhone."
+            downloadProblem = "Couldn’t store this article. Check the available space on your iPhone."
         }
         return data
     }
 
-    func download() {
+    private func download(retry: Bool) {
         downloads?.cancel()
-        downloading = false
-        downloadError = nil
-        guard policy != .opened, !offline, !closed else { return }
+        downloads = nil
+        if retry {
+            failedDownloads.removeAll()
+            downloadProblem = nil
+        }
+        guard policy != .opened, syncProblem == nil, downloadProblem == nil, !closed else { return }
         let targets = entries.lazy.compactMap { $0.readable?.id }.prefix(policy == .recent ? 20 : Int.max)
-        let missing = targets.filter { !self.articles.contains($0) }
+        let missing = Array(targets.filter { !self.articles.contains($0) && !self.failedDownloads.contains($0) })
         guard !missing.isEmpty else { return }
-        downloading = true
         downloads = Task {
-            defer { if !Task.isCancelled { downloading = false } }
+            defer { if !Task.isCancelled { downloads = nil } }
             for id in missing {
                 do {
                     try Task.checkCancellation()
                     _ = try await body(id)
-                    if downloadError != nil { break }
-                } catch KeepError.signIn { expired = true; break }
-                catch {
-                    if !Task.isCancelled { downloadError = "Some articles didn’t download." }
-                    break
+                    if downloadProblem != nil { break }
+                } catch KeepError.signIn {
+                    expired = true
+                    return
+                } catch KeepError.limited {
+                    downloadProblem = KeepError.limited.localizedDescription
+                    return
+                } catch {
+                    guard !Task.isCancelled, !(error is CancellationError) else { return }
+                    if let network = error as? URLError,
+                       [.notConnectedToInternet, .cannotConnectToHost, .cannotFindHost, .networkConnectionLost].contains(network.code) {
+                        syncProblem = "Offline"
+                        return
+                    }
+                    // An immutable copy can fail independently. Leave it for explicit retry.
+                    failedDownloads.insert(id)
                 }
             }
         }
