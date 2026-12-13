@@ -308,8 +308,17 @@ it("streams a private snapshot across writes and round trips it into an empty ac
   expect(html).toContain("Me &amp; &lt;you&gt;");
   expect(html).toContain("https://new.example/");
   expect(html).not.toMatch(/private-share-token|Private body|other.example/);
+  const video = { ...snapshot, article: null, url: "https://youtu.be/AbCdEfGhI01",
+    watch: {position: 49, duration: 210, watched: false} };
+  await call("/account/import", "POST", a, video);
+  expect(await (await call("/videos/progress", "GET", b)).json()).toEqual({items:[]});
   const all = (await (await call(path + "ndjson", "GET", a)).text()).trim().split("\n");
-  expect(all.map((line) => transferRecordSchema.parse(JSON.parse(line)))).toHaveLength(2);
+  const records = all.map((line) => transferRecordSchema.parse(JSON.parse(line)));
+  expect(records).toHaveLength(3);
+  const saved = records.find(row => row.url === video.url);
+  expect(saved).toEqual(video);
+  await call("/account/import", "POST", b, saved);
+  expect(await (await call("/videos/progress", "GET", b)).json()).toMatchObject({items:[video.watch]});
 });
 
 it("streams large libraries a record at a time and releases readers on cancellation and error", async () => {

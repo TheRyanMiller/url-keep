@@ -61,6 +61,9 @@ export function saveBookmark(store: Store, userId: string, parsed: CreateBookmar
     if (!existing) return errorResponse("not_found", "Bookmark was removed", 404);
   }
 
+  const existingContent = store.getArticleContentByBookmarkId(userId, existing.id);
+  if (existingContent?.extractionStatus === "complete" && classification.bucket === "videos")
+    return { bookmark: existing, content: existingContent, created: false };
   const nextBookmark = { ...existing, bucket: classification.bucket };
 
   if (existing.titleSource === "fallback" && trimmedTitle) {
@@ -85,7 +88,6 @@ export function saveBookmark(store: Store, userId: string, parsed: CreateBookmar
     nextBookmark.updatedAt = now;
     store.mergeBookmark(nextBookmark);
   }
-  const existingContent = store.getArticleContentByBookmarkId(userId, nextBookmark.id);
   if (classification.autoExtract && existingContent?.extractionStatus !== "complete")
     store.ensureJob(nextBookmark);
   return {

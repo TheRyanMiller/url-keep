@@ -3,7 +3,9 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   createReadStream,
   createWriteStream,
-  existsSync,
+  statSync,
+  accessSync,
+  constants,
   mkdirSync,
   readdirSync,
   rmSync,
@@ -49,8 +51,11 @@ export function videoConfig(env: NodeJS.ProcessEnv): Config {
   for (const key of videos)
     if (!/^(youtube:[\w-]{11}|vimeo:\d+|loom:[\w-]+)$/.test(key))
       throw new Error("Invalid VIDEO_DOWNLOAD_IDS entry");
-  if (videos.size && (!binary || !isAbsolute(binary) || !existsSync(binary)))
-    throw new Error("Set YT_DLP_PATH to the installed executable");
+  if (videos.size) {
+    if (!binary || !isAbsolute(binary) || !statSync(binary, { throwIfNoEntry: false })?.isFile())
+      throw new Error("Set YT_DLP_PATH to the installed executable");
+    accessSync(binary, constants.X_OK);
+  }
   return {
     hosts,
     videos,
@@ -64,6 +69,7 @@ type Job = {
   owner: string;
   token: string;
   bookmark: string;
+  quality: number;
   file: string;
   abort: AbortController;
   status: DownloadStatus;
@@ -162,10 +168,25 @@ export class VideoDownloads {
     if (job && job.owner === user && job.token === token && job.expires > Date.now()) return job;
   }
 
+  async discard(user: string, bookmark: string) {
+    for (const job of this.jobs.values())
+      if (job.owner === user && job.bookmark === bookmark) await this.remove(job);
+  }
+
   start(bookmark: BookmarkRecord, token: string, quality: number, available: number) {
     this.sweep();
     if (bookmark.bucket !== "videos" || !this.eligible(bookmark.url)) return "disabled";
     const active = [...this.jobs.values()];
+    // Retry a lost response from this session without preparing the same file twice.
+    const previous = active.find((job) => job.owner === bookmark.userId);
+    if (
+      previous?.token === token &&
+      previous.bookmark === bookmark.id &&
+      previous.quality === quality &&
+      previous.status.state !== "failed" &&
+      !previous.abort.signal.aborted
+    )
+      return previous.status;
     if (active.some((job) => job.running || job.owner === bookmark.userId)) return "busy";
     const free = this.config.capacity - active.reduce((n, job) => n + job.status.bytes, 0);
     const disk = statfsSync(this.folder);
@@ -176,6 +197,7 @@ export class VideoDownloads {
       owner: bookmark.userId,
       token,
       bookmark: bookmark.id,
+      quality,
       file: join(this.folder, id + ".part"),
       abort: new AbortController(),
       status: { id, state: "preparing", bytes: 0 },

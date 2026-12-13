@@ -58,6 +58,10 @@ async function main() {
       const db = openLibrary(databaseFile);
       try {
         const env = settings();
+        const { videoConfig } = await import("../video-downloads");
+        const videos = videoConfig(process.env);
+        if (videos.hosts.size || videos.videos.size)
+          console.log("Video downloads enabled for", videos.hosts.size, "hosts and", videos.videos.size, "videos");
         verifyDatabase(db);
         console.log("Origin", env.PUBLIC_ORIGIN);
         console.log("Configuration, migrations and SQLite integrity OK");

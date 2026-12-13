@@ -79,7 +79,8 @@ it("prepares only on request and releases after verified range transfer", async 
 it("limits unknown lengths during transfer and rejects simultaneous work", async () => {
   const { manager, bookmark, folder } = fixture();
   const status = manager.start(bookmark, "a", 720, 12);
-  expect(manager.start(bookmark, "a", 720, 12)).toBe("busy");
+  expect(manager.start(bookmark, "a", 720, 12)).toBe(status);
+  expect(manager.start(bookmark, "other", 720, 12)).toBe("busy");
   await vi.waitFor(() => expect(status).toMatchObject({ state: "failed", error: "device_full" }));
   expect(readdirSync(folder)).toEqual([]);
 });
@@ -122,4 +123,22 @@ it("refreshes cached video eligibility when the operator changes the policy", as
   expect(revision()).toBeGreaterThan(before);
   const next = await (await request("sync/manifest")).json();
   expect(next.items[0].bookmark.downloadable).toBeUndefined();
+});
+
+it("discards the staged copy as soon as the bookmark is deleted", async () => {
+  const { manager, bookmark, folder, request } = fixture();
+  const result = await request("bookmarks/" + bookmark.id + "/download", "POST", {
+    quality: 720,
+    available: 1024,
+  });
+  const { id } = await result.json();
+  await vi.waitFor(async () =>
+    expect((await (await request("downloads/" + id)).json()).state).toBe("ready"),
+  );
+  expect(
+    (await request("bookmarks/by-url?url=" + encodeURIComponent(bookmark.url), "DELETE")).status,
+  ).toBe(204);
+  expect(readdirSync(folder)).toEqual([]);
+  expect(manager.eligible(bookmark.url)).toBe(true);
+  expect((await request("downloads/" + id)).status).toBe(404);
 });
