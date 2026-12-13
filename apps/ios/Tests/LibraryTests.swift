@@ -129,6 +129,7 @@ final class LibraryTests: XCTestCase {
                 return (Data(), response)
             }
             let body = try JSONDecoder().decode([String: Int].self, from: XCTUnwrap(request.httpBody))
+            XCTAssertFalse(request.allowsCellularAccess, "Wi-Fi only must apply before server preparation")
             XCTAssertEqual(body, ["available": 100_000_000])
             prepared.fulfill()
             return (Data(#"{"id":"\#(id)","state":"preparing","bytes":0}"#.utf8), response)

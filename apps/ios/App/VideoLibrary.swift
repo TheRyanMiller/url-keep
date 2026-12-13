@@ -217,11 +217,20 @@ final class VideoLibrary {
         }
     }
 
+    private func checkSpace(for size: Int) throws {
+        let free = try folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        if let bytes = free.volumeAvailableCapacityForImportantUsage, bytes < size + 256_000_000 {
+            throw VideoProblem.space
+        }
+    }
+
     private func receive(_ id: String) async throws {
+        try checkSpace(for: 1)
         // Send only the user-selected allowance. Device free space stays local.
         let body = try JSONEncoder().encode(["available": available])
         let token = api.session.token
-        let first = try await api.client.request("bookmarks/\(id)/download", method: "POST", token: token, jsonData: body)
+        let first = try await api.client.request("bookmarks/\(id)/download", method: "POST", token: token,
+                                                 jsonData: body, allowsCellularAccess: !wifiOnly)
         var job = try JSONDecoder().decode(VideoJob.self, from: first)
         guard UUID(uuidString: job.id) != nil else { throw KeepError.incompatible }
         let path = "downloads/" + job.id
@@ -231,7 +240,7 @@ final class VideoLibrary {
         let deadline = Date.now.addingTimeInterval(21 * 60)
         while job.state == "preparing" && Date.now < deadline {
             try await Task.sleep(for: .seconds(1))
-            let data = try await api.client.request(path, token: token)
+            let data = try await api.client.request(path, token: token, allowsCellularAccess: !wifiOnly)
             job = try JSONDecoder().decode(VideoJob.self, from: data)
         }
         if job.error == "device_full" { throw VideoProblem.full }
@@ -239,10 +248,7 @@ final class VideoLibrary {
         guard job.state == "ready", job.bytes > 0, let sha = job.sha256 else { throw KeepError.unavailable }
         guard job.mime == "video/mp4" || job.mime == "video/x-m4v" else { throw VideoProblem.format }
         guard job.bytes <= available else { throw VideoProblem.full }
-        let free = try folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-        if let bytes = free.volumeAvailableCapacityForImportantUsage, bytes < job.bytes + 256_000_000 {
-            throw VideoProblem.space
-        }
+        try checkSpace(for: job.bytes)
         var request = URLRequest(url: api.session.origin.appending(path: "api/" + path + "/file"), timeoutInterval: 60)
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         request.allowsCellularAccess = !wifiOnly
