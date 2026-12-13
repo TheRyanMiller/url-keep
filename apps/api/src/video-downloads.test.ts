@@ -1,6 +1,8 @@
+import type { SpawnOptions, SpawnSyncOptions } from "node:child_process";
 import { hash } from "node:crypto";
 import {
   chmodSync,
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -190,29 +192,28 @@ it("discards the staged copy as soon as the bookmark is deleted", async () => {
   expect((await request("downloads/" + id)).status).toBe(404);
 });
 
-// Stands in for yt-dlp and FFmpeg. The server passes it no environment, so the scenario comes
-// from a file beside it.
-const tool = `#!/bin/sh
-here=$(dirname "$0")
-case "$1" in --version|-version) echo "tool 1.0"; exit 0;; esac
-printf '%s\\n' "$@" > "$here/args"
-while [ $# -gt 0 ]; do [ "$1" = "-P" ] && folder=$2; shift; done
-case "$(cat "$here/mode")" in
-  ok) echo ${media.length}; echo track > "$folder/media.f140.m4a"; cp "$here/media" "$folder/media.mp4";;
-  approximate) echo ${media.length - 1}.6; cp "$here/media" "$folder/media.mp4";;
-  announced) echo 5000; exec sleep 30;;
-  skipped) ;;
-  broken) echo NA; echo track > "$folder/media.f137.mp4"; exit 1;;
-  text) echo NA; echo "not a video at all" > "$folder/media.mp4";;
-  growing) echo NA; head -c 400 /dev/zero > "$folder/media.f137.mp4"; exec sleep 30;;
-  merging) echo NA; sleep 300 & echo $! > "$here/child"; wait;;
-esac
-`;
+// Windows cannot execute a script by its shebang. Launch just the test tool
+// through Node on every OS, preserving the real argv, pipes and process tree.
+vi.mock("node:child_process", async (original) => {
+  const real = await original<typeof import("node:child_process")>();
+  return {
+    ...real,
+    spawn(command: string, args: string[], options: SpawnOptions) {
+      if (command.endsWith("video-tool.cjs")) return real.spawn(process.execPath, [command, ...args], options);
+      return real.spawn(command, args, options);
+    },
+    spawnSync(command: string, args: string[], options: SpawnSyncOptions) {
+      if (command.endsWith("video-tool.cjs")) return real.spawnSync(process.execPath, [command, ...args], options);
+      return real.spawnSync(command, args, options);
+    },
+  };
+});
+
 const youtube = "AbCdEfGhI02";
 function withTools(mode: string) {
   const tools = mkdtempSync(join(tmpdir(), "keep-tools-"));
-  const path = join(tools, "yt-dlp");
-  writeFileSync(path, tool);
+  const path = join(tools, "video-tool.cjs");
+  copyFileSync(new URL("./fixtures/video-tool.cjs", import.meta.url), path);
   chmodSync(path, 0o755);
   writeFileSync(join(tools, "media"), media);
   writeFileSync(join(tools, "mode"), mode);
@@ -305,7 +306,7 @@ it("stops yt-dlp and the merge it started when the download is cancelled", async
   const pid = Number(readFileSync(child, "utf8"));
   expect(process.kill(pid, 0)).toBe(true);
   await manager.remove(manager.get(status.id, bookmark.userId, "a")!);
-  expect(() => process.kill(pid, 0)).toThrow();
+  await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
   expect(readdirSync(folder)).toEqual([]);
 });
 
