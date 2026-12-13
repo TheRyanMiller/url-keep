@@ -32,6 +32,17 @@ On iPhone, a page shared while offline waits on the phone, and the app sends it 
 
 If the new page has at least 30% less readable text, URL Keep keeps your original and shows the shorter copy for review. Closing the sheet keeps the original. Replacing it removes its public link and audio. An identical page leaves both intact.
 
+## Videos
+
+Saving a video adds a link and looks up public metadata. Open it to play, or choose **Download** from the video menu to keep a copy on this device. YouTube and direct video playback sync your place privately. Other embeds support marking watched manually. Use **Open original** when a provider blocks playback.
+
+Downloads are off until the operator authorizes sources for everyone on the server. Only enable material you have permission to download and deliver. Set either or both options and restart the server.
+
+- `VIDEO_DOWNLOAD_HOSTS=media.example.org` allows direct HTTPS MP4, M4V and WebM files on exact, comma-separated public hosts. iPhone downloads require MP4 or M4V.
+- For individually authorized videos, set `YT_DLP_PATH` to the absolute path of [yt-dlp](https://github.com/yt-dlp/yt-dlp) and `VIDEO_DOWNLOAD_IDS` to comma-separated IDs such as `youtube:AbCdEfGhI01,vimeo:12345678`. The server requests a single MP4 with audio, up to 720p by default. Some sources have no compatible stream. Check [YouTube’s download restrictions](https://developers.google.com/youtube/terms/developer-policies) before enabling YouTube.
+
+The server prepares one video at a time and deletes the temporary file after transfer or 30 minutes unattended. Defaults are `VIDEO_TEMP_GB=5` total and `VIDEO_FILE_GB=2` per file. Under **Settings → Offline video**, choose a device limit (5 GB on iPhone, 2 GB per browser) and remove old downloads without losing bookmarks. iPhone starts with Wi-Fi only. Browser storage may be reclaimed.
+
 ## Manage access
 
 Use **Settings → Manage access** on the web or run an operator command. Deliver codes privately. Invitations expire after 48 hours and recovery codes after one hour.
@@ -48,7 +59,7 @@ Public links and narration are off by default. `PUBLIC_SHARING=true` lets reader
 
 ## Move, upgrade or recover
 
-**One account** — Use **Settings → Library transfer** on the web. The `.ndjson` export includes URLs, titles, timestamps and sanitized article HTML. Import skips existing URLs. Choose bookmarks HTML for a browser. Credentials, public links, image files and recordings stay out of both exports.
+**One account** — Use **Settings → Library transfer** on the web. The `.ndjson` export includes URLs, titles, timestamps, watch progress and sanitized article HTML. Import skips existing URLs. Choose bookmarks HTML for a browser. Credentials, public links, images, recordings and downloaded videos stay out of both exports.
 
 **Whole server** — Back up before updating. The command works while the server is running. Choose a new filename and keep a private copy off the host. It includes all libraries and password hashes. Back up external recordings separately.
 
