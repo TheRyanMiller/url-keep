@@ -144,6 +144,35 @@ it("keeps the title when the provider's thumbnail and channel expire", async () 
   expect(store.db.all("SELECT * FROM video_metadata")).toEqual([]);
 });
 
+it("leaves ordinary articles on a video provider’s site readable", () => {
+  const store = testDatabase();
+  const url = "https://www.loom.com/blog/remote-work";
+  saveBookmark(store, "user-1", { url, saved_via: "web" });
+  expect(store.getBookmarkByNormalizedUrl("user-1", url)).toMatchObject({
+    bucket: "reading",
+    extractionStatus: "pending",
+  });
+});
+
+it.each([
+  "https://www.youtube.com/clip/Abc123",
+  "https://youtube.com/playlist?list=abc",
+  "https://www.loom.com/embed/ABCD",
+  "https://www.loom.com/folder/team",
+  "https://vimeo.com/showcase/1234567/video/43210",
+])("keeps %s as a source link without extraction or provider requests", async (url) => {
+  const store = testDatabase();
+  saveBookmark(store, "user-1", { url, saved_via: "extension" });
+  const item = store.getBookmarkByNormalizedUrl("user-1", url)!;
+  expect(item.bucket).toBe("videos");
+  expect(bookmarkToApi(item, null).video).toBeUndefined();
+  expect(store.db.all("SELECT * FROM extraction_jobs")).toEqual([]);
+  const { get, run } = lookup(store, found);
+  await run();
+  expect(get).not.toHaveBeenCalled();
+  expect(store.db.all("SELECT * FROM video_metadata")).toEqual([]);
+});
+
 it("saves one Loom video per share and asks nothing about a link it cannot play", async () => {
   const store = testDatabase();
   const loom = "https://www.loom.com/share/0123456789abcdef0123456789abcdef";

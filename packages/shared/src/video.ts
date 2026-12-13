@@ -33,17 +33,20 @@ function parse(input: string): (Omit<Video, "id"> & { id: string | null }) | nul
         : /^\/watch\/?$/.test(path)
           ? (url.searchParams.get("v") ?? "")
           : /^\/(?:shorts|embed|live|v)\/([^/]+)\/?$/.exec(path)?.[1];
-    if (id === undefined) return null;
-    return { provider: "youtube", id: /^[\w-]{11}$/.test(id) ? id : null, start };
+    if (id === undefined && !/^\/(?:clip|playlist)(?:\/|$)/.test(path)) return null;
+    return { provider: "youtube", id: id && /^[\w-]{11}$/.test(id) ? id : null, start };
   }
   if (host === "vimeo.com" || host === "player.vimeo.com") {
     const id = /^\/(?:video\/)?(\d+)(\/.*)?$/.exec(path);
-    if (!id) return null;
+    if (!id) {
+      if (/^\/(?:showcase|channels|groups)\//.test(path)) return { provider: "vimeo", id: null, start };
+      return null;
+    }
     const open = (!id[2] || id[2] === "/") && !url.searchParams.has("h");
     return { provider: "vimeo", id: open ? id[1] : null, start };
   }
   if (host === "loom.com") {
-    if (!path.startsWith("/share/")) return null;
+    if (!/^\/(?:share|embed|folder)\//.test(path)) return null;
     return { provider: "loom", id: /^\/share\/([a-zA-Z0-9_-]+)\/?$/.exec(path)?.[1] ?? null, start };
   }
   if (url.protocol === "https:" && /\.(?:mp4|m4v|webm)$/i.test(path))

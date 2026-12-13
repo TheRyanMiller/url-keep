@@ -1,4 +1,4 @@
-import { videoIdentity, videoInfo } from "@url-keep/shared";
+import { isVideoPage, videoIdentity, videoInfo } from "@url-keep/shared";
 import type { Database } from "./database";
 import { deriveFallbackTitle } from "./utils";
 
@@ -25,7 +25,7 @@ export function migrateVideos(db: Database) {
       user,
     );
     for (const row of rows) {
-      if (!videoInfo(row.url)) continue;
+      if (!isVideoPage(row.url)) continue;
       const key = videoIdentity(row.url) ?? row.normalized_url;
       const group = groups.get(key) ?? [];
       group.push(row);
