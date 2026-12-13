@@ -36,6 +36,14 @@ struct ReaderView<Actions: View>: View {
                     ForEach(blocks) { block in
                         render(block).id(block.id)
                     }
+                    if entry.preview {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Only a preview was saved.").foregroundStyle(.secondary)
+                            Link(destination: entry.bookmark.url) {
+                                Label("Continue on \(entry.domain)", systemImage: "arrow.up.right.square")
+                            }
+                        }.font(.callout)
+                    }
                     HStack {
                         Rectangle().frame(height: 1).foregroundStyle(.quaternary)
                         Image(systemName: "bookmark").foregroundStyle(.secondary)
@@ -89,6 +97,7 @@ struct ReaderView<Actions: View>: View {
                 }
                 HStack {
                     Text("\(entry.minutes) min read")
+                    if entry.preview { Text("· preview") }
                     if let raw = article.published_date, let date = raw.prefix(10).isoDay {
                         Text("·")
                         Text(date, format: .dateTime.month(.abbreviated).day().year())

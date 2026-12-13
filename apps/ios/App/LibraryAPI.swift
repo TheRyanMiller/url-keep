@@ -8,6 +8,8 @@ struct Entry: Codable, Identifiable {
         let bucket: String
         let created_at: String
         let extraction_status: String?
+        // The live reader link, when this save is shared.
+        var share_url: URL? = nil
     }
 
     struct Article: Codable {
@@ -16,6 +18,8 @@ struct Entry: Codable, Identifiable {
         let word_count: Int
         let author: String?
         let published_date: String?
+        // The copy stops where the site's paywall or sign-up prompt began.
+        var preview: Bool? = nil
     }
 
     struct Recording: Codable {
@@ -43,6 +47,8 @@ struct Entry: Codable, Identifiable {
     var video: Bool { bookmark.bucket == "videos" }
     var pending: Bool { bookmark.extraction_status == "pending" }
     var failed: Bool { bookmark.extraction_status == "failed" }
+    var shared: Bool { bookmark.share_url != nil }
+    var preview: Bool { readable?.preview == true }
     var minutes: Int { max(1, Int(ceil(Double(article?.word_count ?? 0) / 230))) }
 
     func matches(_ query: String) -> Bool {
@@ -149,11 +155,16 @@ struct LibraryAPI {
             throw KeepError.invalidShare
         }
         if !item.enabled && !publish && item.share_url == nil { return nil }
-        guard item.enabled, let url = item.share_url,
-              url.path.wholeMatch(of: #/\/s\/[a-f0-9]{32}/#) != nil,
-              let origin = try? client.serverFor(url, path: url.path) else {
-            throw KeepError.invalidShare
-        }
+        guard item.enabled, let url = item.share_url, let link = checked(url) else { throw KeepError.invalidShare }
+        return link
+    }
+
+    // The save's live reader link, if it points at this server.
+    func readerLink(_ entry: Entry) -> URL? { entry.bookmark.share_url.flatMap(checked) }
+
+    private func checked(_ url: URL) -> URL? {
+        guard url.path.wholeMatch(of: #/\/s\/[a-f0-9]{32}/#) != nil,
+              let origin = try? client.serverFor(url, path: url.path) else { return nil }
         return origin.appending(path: url.path)
     }
 

@@ -82,13 +82,14 @@ enum SaveResult: Equatable {
 
 enum KeepError: LocalizedError {
     case signIn, credentials, storage, unsupported, server, address, incompatible, limited, invalidCode, changed, invalidRequest
-    case rejectedLink, wrongServer, invalidShare, unavailable, noServer
+    case rejectedLink, wrongServer, invalidShare, unavailable, noServer, previewOnly
 
     var errorDescription: String? {
         switch self {
         case .noServer: "No URL Keep server found at this address. Check it and try again."
         case .wrongServer: "Use the server address shown in URL Keep web settings."
-        case .invalidShare: "A public link may be active. Check again or revoke it."
+        case .invalidShare: "Couldn’t confirm the reader link. If it’s live, Stop sharing turns it off."
+        case .previewOnly: "Only a preview of this article was saved, so its reader view can’t be shared."
         case .rejectedLink: "The server rejected this link. Try sharing the original webpage."
         case .unavailable: "This saved copy is no longer available. Refresh your library."
         case .address: "Enter an HTTPS server address without a path or credentials."
@@ -249,6 +250,7 @@ struct KeepClient {
         let (data, response) = try await send(request)
         try Task.checkCancellation()
         if allowMissing && Self.reportsMissing(response, data) { return Data() }
+        if Self.status(response) == 409 && Self.errorCode(data) == "preview_only" { throw KeepError.previewOnly }
         do { try Self.validate(response, authenticated: token != nil) }
         catch KeepError.invalidRequest where path == "bookmarks" { throw KeepError.rejectedLink }
         return data
@@ -257,12 +259,17 @@ struct KeepClient {
     // Only a route that exists answers with this error body. A route an older
     // server lacks answers a plain 404, which must still fail.
     private static func reportsMissing(_ response: URLResponse, _ data: Data) -> Bool {
+        status(response) == 404 && errorCode(data) == "not_found"
+    }
+
+    private static func status(_ response: URLResponse) -> Int? { (response as? HTTPURLResponse)?.statusCode }
+
+    private static func errorCode(_ data: Data) -> String? {
         struct Failure: Decodable {
             struct Detail: Decodable { let code: String }
             let error: Detail
         }
-        return (response as? HTTPURLResponse)?.statusCode == 404 &&
-            (try? JSONDecoder().decode(Failure.self, from: data))?.error.code == "not_found"
+        return (try? JSONDecoder().decode(Failure.self, from: data))?.error.code
     }
 
     static func validate(_ response: URLResponse, authenticated: Bool) throws {

@@ -4,6 +4,7 @@ final class LibraryTests: XCTestCase {
     private let origin = URL(string: "https://library.example")!
     private let id = "12345678-1234-4234-8234-123456789abc"
     private let article = "22345678-1234-4234-8234-123456789abc"
+    private static let previewOnly = #"{"error":{"code":"preview_only","message":"Only a preview was saved"}}"#
     private let info = Instance(capabilities: .init(narration: true, public_sharing: true),
                                 id: String(repeating: "a", count: 32), epoch: String(repeating: "b", count: 32),
                                 protocol: 1, setup_required: false, limits: .init(capture_bytes: 5242880))
@@ -24,7 +25,8 @@ final class LibraryTests: XCTestCase {
             inspect(request)
             guard !remaining.isEmpty else { XCTFail("Unexpected request"); throw KeepError.server }
             let text = remaining.removeFirst()
-            let status = ["expired": 401, "limit": 429, "down": 503, "missing": 404, "bad": 400][text] ?? 200
+            let status = ["expired": 401, "limit": 429, "down": 503, "missing": 404, "bad": 400, "conflict": 409,
+                          Self.previewOnly: 409][text] ?? 200
             let reply = HTTPURLResponse(url: request.url!, statusCode: status,
                                         httpVersion: nil, headerFields: nil)!
             return (Data(text.utf8), reply)
@@ -147,6 +149,34 @@ final class LibraryTests: XCTestCase {
         KeepClient(origin: origin) { request in
             (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!)
         }
+    }
+
+    func testListedReaderLinkIsOfferedOnlyForThisServer() throws {
+        let path = "/s/" + String(repeating: "a", count: 32)
+        let listed = #"{"bookmark":{"id":"\#(id)","title":"Tides","url":"https://news.test/a","bucket":"reading","created_at":"2026-12-12T00:00:00.000Z","extraction_status":"complete","share_url":"https://library.example\#(path)"},"article":{"id":"\#(article)","status":"complete","word_count":40,"author":null,"published_date":null,"preview":true},"narration":null}"#
+        let shared = try JSONDecoder().decode(Entry.self, from: Data(listed.utf8))
+        XCTAssertTrue(shared.shared)
+        XCTAssertTrue(shared.preview)
+        XCTAssertEqual(api([]).readerLink(shared)?.absoluteString, "https://library.example" + path)
+        XCTAssertFalse(entry.shared)
+        XCTAssertFalse(entry.preview)
+        XCTAssertNil(api([]).readerLink(entry))
+
+        // A link to another host is never offered, but Stop sharing still is.
+        let foreign = Entry(bookmark: .init(id: id, title: "Tides", url: URL(string: "https://news.test/a")!,
+                                            bucket: "reading", created_at: "2026-12-12T00:00:00.000Z",
+                                            extraction_status: "complete",
+                                            share_url: URL(string: "https://elsewhere.test" + path)),
+                            article: entry.article, narration: nil)
+        XCTAssertTrue(foreign.shared)
+        XCTAssertNil(api([]).readerLink(foreign))
+    }
+
+    func testPreviewCopyIsNotPublished() async throws {
+        do { _ = try await api([Self.previewOnly]).share(entry, publish: true); XCTFail("Unexpected public link") }
+        catch KeepError.previewOnly {}
+        do { _ = try await api(["conflict"]).share(entry, publish: true); XCTFail("Unexpected public link") }
+        catch KeepError.changed {}
     }
 
     func testConnectExplainsAnAddressWithoutURLKeep() async throws {

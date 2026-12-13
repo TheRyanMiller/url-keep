@@ -1,17 +1,17 @@
 import SwiftUI
+import UIKit
 
 private enum Shelf: String, CaseIterable {
     case all, reading, videos
 }
 
 enum LibrarySheet: Identifiable {
-    case add, settings, rename(Entry), publish(Entry)
+    case add, settings, rename(Entry)
     var id: String {
         switch self {
         case .add: "add"
         case .settings: "settings"
         case .rename(let entry): "edit-" + entry.id
-        case .publish(let entry): "share-" + entry.id
         }
     }
 }
@@ -25,6 +25,10 @@ struct LibraryView: View {
     @State private var searching = false
     @State private var sheet: LibrarySheet?
     @State private var deleting: Entry?
+    @State private var confirmingShare: Entry?
+    @State private var publishing: String?
+    // A reader link makes the saved copy public, so the first one on this device asks.
+    @AppStorage("readerLinkNoticeSeen") private var readerLinkNoticeSeen = false
     @FocusState private var focused: Bool
     @Environment(\.openURL) private var openURL
 
@@ -52,7 +56,6 @@ struct LibraryView: View {
                 case .settings: SettingsView(library: library, signOut: signOut)
                 case .add: EditView(library: library, entry: nil)
                 case .rename(let entry): EditView(library: library, entry: entry)
-                case .publish(let entry): PublishView(library: library, entry: entry)
                 }
             }.presentationDragIndicator(.visible)
         }
@@ -68,6 +71,17 @@ struct LibraryView: View {
             Button("Cancel", role: .cancel) {}
         } message: { entry in
             Text("“\(entry.title)” and its saved copy, audio, and public link will be removed.")
+        }
+        .alert("Share reader view?", isPresented: .init(get: { confirmingShare != nil },
+                                                         set: { if !$0 { confirmingShare = nil } }),
+               presenting: confirmingShare) { entry in
+            Button("Share reader view") {
+                readerLinkNoticeSeen = true
+                publish(entry)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Anyone with the link can read your saved copy, including subscriber-only text.")
         }
         .alert("URL Keep", isPresented: .init(get: { library.issue != nil && sheet == nil },
                                                set: { if !$0 { library.issue = nil } })) {
@@ -209,9 +223,22 @@ struct LibraryView: View {
 
     @ViewBuilder private func menu(_ entry: Entry) -> some View {
         Link(destination: entry.bookmark.url) { Label("Open original", systemImage: "arrow.up.right.square") }
-        ShareLink(item: entry.bookmark.url) { Label("Share original", systemImage: "square.and.arrow.up") }
-        if library.capabilities.public_sharing && entry.readable != nil {
-            Button("Public link…", systemImage: "link") { sheet = .publish(entry) }
+        if let link = library.api.readerLink(entry) {
+            ShareLink(item: link) { Label("Share reader view", systemImage: "square.and.arrow.up") }
+        } else if library.capabilities.public_sharing && entry.readable != nil && !entry.preview {
+            Button("Share reader view", systemImage: "square.and.arrow.up") {
+                if readerLinkNoticeSeen { publish(entry) } else { confirmingShare = entry }
+            }.disabled(publishing != nil)
+        }
+        ShareLink(item: entry.bookmark.url) { Label("Share original", systemImage: "link") }
+        if entry.shared {
+            Button("Stop sharing", systemImage: "eye.slash") {
+                Task {
+                    if await library.mutate({ try await library.api.revoke(entry) }) {
+                        library.notice = "Reader link turned off"
+                    }
+                }
+            }
         }
         Divider()
         Button("Rename", systemImage: "pencil") { sheet = .rename(entry) }
@@ -228,6 +255,22 @@ struct LibraryView: View {
             }
         }
         Button("Delete", systemImage: "trash", role: .destructive) { deleting = entry }
+    }
+
+    // Publishes the saved copy, then offers its link in the share sheet.
+    private func publish(_ entry: Entry) {
+        publishing = entry.id
+        Task {
+            defer { publishing = nil }
+            do {
+                let link = try await library.api.share(entry, publish: true)
+                await library.refresh()
+                if let link { await ShareSheet.present(link) }
+            } catch {
+                library.report(error)
+                await library.refresh()
+            }
+        }
     }
 
     private func miniPlayer(_ current: Entry) -> some View {
@@ -266,13 +309,39 @@ private struct LibraryRow: View {
                     if let audio = entry.narration, library.recordings.contains(audio.id) {
                         Image(systemName: "headphones").accessibilityLabel("Audio downloaded")
                     }
+                    if entry.preview { Text("· preview").layoutPriority(1) }
                 } else if entry.pending { Text("· preparing") }
                 else if entry.failed { Text("· link only") }
                 Spacer(minLength: 0)
+                if entry.shared { Image(systemName: "globe").accessibilityLabel("Shared") }
                 if let date = entry.savedDate {
                     Text(date, format: .dateTime.month(.abbreviated).day())
                 }
             }.font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
         }.accessibilityElement(children: .combine)
+    }
+}
+
+// The system share sheet, for a link that exists only once an action finishes.
+enum ShareSheet {
+    @MainActor static func present(_ url: URL) async {
+        // Wait out a closing menu or alert, which would refuse the sheet.
+        for _ in 0..<20 {
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .first { $0.activationState == .foregroundActive }
+            guard var top = scene?.keyWindow?.rootViewController else { return }
+            while let next = top.presentedViewController { top = next }
+            if !top.isBeingDismissed && !top.isBeingPresented && top.transitionCoordinator == nil {
+                let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+                if let popover = sheet.popoverPresentationController {
+                    popover.sourceView = top.view
+                    popover.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 0, height: 0)
+                    popover.permittedArrowDirections = []
+                }
+                top.present(sheet, animated: true)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
     }
 }
