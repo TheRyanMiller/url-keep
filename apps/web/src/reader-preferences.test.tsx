@@ -23,6 +23,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  delete document.documentElement.dataset.style;
+  delete document.documentElement.dataset.typeface;
   delete document.documentElement.dataset.theme;
 });
 
@@ -52,6 +54,18 @@ describe("reader preferences", () => {
 
     fireEvent.pointerDown(document.body);
     expect(screen.queryByRole("group", { name: "Reading preferences" })).not.toBeInTheDocument();
+  });
+
+  it("changes the typeface without losing the chosen style or reading size", () => {
+    localStorage.setItem("url_keep_style", "press");
+    localStorage.setItem("url_keep_reader_text_size", "l");
+    renderReader();
+    fireEvent.click(screen.getByRole("button", { name: "Reading preferences" }));
+    expect(screen.getByRole("button", { name: "serif" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "sans" }));
+    expect(document.documentElement.dataset).toMatchObject({ style: "press", typeface: "sans" });
+    expect(localStorage.getItem("url_keep_typeface")).toBe("sans");
+    expect(document.querySelector(".reader-content")).toHaveClass("reader-content-size-l");
   });
 
   it("keeps the chosen theme for the whole app after the reader closes", () => {

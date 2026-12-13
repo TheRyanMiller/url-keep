@@ -16,6 +16,7 @@ import { useReadingPosition } from "./reading-position";
 import { API_ORIGIN, useAuth, useOffline } from "./session";
 import { ShareDialog } from "./ShareDialog";
 import { useTheme } from "./theme";
+import { TypefacePicker } from "./TypefacePicker";
 import { toast } from "./toast";
 import {
   BrandLogo,
@@ -253,27 +254,30 @@ export function ReaderDocument({
             </button>
             {preferencesMenuOpen ? (
               <span aria-label="Reading preferences" className="reader-preferences-menu" role="group">
-                <Segmented
-                  label="Text size"
-                  onChange={setTextSize}
-                  options={READER_TEXT_SIZE_OPTIONS}
-                  value={textSize}
-                />
-                <span aria-hidden="true" className="reader-preferences-divider" />
-                <button
-                  aria-label={`Switch to ${otherTheme} theme`}
-                  className="icon-button"
-                  data-haptic="selection"
-                  onClick={() => setPreference(otherTheme)}
-                  title={`Switch to ${otherTheme} theme`}
-                  type="button"
-                >
-                  {theme === "light" ? (
-                    <Moon aria-hidden="true" size={15} strokeWidth={1.8} />
-                  ) : (
-                    <Sun aria-hidden="true" size={15} strokeWidth={1.8} />
-                  )}
-                </button>
+                <span className="reader-size-row">
+                  <Segmented
+                    label="Text size"
+                    onChange={setTextSize}
+                    options={READER_TEXT_SIZE_OPTIONS}
+                    value={textSize}
+                  />
+                  <span aria-hidden="true" className="reader-preferences-divider" />
+                  <button
+                    aria-label={`Switch to ${otherTheme} theme`}
+                    className="icon-button"
+                    data-haptic="selection"
+                    onClick={() => setPreference(otherTheme)}
+                    title={`Switch to ${otherTheme} theme`}
+                    type="button"
+                  >
+                    {theme === "light" ? (
+                      <Moon aria-hidden="true" size={15} strokeWidth={1.8} />
+                    ) : (
+                      <Sun aria-hidden="true" size={15} strokeWidth={1.8} />
+                    )}
+                  </button>
+                </span>
+                <TypefacePicker />
               </span>
             ) : null}
           </span>

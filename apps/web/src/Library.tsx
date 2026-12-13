@@ -26,6 +26,7 @@ import { readPositions } from "./reading-position";
 import { SaveDialog, sharedUrl } from "./SaveDialog";
 import { useAuth, useOffline } from "./session";
 import { ShareDialog } from "./ShareDialog";
+import { useTheme } from "./theme";
 import { toast } from "./toast";
 import {
   Dialog,
@@ -170,6 +171,7 @@ function RenameDialog({ bookmark, onClose }: { bookmark: Bookmark; onClose: () =
 
 function BookmarkRow({
   bookmark,
+  compact,
   available,
   progress,
   onRemember,
@@ -178,6 +180,7 @@ function BookmarkRow({
   onShare,
 }: {
   bookmark: LibraryBookmark;
+  compact: boolean;
   available: boolean;
   progress?: number;
   onRemember: () => void;
@@ -259,7 +262,7 @@ function BookmarkRow({
           </time>
         </span>
       </span>
-      {bookmark.image_url && bookmark.image_url !== failedImage && (
+      {!compact && bookmark.image_url && bookmark.image_url !== failedImage && (
         <img
           className="bookmark-image"
           alt=""
@@ -273,7 +276,7 @@ function BookmarkRow({
   );
 
   return (
-    <article className="bookmark-row">
+    <article className={compact ? "bookmark-row compact" : "bookmark-row"}>
       {destination.kind === "reader" ? (
         <Link
           className="bookmark-link"
@@ -373,6 +376,7 @@ function BookmarkRow({
 }
 
 export function Library() {
+  const { compact } = useTheme();
   const { client } = useAuth();
   const offline = useOffline();
   const location = useLocation();
@@ -631,6 +635,7 @@ export function Library() {
             <BookmarkRow
               key={bookmark.id}
               bookmark={bookmark}
+              compact={compact}
               available={readable.has(bookmark.id)}
               progress={bookmark.articleId ? positions[bookmark.articleId] : undefined}
               onRemember={() => {

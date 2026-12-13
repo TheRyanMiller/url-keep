@@ -1,10 +1,12 @@
-// Match the app theme before the first paint, even when storage is disabled.
+// Apply the saved appearance before the first paint, including offline launches.
 (() => {
-  let theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  const root = document.documentElement;
+  const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+  root.dataset.theme = dark ? "dark" : "light";
   try {
-    const saved = localStorage.getItem("url_keep_theme");
-    if (saved === "dark" || saved === "light") theme = saved;
+    const theme = localStorage.getItem("url_keep_theme");
+    if (theme === "dark" || theme === "light") root.dataset.theme = theme;
+    root.dataset.style = localStorage.getItem("url_keep_style") || "classic";
+    root.dataset.typeface = localStorage.getItem("url_keep_typeface") || "mono";
   } catch {}
-  document.documentElement.dataset.theme = theme;
-  document.querySelector('meta[name="theme-color"]').content = theme === "dark" ? "#111111" : "#ffffff";
 })();
