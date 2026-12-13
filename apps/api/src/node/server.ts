@@ -8,6 +8,7 @@ import { issueSetup } from "../accounts";
 import { runtime, port, host } from "./runtime";
 import { fetchPage } from "./fetch";
 import { describeInstance } from "../instance";
+import { findSharePreview, withSharePreview } from "../share-preview";
 
 export function start(interactive: boolean) {
   const env = runtime();
@@ -30,6 +31,8 @@ export function start(interactive: boolean) {
     if (!content && (name.startsWith("assets/") || name.startsWith("icons/"))) return c.notFound();
     if (!content || name === "index.html" || name === "sw.js") c.header("Cache-Control", "no-cache");
     c.header("Content-Type", getMimeType(content ? name : "index.html") || "application/octet-stream");
+    const preview = content ? null : findSharePreview(env, c.req.path);
+    if (preview) return c.body(withSharePreview(new TextDecoder().decode(asset("index.html")!), preview));
     return c.body(content ?? asset("index.html")!);
   });
   const backend = api();
