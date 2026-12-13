@@ -31,11 +31,36 @@ enum ClientSmoke {
               let video = updated.entries.first(where: { $0.bookmark.url.host == "www.youtube.com" }) else {
             throw KeepError.server
         }
+        guard video.bookmark.video?.provider == "youtube", video.bookmark.downloadable == true else {
+            throw KeepError.incompatible
+        }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let videos = VideoLibrary(api: library, root: root)
+        videos.open()
+        videos.reconcile(updated.entries)
+        guard videos.used == 0, videos.downloading == nil else { throw KeepError.server }
+        videos.record(video.id, position: 57, duration: 132, watched: false)
+        await videos.sync().value
+        guard videos.point(video.id).sequence > 0 else { throw KeepError.server }
+        videos.download(video)
+        for _ in 0..<100 where videos.downloading != nil { try await Task.sleep(for: .milliseconds(100)) }
+        guard let file = videos.local(video.id),
+              try Data(contentsOf: file) == Data("0000ftypisomfixture".utf8) else {
+            print("Video transfer failed", videos.error ?? "no file")
+            throw KeepError.server
+        }
+        let offline = VideoLibrary(api: library, root: root)
+        offline.open()
+        guard offline.local(video.id) == file, offline.point(video.id).position == 57 else { throw KeepError.server }
+        offline.remove([video.id])
+        guard offline.used == 0, !FileManager.default.fileExists(atPath: file.path),
+              offline.point(video.id).position == 57 else { throw KeepError.server }
         try await library.remove(video)
         try await library.remove(video) // Already gone: still a success.
         guard let final = try await library.sync(after: updated),
               Set(final.entries.map(\.id)) == Set(snapshot.entries.map(\.id)) else { throw KeepError.server }
         try await client.logout(session.token)
-        print("Swift capture, reader sync, publishing and deletion verified at", origin)
+        print("Swift capture, reader sync, video transfer, watch progress, publishing and deletion verified at", origin)
     }
 }

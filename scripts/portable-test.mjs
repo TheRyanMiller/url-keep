@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { writeFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -99,14 +99,25 @@ async function read(cookie) {
   assert.doesNotMatch(body, /script/);
 }
 try {
-  if (swiftClient)
+  if (swiftClient) {
+    // A deterministic provider fixture. No external credentials, media, or runtime.
+    env.YT_DLP_PATH = join(dir, "test provider");
+    env.VIDEO_DOWNLOAD_IDS = "youtube:Abc12345xyz";
+    writeFileSync(env.YT_DLP_PATH, `#!/bin/sh
+for last do :; done
+[ "$last" = "https://www.youtube.com/watch?v=Abc12345xyz" ] || exit 1
+printf '0000ftypisomfixture'
+`, { mode: 0o700 });
     execFileSync("swiftc", [
       "apps/ios/Shared/KeepClient.swift",
       "apps/ios/App/LibraryAPI.swift",
+      "apps/ios/App/LibraryFiles.swift",
+      "apps/ios/App/VideoLibrary.swift",
       "scripts/ClientSmoke.swift",
       "-o",
       swiftClient,
     ]);
+  }
   assert.match(cli("version"), /^URL Keep \d+\./);
   assert.match(cli("--help"), /setup/);
   assert.throws(() => cli("doctor"), /No library/);
@@ -128,6 +139,10 @@ try {
       suffix === "css" ? /css/ : /javascript/,
     );
   }
+  const player = await fetch(origin + "/player.html");
+  assert.match(player.headers.get("content-security-policy"), /frame-ancestors 'self'/);
+  assert.match(await player.text(), /player.js/);
+  assert.match((await fetch(origin + "/player.js")).headers.get("content-type"), /javascript/);
   const workerResponse = await fetch(origin + "/sw.js");
   assert.equal(workerResponse.headers.get("cache-control"), "no-cache");
   const worker = await workerResponse.text();
