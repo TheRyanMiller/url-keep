@@ -5,26 +5,24 @@ import {
   type ArticleFailureCode,
   type PublicShareArticle,
 } from "@url-keep/shared";
-import { ArrowLeft, ArrowUpRight, Moon, Share2, Sun } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Ellipsis, Link2, Link2Off, Moon, Share2, Sun } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { sanitizeArticleHtml } from "./article-sanitize";
 import { ReaderDockContext } from "./audio/dock";
 import type { OfflineArticle } from "./offline/db";
-import { shareLink } from "./pwa";
 import { useReadingPosition } from "./reading-position";
 import { API_ORIGIN, useAuth, useOffline } from "./session";
-import { ShareDialog } from "./ShareDialog";
+import { sendLink, useSharing, type Shareable } from "./share";
 import { useTheme } from "./theme";
 import { TypefacePicker } from "./TypefacePicker";
-import { toast } from "./toast";
 import {
   BrandLogo,
   Segmented,
-  copyToClipboard,
   estimateReadMinutes,
   formatError,
   getDomain,
+  moveMenuFocus,
   useDismiss,
 } from "./ui";
 
@@ -168,6 +166,7 @@ export function ReaderDocument({
   extractionError,
   sourceAvailable = true,
   shareAction,
+  moreActions,
   audioControl,
 }: {
   header: ReactNode;
@@ -184,8 +183,11 @@ export function ReaderDocument({
   sourceAvailable?: boolean;
   shareAction?: {
     busy: boolean;
+    label: string;
     onClick: () => void;
   };
+  // Further actions, in a menu beside the share button.
+  moreActions?: ReactNode;
   audioControl?: ReactNode;
 }) {
   const { theme, setPreference } = useTheme();
@@ -228,17 +230,18 @@ export function ReaderDocument({
         <span aria-label="Reader controls" className="reader-toolbar" role="toolbar">
           {shareAction ? (
             <button
-              aria-label={shareAction.busy ? "Sharing article" : "Share article"}
+              aria-label={shareAction.busy ? "Sharing article" : shareAction.label}
               className="icon-button icon-button-outline"
               data-haptic="light"
               disabled={shareAction.busy}
               onClick={shareAction.onClick}
-              title={shareAction.busy ? "Sharing" : "Share"}
+              title={shareAction.busy ? "Sharing" : shareAction.label}
               type="button"
             >
               <Share2 aria-hidden="true" size={16} strokeWidth={1.8} />
             </button>
           ) : null}
+          {moreActions}
           {audioControl}
           <span className="reader-preferences-control" ref={preferencesControlRef}>
             <button
@@ -373,6 +376,87 @@ export function ReaderDocument({
   );
 }
 
+function ReaderActions({
+  item,
+  online,
+  sharing,
+}: {
+  item: Shareable;
+  online: boolean;
+  sharing: ReturnType<typeof useSharing>;
+}) {
+  const container = useRef<HTMLSpanElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const [focusMenu, setFocusMenu] = useState(false);
+
+  useDismiss(open, container, (reason) => {
+    setOpen(false);
+    if (reason === "escape") trigger.current?.focus();
+  });
+
+  useEffect(() => {
+    if (open && focusMenu)
+      container.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+  }, [open, focusMenu]);
+
+  // The share button covers the original link when no reader view can be shared.
+  const readerView = sharing.canShareReaderView(item);
+  if (!readerView && !item.share_url) return null;
+  return (
+    <span className="reader-actions" ref={container}>
+      <button
+        aria-expanded={open}
+        aria-haspopup="menu"
+        aria-label="More actions"
+        className="icon-button icon-button-outline"
+        data-haptic="light"
+        onClick={(event) => {
+          // A click without pointer detail came from the keyboard.
+          setFocusMenu(event.detail === 0);
+          setOpen(!open);
+        }}
+        ref={trigger}
+        title="More actions"
+        type="button"
+      >
+        <Ellipsis aria-hidden="true" size={16} strokeWidth={1.8} />
+      </button>
+      {open && (
+        <span
+          aria-label="article actions"
+          className="menu"
+          onClick={() => setOpen(false)}
+          onKeyDown={moveMenuFocus}
+          role="menu"
+        >
+          {readerView && (
+            <button
+              className="menu-item"
+              onClick={() => sharing.shareOriginal(item)}
+              role="menuitem"
+              type="button"
+            >
+              <Link2 aria-hidden="true" /> share original link
+            </button>
+          )}
+          {item.share_url && (
+            <button
+              className="menu-item"
+              disabled={!online || sharing.busy}
+              onClick={() => void sharing.stopSharing(item)}
+              role="menuitem"
+              type="button"
+            >
+              <Link2Off aria-hidden="true" /> stop sharing
+            </button>
+          )}
+        </span>
+      )}
+    </span>
+  );
+}
+
 export function ReaderPage() {
   const { id } = useParams();
   return id ? <Reader key={id} id={id} /> : null;
@@ -387,7 +471,7 @@ function Reader({ id }: { id: string }) {
   const [article, setArticle] = useState<OfflineArticle | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [sharing, setSharing] = useState(false);
+  const sharing = useSharing();
 
   useEffect(() => {
     let active = true;
@@ -431,6 +515,19 @@ function Reader({ id }: { id: string }) {
   useReadingPosition(article?.content_html ? article.id : undefined, location.hash);
   const bookmark = article?.bookmark;
   const title = bookmark?.title_source === "user" ? bookmark.title : article?.title;
+  const shareable: Shareable | null =
+    bookmark && article
+      ? {
+          id: bookmark.id,
+          title: title ?? bookmark.title,
+          url: bookmark.url,
+          share_url: bookmark.share_url ?? null,
+          extraction_status: article.status,
+          articleId: article.status === "complete" ? article.id : null,
+          preview: article.preview ?? false,
+        }
+      : null;
+  const readerView = shareable ? sharing.canShareReaderView(shareable) : false;
 
   const back = (
     <Link
@@ -467,9 +564,7 @@ function Reader({ id }: { id: string }) {
           </p>
         </>
       )}
-      {sharing && bookmark && article && (
-        <ShareDialog articleId={article.id} bookmark={bookmark} onClose={() => setSharing(false)} />
-      )}
+      {sharing.notice}
       {bookmark && article ? (
         <ReaderDocument
           audioControl={
@@ -502,9 +597,19 @@ function Reader({ id }: { id: string }) {
           }
           imageUrl={bookmark.image_url}
           publishedDate={article.published_date}
+          moreActions={
+            shareable ? (
+              <ReaderActions item={shareable} online={offline.online} sharing={sharing} />
+            ) : null
+          }
           shareAction={{
-            busy: false,
-            onClick: () => setSharing(true),
+            busy: sharing.busy,
+            label: readerView ? "Share reader view" : "Share link",
+            onClick: () => {
+              if (!shareable) return;
+              if (readerView) sharing.shareReaderView(shareable);
+              else sharing.shareOriginal(shareable);
+            },
           }}
           siteName={bookmark.site_name}
           sourceAvailable={offline.online}
@@ -523,7 +628,6 @@ export function PublicSharePage() {
   const [article, setArticle] = useState<(PublicShareArticle & { content_html: string }) | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [shareBusy, setShareBusy] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -570,24 +674,10 @@ export function PublicSharePage() {
     };
   }, [auth.client, token]);
 
-  const shareArticle = async () => {
+  const shareArticle = () => {
     if (!article || !token) return;
-    setShareBusy(true);
-    try {
-      const result = await shareLink(
-        {
-          title: article.title,
-          url: new URL(`/s/${encodeURIComponent(token)}`, window.location.origin).toString(),
-        },
-        navigator.share?.bind(navigator),
-        copyToClipboard,
-      );
-      if (result === "copied") toast("link copied");
-    } catch {
-      toast.error("couldn’t share link");
-    } finally {
-      setShareBusy(false);
-    }
+    const url = new URL(`/s/${encodeURIComponent(token)}`, window.location.origin).toString();
+    void sendLink(article.title, url);
   };
 
   return (
@@ -613,12 +703,7 @@ export function PublicSharePage() {
           header={<BrandLogo />}
           imageUrl={article.image_url}
           publishedDate={article.published_date}
-          shareAction={{
-            busy: shareBusy,
-            onClick: () => {
-              void shareArticle();
-            },
-          }}
+          shareAction={{ busy: false, label: "Share article", onClick: shareArticle }}
           siteName={article.site_name}
           sourceUrl={article.url}
           title={article.title}

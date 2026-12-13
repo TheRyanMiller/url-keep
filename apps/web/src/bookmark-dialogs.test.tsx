@@ -5,14 +5,10 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DeleteConfirmation } from "./Library";
 import { SaveDialog } from "./SaveDialog";
-import { ShareDialog } from "./ShareDialog";
 
 const refresh = vi.fn();
 const client = {
   saveBookmark: vi.fn(),
-  getBookmarkShare: vi.fn(),
-  enableBookmarkShare: vi.fn(),
-  disableBookmarkShare: vi.fn(),
 };
 
 vi.mock("./session", () => ({
@@ -121,43 +117,5 @@ describe("SaveDialog", () => {
       saved_via: "mobile_web",
     });
     expect(close).not.toHaveBeenCalled();
-  });
-});
-
-describe("ShareDialog", () => {
-  it("doesn’t offer to publish when the current link status is unknown", async () => {
-    client.getBookmarkShare.mockRejectedValueOnce(new Error("offline"));
-    render(<ShareDialog articleId="copy-1" bookmark={bookmark} onClose={vi.fn()} />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t check reader link");
-    expect(screen.queryByRole("button", { name: "create public link" })).toBeNull();
-    expect(screen.getByRole("button", { name: /original link/ })).toBeEnabled();
-    client.getBookmarkShare.mockResolvedValueOnce({ item: { share_url: null } });
-    fireEvent.click(screen.getByRole("button", { name: "retry" }));
-    expect(await screen.findByRole("button", { name: "create public link" })).toBeEnabled();
-  });
-
-  it("keeps the article private until a reader link is requested and allows revocation", async () => {
-    const share = vi.fn().mockResolvedValue(undefined);
-    vi.stubGlobal("navigator", { share });
-    const url = "https://reader.example/s/example";
-    client.getBookmarkShare.mockResolvedValue({ item: { share_url: null } });
-    client.enableBookmarkShare.mockResolvedValue({ item: { share_url: url } });
-    client.disableBookmarkShare.mockResolvedValue(undefined);
-    const view = render(<ShareDialog articleId="copy-1" bookmark={bookmark} onClose={vi.fn()} />);
-
-    const publish = await screen.findByRole("button", { name: "create public link" });
-    fireEvent.click(screen.getByRole("button", { name: "share original link" }));
-    expect(share).toHaveBeenCalledWith({ title: bookmark.title, url: bookmark.url });
-    expect(client.enableBookmarkShare).not.toHaveBeenCalled();
-
-    // An incoming sync while the dialog is open must not change consent.
-    view.rerender(<ShareDialog articleId="copy-2" bookmark={bookmark} onClose={vi.fn()} />);
-    fireEvent.click(publish);
-    expect(await screen.findByLabelText("public reader link")).toHaveValue(url);
-    expect(client.enableBookmarkShare).toHaveBeenCalledWith(bookmark.id, "copy-1");
-    fireEvent.click(screen.getByRole("button", { name: "revoke" }));
-    expect(await screen.findByText("public link revoked")).toBeVisible();
-    expect(client.disableBookmarkShare).toHaveBeenCalledWith(bookmark.id);
-    expect(screen.queryByLabelText("public reader link")).toBeNull();
   });
 });

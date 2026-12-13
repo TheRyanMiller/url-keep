@@ -73,6 +73,13 @@ function describe(caught: unknown) {
   return formatError(caught, "couldn’t share link");
 }
 
+// Any link, one tap: the share sheet on a phone, the clipboard on a computer.
+export function sendLink(title: string, url: string) {
+  return deliver(title, Promise.resolve(url))
+    .then((result) => announce(result))
+    .catch(() => toast.error("couldn’t share link"));
+}
+
 export function readerLink(item: Shareable) {
   return item.share_url ?? published.get(item.id) ?? null;
 }
@@ -95,9 +102,7 @@ export function useSharing() {
   }
 
   function shareOriginal(item: Shareable) {
-    deliver(item.title, Promise.resolve(toReadableBookmarkUrl(item.url)))
-      .then((result) => announce(result))
-      .catch(() => toast.error("couldn’t share link"));
+    void sendLink(item.title, toReadableBookmarkUrl(item.url));
   }
 
   function publishAndShare(item: Shareable) {

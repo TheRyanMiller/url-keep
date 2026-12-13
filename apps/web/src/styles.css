@@ -1340,6 +1340,11 @@ a.bookmark-link:active {
   display: none;
 }
 
+.reader-actions {
+  position: relative;
+  display: inline-flex;
+}
+
 .reader-preferences-control {
   position: relative;
   display: inline-flex;
