@@ -10,6 +10,8 @@ it("uses link structure across languages and protects other screen-reader labels
       '<a href="/a" target="_blank">Fahrplan<span class="sr-only">Öffnet in neuem Fenster</span></a>' +
       '<a href="/b" target="_blank"><span class="sr-only">Download schedule</span></a>' +
       '<a href="/c">Read more<span class="sr-only"> about ferries</span></a>' +
+      '<a href="/d" target="_blank">Budget<span class="sr-only"> (revised)</span></a>' +
+      '<a href="/e" target="_blank">Download<span class="sr-only"> 2026 report</span></a>' +
       '<span class="visually-hidden">Notes</span></p></body></html>',
   );
   preparePage(document);
@@ -17,6 +19,8 @@ it("uses link structure across languages and protects other screen-reader labels
     "Fahrplan",
     "Download schedule",
     "Read more about ferries",
+    "Budget (revised)",
+    "Download 2026 report",
   ]);
   expect(document.querySelector(".visually-hidden")?.textContent).toBe("Notes");
 });

@@ -73,14 +73,14 @@ export function removeLinkHint(link: Element) {
   const element = tail.nodeType === 1 ? (tail as Element) : null;
   if (element?.matches("code, pre") || element?.querySelector("code, pre, img")) return;
 
-  // With publisher markup, a hidden aside can be in any language. Saved
-  // HTML loses those classes, so require an explicit window/tab suffix.
+  // A hidden description may be the only identifying part of a link.
+  // Strip only a recognized window hint, regardless of the link target.
   const text = trimLinkEnd(tail.textContent ?? "");
   const hiddenHint =
     element?.matches(HIDDEN_LABEL) &&
-    text.length <= 100 &&
-    (link.getAttribute("target") === "_blank" ||
-      /^(?:\(.*\)|\[.*\]|（.*）|opens? in (?:a )?new (?:window|tab))$/i.test(text.trimStart()));
+    /^(?:opens? in (?:a )?new (?:window|tab)|öffnet in neuem (?:fenster|tab)|s['’]ouvre dans (?:un nouvel onglet|une nouvelle fenêtre))$/i.test(
+      text.trimStart().replace(/^[(\[]|[)\]]$/g, ""),
+    );
   const hint = hiddenHint ? text : WINDOW_HINT.exec(text)?.[0];
   if (!hint) return;
   const label = trimLinkEnd(link.textContent ?? "").slice(0, -hint.length);

@@ -88,6 +88,26 @@ const read = (body: string) =>
 describe("cleanup of a saved page", () => {
   it.each([
     ["a heading whose id starts like an ad slot", '<h2 id="ad-hoc-queries">Ad hoc queries</h2>', "Ad hoc queries"],
+    [
+      "a recommendation with an interface-like heading",
+      '<div class="recommendation"><h2>Comments</h2><p>The board recommends keeping the ferry open until midnight.</p></div>',
+      "The board recommends",
+    ],
+    [
+      "revenue next to a tool label",
+      '<div class="advertising-revenue"><p>Revenue rose by 11%.</p><p>Share</p></div>',
+      "Revenue rose by 11%",
+    ],
+    [
+      "a command wrapped in a paragraph in a mixed list",
+      "<ul><li><p>Save</p></li><li><p>Print</p></li><li><p>Export a PDF</p></li></ul>",
+      "Print",
+    ],
+    [
+      "a descriptive label on a new-window link",
+      '<p>Access the <a href="/budget" target="_blank">PDF<span class="sr-only"> of the final budget</span></a> for details.</p>',
+      "of the final budget",
+    ],
     ["a heading about advertising", '<h2 id="advertising-revenue">Advertising revenue</h2>', "Advertising revenue"],
     ["a heading about newsletters", '<h2 id="newsletter-economics">Newsletter economics</h2>', "Newsletter economics"],
     [

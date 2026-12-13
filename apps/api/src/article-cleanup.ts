@@ -129,12 +129,21 @@ function isPromotion(box: Element) {
   // Tables, quotes and code are content.
   if (box.matches(PROTECTED) || box.querySelector(PROTECTED)) return false;
   const text = textOf(box);
-  if (!text || isMostlyLinks(box) || box.querySelector('input[type="email" i]')) return true;
+  if (!text) return !box.querySelector("img");
   if (words(text) > PROMPT_BOX_WORDS) return false;
-  return [box, ...box.querySelectorAll(TEXT_BLOCKS)].some((block) => {
-    const line = textOf(block);
-    return LABELS.test(line) || (words(line) <= 40 && NEWSLETTER.test(line));
-  });
+  // Account for the whole box. A single Share button or signup beside prose
+  // is evidence about that control alone.
+  const rest = box.cloneNode(true) as Element;
+  if (isMostlyLinks(box)) {
+    for (const link of rest.querySelectorAll("a")) remove(link);
+    return !textOf(rest) || LIST_HEADING.test(textOf(rest));
+  }
+  if (LABELS.test(text)) return !box.querySelector("h1,h2,h3,h4,h5,h6,li");
+  const prompts = [...rest.querySelectorAll("p")].filter((p) => NEWSLETTER.test(textOf(p)));
+  if (!prompts.length) return false;
+  for (const prompt of prompts) remove(prompt);
+  for (const control of rest.querySelectorAll("h2,h3,h4,button")) remove(control);
+  return !textOf(rest);
 }
 
 function bestFromSrcset(value: string | null): string | null {
@@ -247,11 +256,11 @@ function isPromoLine(element: Element, text: string) {
 }
 
 function isJunkBlock(element: Element, text: string) {
-  if (!text) return false;
+  if (!text || /^H[1-6]$/.test(element.tagName)) return false;
   if (LABELS.test(text)) {
-    if (/^H[1-6]$/.test(element.tagName)) return false;
-    if (element.tagName !== "LI") return true;
-    const items = [...(element.parentElement?.children ?? [])];
+    const item = element.closest("li");
+    if (!item) return isLeaf(element);
+    const items = [...(item.parentElement?.children ?? [])];
     return items.every((item) => LABELS.test(textOf(item)));
   }
   if (!isLeaf(element)) return false;
