@@ -6,6 +6,7 @@ import {
 } from "@url-keep/shared";
 import {
   ArrowUpRight,
+  BookOpen,
   Ellipsis,
   FileText,
   Globe,
@@ -16,6 +17,7 @@ import {
   RefreshCw,
   Search,
   Share2,
+  SquarePlay,
   Trash2,
   X,
 } from "lucide-react";
@@ -45,6 +47,7 @@ import {
 const PAGE_SIZE = 80;
 let lastListPosition: { key: string; top: number; count: number } | undefined;
 const tabs = ["all", "reading", "videos"] as const;
+const tabIcons = { reading: BookOpen, videos: SquarePlay };
 const sources = {
   web: "web",
   mobile_web: "mobile web",
@@ -592,6 +595,7 @@ export function Library() {
         <div className={`toolbar${searchOpen || query ? " searching" : ""}`}>
           <nav aria-label="bookmark filters" className="list-tabs">
             {tabs.map((tab) => {
+              const Icon = tab === "all" ? null : tabIcons[tab];
               const next = new URLSearchParams(shared ? undefined : params);
               if (tab === "all") next.delete("tab");
               else next.set("tab", tab);
@@ -601,11 +605,13 @@ export function Library() {
                 <Link
                   key={tab}
                   aria-current={activeTab === tab ? "page" : undefined}
+                  aria-label={`${tab}, ${total}`}
                   className="list-tab"
                   data-haptic="selection"
+                  title={Icon ? tab : undefined}
                   to={{ pathname: "/", search: next.toString() }}
                 >
-                  {tab}
+                  {Icon ? <Icon aria-hidden="true" size={20} /> : tab}
                   <span>{total}</span>
                 </Link>
               );

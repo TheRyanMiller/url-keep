@@ -1016,6 +1016,8 @@ textarea:focus-visible {
   position: relative;
   display: flex;
   align-items: center;
+  justify-content: center;
+  min-width: 44px;
   gap: 8px;
   color: var(--muted);
   font-size: var(--text-sm);
@@ -1025,6 +1027,14 @@ textarea:focus-visible {
 .list-tab span {
   font-size: var(--text-2xs);
   font-variant-numeric: tabular-nums;
+}
+
+.list-tab svg {
+  stroke-width: 1.7;
+}
+
+.list-tab[aria-current] svg {
+  stroke-width: 2.1;
 }
 
 .list-tab[aria-current],
@@ -2371,10 +2381,6 @@ code, pre, kbd {
 
   .nav .button {
     padding-inline: 10px;
-  }
-
-  .list-tab span {
-    display: none;
   }
 
   .reader-toolbar {
