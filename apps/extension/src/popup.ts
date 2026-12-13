@@ -120,7 +120,7 @@ async function savePage() {
       site_name: meta?.site_name,
     });
     if (outcome === "link_saved") {
-      saved("✓ link saved");
+      saved(item.bookmark.bucket === "videos" ? "✓ video saved" : "✓ link saved");
     } else {
       await upload({
         sessionId,
