@@ -735,17 +735,7 @@ describe("api", () => {
     expect(store.getBookmarkByNormalizedUrl(user.id, literal.item.bookmark.normalized_url)).not.toBeNull();
   });
 
-  it("deletes bookmarks idempotently and creates revocable access tokens", async () => {
-    const { token } = await login();
-    await createBookmark(token, "https://example.com/delete");
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const deleted = await request(
-        "http://localhost/bookmarks/by-url?url=https://example.com/delete",
-        { method: "DELETE", headers: { Authorization: `Bearer ${token}` } },
-      );
-      expect(deleted.status).toBe(204);
-    }
-
+  it("creates revocable access tokens", async () => {
     const session = await web();
     const created = await json<{
       item: { id: string; current: boolean };

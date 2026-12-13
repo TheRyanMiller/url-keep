@@ -7,7 +7,7 @@ import {
   transferRecordSchema,
 } from "@url-keep/shared";
 import { parseJsonBody, errorResponse, type AppEnv } from "../http";
-import { normalizeUrl, makeId } from "../utils";
+import { normalizePageUrl, normalizeUrl, makeId } from "../utils";
 import { sanitizeClientHtml } from "../sanitize";
 import { countWords, utf8ByteLength } from "../extraction";
 import { streamLibrary } from "../export";
@@ -40,11 +40,13 @@ transfer.post("/account/import", async (c) => {
   const userId = c.get("auth").user.id;
   let normalizedUrl: string;
   try {
-    normalizedUrl = normalizeUrl(record.url);
+    // A saved reader copy keeps its own page identity even when the same
+    // provider ID also exists in the library as a playable video.
+    normalizedUrl = record.article ? normalizePageUrl(record.url) : normalizeUrl(record.url);
   } catch {
     return errorResponse("invalid_url", "Invalid import URL", 400);
   }
-  const { bucket, autoExtract } = classifyBookmarkUrl(normalizedUrl);
+  const bucket = record.article ? "reading" : classifyBookmarkUrl(normalizedUrl).bucket;
   const store = c.get("store");
   const bookmark = {
     id: makeId(),
@@ -72,7 +74,7 @@ transfer.post("/account/import", async (c) => {
   const article = record.article;
   if (article) {
     const html = sanitizeClientHtml(article.html);
-    if (!autoExtract || !html.trim() || utf8ByteLength(html) > ARTICLE_CONTENT_MAX_BYTES)
+    if (!html.trim() || utf8ByteLength(html) > ARTICLE_CONTENT_MAX_BYTES)
       return errorResponse("invalid_article", "Invalid snapshot", 400);
     const words = countWords(html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim());
     // The new random bookmark id only exists if the insert above won.

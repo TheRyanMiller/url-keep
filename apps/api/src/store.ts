@@ -679,19 +679,4 @@ export class Store {
   deleteBookmark(userId: string, id: string): boolean {
     return this.db.run("DELETE FROM bookmarks WHERE user_id = ? AND id = ?", userId, id).changes > 0;
   }
-
-  deleteBookmarkByNormalizedUrl(userId: string, normalizedUrl: string): BookmarkRecord | null {
-    const bookmark = this.getBookmarkByNormalizedUrl(userId, normalizedUrl);
-    if (!bookmark) {
-      return null;
-    }
-
-    this.db.run(
-      "DELETE FROM bookmarks WHERE user_id = ? AND normalized_url = ?",
-      userId,
-      normalizedUrl,
-    );
-
-    return bookmark;
-  }
 }

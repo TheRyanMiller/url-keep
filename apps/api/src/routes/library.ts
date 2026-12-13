@@ -252,30 +252,6 @@ library.post("/bookmarks/:id/extract", (c) => {
   return c.json({ item: bookmarkMutationItem(c, current, existing) }, 202);
 });
 
-library.delete("/bookmarks/by-url", async (c) => {
-  const rawUrl = c.req.query("url");
-  if (!rawUrl) {
-    return errorResponse("invalid_request", "url is required", 400);
-  }
-
-  let normalizedUrl: string;
-  try {
-    normalizedUrl = normalizeUrl(rawUrl);
-  } catch (error) {
-    return errorResponse(
-      "invalid_request",
-      error instanceof Error ? error.message : "Invalid URL",
-      400,
-    );
-  }
-
-  const user = c.get("auth").user.id;
-  const item = c.get("store").deleteBookmarkByNormalizedUrl(user, normalizedUrl);
-  if (item) await c.env.DOWNLOADS?.discard(user, item.id);
-
-  return c.body(null, 204);
-});
-
 library.delete("/bookmarks/:id", async (c) => {
   if (!c.get("store").deleteBookmark(c.get("auth").user.id, c.req.param("id")))
     return errorResponse("not_found", "Bookmark not found", 404);

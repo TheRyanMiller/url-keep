@@ -181,9 +181,7 @@ it("discards the staged copy as soon as the bookmark is deleted", async () => {
   await vi.waitFor(async () =>
     expect((await (await request("downloads/" + id)).json()).state).toBe("ready"),
   );
-  expect(
-    (await request("bookmarks/by-url?url=" + encodeURIComponent(bookmark.url), "DELETE")).status,
-  ).toBe(204);
+  expect((await request("bookmarks/" + bookmark.id, "DELETE")).status).toBe(204);
   expect(readdirSync(folder)).toEqual([]);
   expect(manager.eligible(bookmark.url)).toBe(true);
   expect((await request("downloads/" + id)).status).toBe(404);

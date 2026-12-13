@@ -55,7 +55,7 @@ async function createStoredClient() {
   const current = await connection(session.id);
   return createClient(current.origin, current.token);
 }
-let tab: { id: number; url: string; title?: string } | undefined;
+let tab: { id: number; url: string; title?: string; bookmarkId?: string } | undefined;
 let closeTimer: number | undefined;
 let armed = false;
 
@@ -119,6 +119,7 @@ async function savePage() {
       image_url: meta?.image_url,
       site_name: meta?.site_name,
     });
+    tab.bookmarkId = item.bookmark.id;
     if (outcome === "link_saved") {
       saved(item.bookmark.bucket === "videos" ? "✓ video saved" : "✓ link saved");
     } else {
@@ -213,6 +214,7 @@ async function openPage(autoSave: boolean) {
     }
     const client = await createStoredClient();
     const { item } = await client.getBookmarkByUrl(tab.url);
+    tab.bookmarkId = item.id;
     remove.hidden = false;
     save.textContent = item.bucket === "videos" ? "update saved video" : "update saved page";
     save.disabled = false;
@@ -289,7 +291,7 @@ login.onsubmit = async (event) => {
 
 save.onclick = () => void savePage();
 remove.onclick = async () => {
-  if (!tab) return;
+  if (!tab?.bookmarkId) return;
   window.clearTimeout(closeTimer);
   if (!armed) {
     armed = true;
@@ -299,7 +301,7 @@ remove.onclick = async () => {
   remove.disabled = save.disabled = toggle.disabled = true;
   try {
     const client = await createStoredClient();
-    await client.deleteBookmarkByUrl(tab.url);
+    await client.deleteBookmark(tab.bookmarkId);
     await openPage(false);
   } catch (caught) {
     await handleError(caught);

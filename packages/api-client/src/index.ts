@@ -400,11 +400,8 @@ export class UrlKeepClient {
     });
   }
 
-  async deleteBookmarkByUrl(url: string): Promise<void> {
-    const search = new URLSearchParams({ url });
-    await this.request(`/bookmarks/by-url?${search.toString()}`, {
-      method: "DELETE",
-    });
+  async deleteBookmark(id: string): Promise<void> {
+    await this.request(`/bookmarks/${encodeURIComponent(id)}`, { method: "DELETE" });
   }
 
   private async request<T>(

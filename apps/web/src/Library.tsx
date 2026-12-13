@@ -627,7 +627,7 @@ export function Library() {
     }
     setDeleteBusy(true);
     try {
-      await client.deleteBookmarkByUrl(deleting.url);
+      await client.deleteBookmark(deleting.id);
       setBookmarks((items) => items.filter((item) => item.id !== deleting.id));
       setDeleting(null);
       toast("deleted");

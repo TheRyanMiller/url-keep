@@ -43,32 +43,19 @@ export async function verifyPassword(password: string, stored?: string) {
   return !!parts && timingSafeEqual(key, Buffer.from(parts[2], "hex"));
 }
 
-export function normalizeUrl(input: string): string {
-  const trimmed = canonicalizeBookmarkUrl(input);
-  const url = new URL(trimmed);
-
+export function normalizePageUrl(input: string): string {
+  const url = new URL(canonicalizeBookmarkUrl(input));
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new Error("URL must use http or https");
   }
-
   if (url.username || url.password) throw new Error("Remove credentials from the URL");
-
-  url.protocol = url.protocol.toLowerCase();
-  url.hostname = url.hostname.toLowerCase();
   url.hash = "";
+  return url.toString();
+}
 
-  if (
-    (url.protocol === "http:" && url.port === "80") ||
-    (url.protocol === "https:" && url.port === "443")
-  ) {
-    url.port = "";
-  }
-
-  if (!url.pathname) {
-    url.pathname = "/";
-  }
-
-  return videoIdentity(trimmed) ?? url.toString();
+export function normalizeUrl(input: string): string {
+  const page = normalizePageUrl(input);
+  return videoIdentity(page) ?? page;
 }
 
 export function deriveFallbackTitle(normalizedUrl: string): string {
