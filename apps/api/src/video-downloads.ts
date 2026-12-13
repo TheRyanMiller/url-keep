@@ -15,6 +15,7 @@ import { pipeline } from "node:stream/promises";
 import { videoInfo, videoIdentity, type DownloadStatus } from "@url-keep/shared";
 import { publicHost } from "./network";
 import { fetchPage } from "./node/fetch";
+import type { Database } from "./database";
 import type { BookmarkRecord } from "./types";
 
 const GB = 1_000_000_000;
@@ -131,6 +132,22 @@ export class VideoDownloads {
     for (const file of readdirSync(folder))
       if (/^[0-9a-f-]{36}\.part$/.test(file)) rmSync(join(folder, file), { force: true });
     this.timer = setInterval(() => this.sweep(), 30_000).unref();
+  }
+
+  // Download eligibility is part of each cached manifest.
+  syncPolicy(db: Database) {
+    const keys = [...this.config.hosts, ...this.config.videos].sort();
+    const fingerprint = createHash("sha256").update(JSON.stringify(keys)).digest("hex");
+    db.transaction(() => {
+      const { changes } = db.run(
+        "UPDATE instance SET video_policy=? WHERE video_policy IS NOT ?",
+        fingerprint,
+        fingerprint,
+      );
+      if (changes)
+        db.run(`UPDATE offline_sync_state SET revision=revision+1 WHERE user_id IN
+        (SELECT user_id FROM bookmarks WHERE bucket='videos')`);
+    });
   }
 
   eligible(url: string) {

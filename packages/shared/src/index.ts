@@ -65,6 +65,11 @@ export const bookmarkSchema = z.object({
   normalized_url: z.string().url(),
   bucket: bookmarkBucketSchema,
   downloadable: z.boolean().optional(),
+  video: z.object({
+    provider: z.enum(["youtube", "vimeo", "loom", "file"]),
+    id: z.string(),
+    start: z.number().int().nonnegative(),
+  }).optional(),
   title: z.string(),
   title_source: internalTitleSourceSchema,
   image_url: z.string().url().nullable(),

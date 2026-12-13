@@ -109,6 +109,7 @@ export function bookmarkToApi(bookmark: BookmarkRecord, shareOrigin: string | nu
     url: bookmark.url,
     normalized_url: bookmark.normalizedUrl,
     bucket: bookmark.bucket,
+    video: bookmark.bucket === "videos" ? videoInfo(bookmark.url) ?? undefined : undefined,
     title: bookmark.title,
     title_source: bookmark.titleSource,
     image_url: bookmark.imageUrl,

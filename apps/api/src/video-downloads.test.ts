@@ -51,7 +51,7 @@ function fixture(
     );
   saveBookmark(store, owner.id, { url, saved_via: "web" });
   const bookmark = store.getBookmarkByNormalizedUrl(owner.id, url)!;
-  return { source, manager, folder, request, login, bookmark, config };
+  return { store, source, manager, folder, request, login, bookmark, config };
 }
 it("prepares only on request and releases after verified range transfer", async () => {
   const { source, manager, request, bookmark, login, folder } = fixture();
@@ -103,4 +103,23 @@ it("cancels transfers and removes abandoned files after restart", async () => {
   const second = new VideoDownloads(folder, config);
   expect(readdirSync(folder)).toEqual([]);
   await second.close();
+});
+
+it("refreshes cached video eligibility when the operator changes the policy", async () => {
+  const { manager, store, config, request, bookmark } = fixture();
+  const revision = () => store.getSyncRevision(bookmark.userId);
+  manager.syncPolicy(store.db);
+  const before = revision();
+  manager.syncPolicy(store.db);
+  expect(revision()).toBe(before);
+  const first = await (await request("sync/manifest")).json();
+  expect(first.items[0].bookmark).toMatchObject({
+    video: { provider: "file" },
+    downloadable: true,
+  });
+  config.hosts.clear();
+  manager.syncPolicy(store.db);
+  expect(revision()).toBeGreaterThan(before);
+  const next = await (await request("sync/manifest")).json();
+  expect(next.items[0].bookmark.downloadable).toBeUndefined();
 });

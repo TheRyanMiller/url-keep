@@ -15,6 +15,7 @@ import { findSharePreview, withSharePreview } from "../share-preview";
 export function start(interactive: boolean) {
   const downloads = new VideoDownloads(join(directory, "video-tmp"), videoConfig(process.env));
   const env = { ...runtime(), DOWNLOADS: downloads };
+  downloads.syncPolicy(env.DB);
   const info = describeInstance(env);
   const reader = new Hono();
   const asset = readerAssets();
