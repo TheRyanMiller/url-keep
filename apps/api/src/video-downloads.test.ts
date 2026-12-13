@@ -26,7 +26,7 @@ function fixture(
 ) {
   const store = testDatabase();
   const folder = mkdtempSync(join(tmpdir(), "keep-video-"));
-  const config = videoConfig({ VIDEO_DOWNLOAD_HOSTS: "media.example.com" });
+  const config = videoConfig({});
   const source = vi.fn(response);
   const manager = new VideoDownloads(folder, config, source);
   onTestFinished(async () => {
@@ -80,7 +80,9 @@ it("prepares only on request and releases after verified range transfer", async 
   expect((await request(path + "/file", "GET", null, undefined, "bytes=999-")).status).toBe(416);
   expect((await request(path, "DELETE")).status).toBe(204);
   expect(readdirSync(folder)).toEqual([]);
-  expect(manager.eligible("https://media.example.com.evil.com/test.mp4")).toBe(false);
+  // Without the tools only a direct file can be downloaded.
+  expect(manager.eligible("https://another.example.org/clip.webm")).toBe(true);
+  expect(manager.eligible("https://media.example.com/page")).toBe(false);
   expect(manager.eligible("https://www.youtube.com/watch?v=AbCdEfGhI02")).toBe(false);
 });
 it("limits unknown lengths during transfer and rejects simultaneous work", async () => {
@@ -153,23 +155,24 @@ it("keeps a prepared file while its bytes are moving, up to two hours", async ()
   expect(manager.get(status.id, bookmark.userId, "a")).toBeUndefined();
 });
 
-it("refreshes cached video eligibility when the operator changes the policy", async () => {
+it("refreshes cached video eligibility when the operator adds the tools", async () => {
   const { manager, store, config, request, bookmark } = fixture();
+  saveBookmark(store, bookmark.userId, { url: "https://youtu.be/" + youtube, saved_via: "web" });
+  type Item = { bookmark: { video: { provider: string }; downloadable?: boolean } };
+  const videos = async () => {
+    const { items } = (await (await request("sync/manifest")).json()) as { items: Item[] };
+    return Object.fromEntries(items.map((i) => [i.bookmark.video.provider, i.bookmark.downloadable]));
+  };
   const revision = () => store.getSyncRevision(bookmark.userId);
   manager.syncPolicy(store.db);
   const before = revision();
   manager.syncPolicy(store.db);
   expect(revision()).toBe(before);
-  const first = await (await request("sync/manifest")).json();
-  expect(first.items[0].bookmark).toMatchObject({
-    video: { provider: "file" },
-    downloadable: true,
-  });
-  config.hosts.clear();
+  expect(await videos()).toEqual({ file: true, youtube: undefined });
+  config.tools = { ytdlp: "/tools/yt-dlp", ffmpeg: "/tools/ffmpeg" };
   manager.syncPolicy(store.db);
   expect(revision()).toBeGreaterThan(before);
-  const next = await (await request("sync/manifest")).json();
-  expect(next.items[0].bookmark.downloadable).toBeUndefined();
+  expect(await videos()).toEqual({ file: true, youtube: true });
 });
 
 it("discards the staged copy as soon as the bookmark is deleted", async () => {
@@ -206,7 +209,7 @@ case "$(cat "$here/mode")" in
 esac
 `;
 const youtube = "AbCdEfGhI02";
-function listed(mode: string) {
+function withTools(mode: string) {
   const tools = mkdtempSync(join(tmpdir(), "keep-tools-"));
   const path = join(tools, "yt-dlp");
   writeFileSync(path, tool);
@@ -215,11 +218,7 @@ function listed(mode: string) {
   writeFileSync(join(tools, "mode"), mode);
   const store = testDatabase();
   const folder = mkdtempSync(join(tmpdir(), "keep-video-"));
-  const config = videoConfig({
-    VIDEO_DOWNLOAD_IDS: "youtube:" + youtube,
-    YT_DLP_PATH: path,
-    FFMPEG_PATH: path,
-  });
+  const config = videoConfig({ YT_DLP_PATH: path, FFMPEG_PATH: path });
   const manager = new VideoDownloads(folder, config);
   onTestFinished(async () => {
     await manager.close();
@@ -238,8 +237,8 @@ function listed(mode: string) {
   return { manager, folder, tools, path, bookmark, config, run };
 }
 
-it("has yt-dlp merge a listed video in a private folder and stages only the result", async () => {
-  const { manager, folder, tools, path, bookmark, run } = listed("ok");
+it("has yt-dlp merge a provider's video in a private folder and stages only the result", async () => {
+  const { manager, folder, tools, path, bookmark, run } = withTools("ok");
   const status = await run();
   expect(status).toMatchObject({
     state: "ready",
@@ -267,7 +266,7 @@ it("has yt-dlp merge a listed video in a private folder and stages only the resu
 });
 
 it("counts a merge twice against the temporary budget", async () => {
-  const { manager, bookmark, config } = listed("ok");
+  const { manager, bookmark, config } = withTools("ok");
   config.capacity = media.length * 2 - 1;
   const status = manager.start(bookmark, "a", 1024);
   if (typeof status === "string") throw Error(status);
@@ -283,7 +282,7 @@ it.each([
   ["a failed run that left a track behind", "broken", 1024, "unavailable", undefined],
   ["a result that is not a video", "text", 1024, "unavailable", undefined],
 ])("fails and clears the job folder after %s", async (_name, mode, available, error, total) => {
-  const { folder, run } = listed(mode);
+  const { folder, run } = withTools(mode);
   const started = Date.now();
   const status = await run(available);
   expect(status).toMatchObject({ state: "failed", error, bytes: 0 });
@@ -293,12 +292,12 @@ it.each([
 });
 
 it("rounds an approximate size up and still requires the real file to fit", async () => {
-  const { run } = listed("approximate");
+  const { run } = withTools("approximate");
   expect(await run(media.length)).toMatchObject({ state: "ready", total: media.length });
 });
 
 it("stops yt-dlp and the merge it started when the download is cancelled", async () => {
-  const { manager, folder, tools, bookmark } = listed("merging");
+  const { manager, folder, tools, bookmark } = withTools("merging");
   const status = manager.start(bookmark, "a", 1024);
   if (typeof status === "string") throw Error(status);
   const child = join(tools, "child");
@@ -310,12 +309,12 @@ it("stops yt-dlp and the merge it started when the download is cancelled", async
   expect(readdirSync(folder)).toEqual([]);
 });
 
-it("refuses to start when a video is listed and a tool is missing, and proves both run", () => {
-  const { path, config } = listed("ok");
-  const ids = { VIDEO_DOWNLOAD_IDS: "youtube:" + youtube };
-  expect(() => videoConfig({ ...ids, YT_DLP_PATH: path })).toThrow("FFMPEG_PATH");
-  expect(() => videoConfig({ ...ids, FFMPEG_PATH: path })).toThrow("YT_DLP_PATH");
-  expect(() => videoConfig({ ...ids, YT_DLP_PATH: path, FFMPEG_PATH: "ffmpeg" })).toThrow("FFMPEG_PATH");
-  expect(videoConfig({ YT_DLP_PATH: "/nowhere" }).tools).toBeUndefined();
+it("refuses to start with one tool missing or not an executable, and proves both run", () => {
+  const { path, config } = withTools("ok");
+  expect(() => videoConfig({ YT_DLP_PATH: path })).toThrow("FFMPEG_PATH");
+  expect(() => videoConfig({ FFMPEG_PATH: path })).toThrow("YT_DLP_PATH");
+  expect(() => videoConfig({ YT_DLP_PATH: path, FFMPEG_PATH: "ffmpeg" })).toThrow("FFMPEG_PATH");
+  expect(() => videoConfig({ YT_DLP_PATH: "/nowhere", FFMPEG_PATH: path })).toThrow("YT_DLP_PATH");
+  expect(videoConfig({}).tools).toBeUndefined();
   expect(toolVersions(config.tools!)).toEqual({ ytdlp: "tool 1.0", ffmpeg: "tool 1.0" });
 });

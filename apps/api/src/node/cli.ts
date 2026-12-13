@@ -60,8 +60,6 @@ async function main() {
         const env = settings();
         const { videoConfig, toolVersions } = await import("../video-downloads");
         const videos = videoConfig(process.env);
-        if (videos.hosts.size || videos.videos.size)
-          console.log("Video downloads enabled for", videos.hosts.size, "hosts and", videos.videos.size, "videos");
         if (videos.tools) {
           const { ytdlp, ffmpeg } = toolVersions(videos.tools);
           console.log("yt-dlp", ytdlp);

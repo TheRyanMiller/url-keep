@@ -19,7 +19,6 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { videoInfo, videoIdentity, type DownloadStatus } from "@url-keep/shared";
-import { publicHost } from "./network";
 import { fetchPage } from "./node/fetch";
 import type { Database } from "./database";
 import type { BookmarkRecord } from "./types";
@@ -33,20 +32,11 @@ const IDLE = 30 * minute;
 const CEILING = 120 * minute;
 type Tools = { ytdlp: string; ffmpeg: string };
 type Config = {
-  hosts: Set<string>;
-  videos: Set<string>;
-  // Present whenever a video is listed.
+  // yt-dlp and FFmpeg. Without them only direct files can be downloaded.
   tools?: Tools;
   capacity: number;
   maxFile: number;
 };
-const list = (s?: string) =>
-  new Set(
-    s
-      ?.split(",")
-      .map((v) => v.trim())
-      .filter(Boolean),
-  );
 function limit(s: string | undefined, defaultGB: number) {
   const bytes = Number(s ?? defaultGB) * GB;
   if (!Number.isSafeInteger(bytes) || bytes < 1) throw new Error("Invalid video storage limit");
@@ -58,25 +48,17 @@ function executable(path: string | undefined, setting: string) {
   accessSync(path, constants.X_OK);
   return path;
 }
-// An explicit setting fails loudly: listing a video without both tools stops the server.
+// An explicit setting fails loudly: one tool without the other, or a path that is not an
+// executable, stops the server.
 export function videoConfig(env: NodeJS.ProcessEnv): Config {
-  const hosts = list(env.VIDEO_DOWNLOAD_HOSTS);
-  const videos = list(env.VIDEO_DOWNLOAD_IDS);
-  for (const host of hosts)
-    if (!/^[a-z0-9.-]+$/.test(host) || !publicHost(host))
-      throw new Error("Use exact public hostnames in VIDEO_DOWNLOAD_HOSTS");
-  for (const key of videos)
-    if (!/^(youtube:[\w-]{11}|vimeo:\d+|loom:[\w-]+)$/.test(key))
-      throw new Error("Invalid VIDEO_DOWNLOAD_IDS entry");
   return {
-    hosts,
-    videos,
-    tools: videos.size
-      ? {
-          ytdlp: executable(env.YT_DLP_PATH, "YT_DLP_PATH"),
-          ffmpeg: executable(env.FFMPEG_PATH, "FFMPEG_PATH"),
-        }
-      : undefined,
+    tools:
+      env.YT_DLP_PATH || env.FFMPEG_PATH
+        ? {
+            ytdlp: executable(env.YT_DLP_PATH, "YT_DLP_PATH"),
+            ffmpeg: executable(env.FFMPEG_PATH, "FFMPEG_PATH"),
+          }
+        : undefined,
     capacity: limit(env.VIDEO_TEMP_GB, 5),
     maxFile: limit(env.VIDEO_FILE_GB, 2),
   };
@@ -259,15 +241,15 @@ export class VideoDownloads {
     this.timer = setInterval(() => this.sweep(), 30_000).unref();
   }
 
-  // Download eligibility is part of each cached manifest.
+  // What can be downloaded is part of each cached manifest, so adding or removing the tools
+  // has every library with videos fetch it again.
   syncPolicy(db: Database) {
-    const keys = [...this.config.hosts, ...this.config.videos].sort();
-    const fingerprint = createHash("sha256").update(JSON.stringify(keys)).digest("hex");
+    const policy = this.config.tools ? "tools" : "files";
     db.transaction(() => {
       const { changes } = db.run(
         "UPDATE instance SET video_policy=? WHERE video_policy IS NOT ?",
-        fingerprint,
-        fingerprint,
+        policy,
+        policy,
       );
       if (changes)
         db.run(`UPDATE offline_sync_state SET revision=revision+1 WHERE user_id IN
@@ -275,11 +257,10 @@ export class VideoDownloads {
     });
   }
 
+  // A direct file needs only this server. Any other video needs the tools.
   eligible(url: string) {
     const info = videoInfo(url);
-    if (!info) return false;
-    if (info.provider === "file") return this.config.hosts.has(new URL(url).hostname);
-    return this.config.videos.has(info.provider + ":" + info.id);
+    return !!info && (info.provider === "file" || !!this.config.tools);
   }
 
   get(id: string, user: string, token: string) {
@@ -411,7 +392,7 @@ export class VideoDownloads {
     return { mime, sha256: hash.digest("hex") };
   }
 
-  // A listed video is downloaded and merged by yt-dlp in a folder of its own. Whatever the
+  // A provider's video is downloaded and merged by yt-dlp in a folder of its own. Whatever the
   // run leaves there, a stray track included, goes with the folder.
   private async merged(job: Job, url: string, max: number, signal: AbortSignal) {
     const status = job.status;

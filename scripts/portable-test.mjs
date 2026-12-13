@@ -103,7 +103,6 @@ try {
     // A deterministic provider fixture. No external credentials, media, or runtime.
     env.YT_DLP_PATH = join(dir, "test provider");
     env.FFMPEG_PATH = join(dir, "test merger");
-    env.VIDEO_DOWNLOAD_IDS = "youtube:Abc12345xyz";
     // Stands in for yt-dlp: prints the size, then leaves the merged file in the folder it is given.
     writeFileSync(env.YT_DLP_PATH, `#!/bin/sh
 case "$1" in --version) echo fixture; exit 0;; esac
