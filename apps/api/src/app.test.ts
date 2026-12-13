@@ -612,7 +612,10 @@ describe("api", () => {
     expect(store.getBookmarkById(user.id, id)).toBeNull();
     expect(store.getBookmarkById(user.id, encoded.item.bookmark.id)).not.toBeNull();
     await createBookmark(token, literal.item.bookmark.url);
-    expect((await remove()).status).toBe(404);
+    const gone = await remove();
+    expect(gone.status).toBe(404);
+    // The iPhone app treats exactly this body as "already deleted".
+    expect(await gone.json()).toMatchObject({ error: { code: "not_found" } });
     expect(store.getBookmarkByNormalizedUrl(user.id, literal.item.bookmark.normalized_url)).not.toBeNull();
   });
 

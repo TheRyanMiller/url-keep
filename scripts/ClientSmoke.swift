@@ -31,6 +31,7 @@ enum ClientSmoke {
             throw KeepError.server
         }
         try await library.remove(video)
+        try await library.remove(video) // Already gone: still a success.
         guard let final = try await library.sync(after: updated),
               Set(final.entries.map(\.id)) == Set(snapshot.entries.map(\.id)) else { throw KeepError.server }
         try await client.logout(session.token)

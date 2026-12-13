@@ -143,6 +143,28 @@ final class LibraryTests: XCTestCase {
         catch KeepError.rejectedLink {}
     }
 
+    private func replying404(_ body: String) -> KeepClient {
+        KeepClient(origin: origin) { request in
+            (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+        }
+    }
+
+    func testConnectExplainsAnAddressWithoutURLKeep() async throws {
+        do { _ = try await replying404("404 Not Found").connect(); XCTFail("Expected no server") }
+        catch KeepError.noServer {}
+    }
+
+    func testDeletingAGoneSaveSucceedsButAMissingRouteStillFails() async throws {
+        let gone = #"{"error":{"code":"not_found","message":"Bookmark not found"}}"#
+        try await LibraryAPI(session, client: replying404(gone)).remove(entry)
+        // An older server without the delete route must not look like a successful delete.
+        do { try await LibraryAPI(session, client: replying404("404 Not Found")).remove(entry); XCTFail("Expected failure") }
+        catch KeepError.unavailable {}
+        // Other requests still report a missing copy.
+        do { _ = try await LibraryAPI(session, client: replying404(gone)).body(article); XCTFail("Expected failure") }
+        catch KeepError.unavailable {}
+    }
+
     @MainActor
     func testBrokenDownloadDoesNotBlockLaterCopiesOrRepeatOnPoll() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)

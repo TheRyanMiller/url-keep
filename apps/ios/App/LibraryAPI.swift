@@ -128,7 +128,9 @@ struct LibraryAPI {
     }
 
     func remove(_ entry: Entry) async throws {
-        _ = try await client.request("bookmarks/\(entry.id)", method: "DELETE", token: session.token)
+        // Already deleted elsewhere counts as deleted.
+        _ = try await client.request("bookmarks/\(entry.id)", method: "DELETE", token: session.token,
+                                     allowMissing: true)
     }
 
     func retry(_ entry: Entry) async throws {

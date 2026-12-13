@@ -82,10 +82,11 @@ enum SaveResult: Equatable {
 
 enum KeepError: LocalizedError {
     case signIn, credentials, storage, unsupported, server, address, incompatible, limited, invalidCode, changed, invalidRequest
-    case rejectedLink, wrongServer, invalidShare, unavailable
+    case rejectedLink, wrongServer, invalidShare, unavailable, noServer
 
     var errorDescription: String? {
         switch self {
+        case .noServer: "No URL Keep server found at this address. Check it and try again."
         case .wrongServer: "Use the server address shown in URL Keep web settings."
         case .invalidShare: "A public link may be active. Check again or revoke it."
         case .rejectedLink: "The server rejected this link. Try sharing the original webpage."
@@ -188,7 +189,10 @@ struct KeepClient {
             try Task.checkCancellation()
             guard let http = response as? HTTPURLResponse else { throw KeepError.server }
             let redirect = [301, 302, 303, 307, 308].contains(http.statusCode)
-            if !redirect { try Self.validate(http, authenticated: false) }
+            if !redirect {
+                do { try Self.validate(http, authenticated: false) }
+                catch KeepError.unavailable { throw KeepError.noServer }
+            }
             if let location = http.value(forHTTPHeaderField: redirect ? "Location" : "Content-Location") {
                 guard let address = URL(string: location, relativeTo: url)?.absoluteURL else { throw KeepError.wrongServer }
                 let target = try serverFor(address, path: "/api/instance")
@@ -214,7 +218,8 @@ struct KeepClient {
     func request(_ path: String, method: String = "GET", token: String? = nil,
                  query: [URLQueryItem] = [],
                  json: [String: String]? = nil, html: String? = nil,
-                 base: String? = nil, approval: String? = nil) async throws -> Data {
+                 base: String? = nil, approval: String? = nil,
+                 allowMissing: Bool = false) async throws -> Data {
         try Task.checkCancellation()
         var url = origin.appending(path: "api").appending(path: path)
         if !query.isEmpty {
@@ -243,9 +248,21 @@ struct KeepClient {
         }
         let (data, response) = try await send(request)
         try Task.checkCancellation()
+        if allowMissing && Self.reportsMissing(response, data) { return Data() }
         do { try Self.validate(response, authenticated: token != nil) }
         catch KeepError.invalidRequest where path == "bookmarks" { throw KeepError.rejectedLink }
         return data
+    }
+
+    // Only a route that exists answers with this error body. A route an older
+    // server lacks answers a plain 404, which must still fail.
+    private static func reportsMissing(_ response: URLResponse, _ data: Data) -> Bool {
+        struct Failure: Decodable {
+            struct Detail: Decodable { let code: String }
+            let error: Detail
+        }
+        return (response as? HTTPURLResponse)?.statusCode == 404 &&
+            (try? JSONDecoder().decode(Failure.self, from: data))?.error.code == "not_found"
     }
 
     static func validate(_ response: URLResponse, authenticated: Bool) throws {
