@@ -1,13 +1,139 @@
 import { PASSWORD_MIN_LENGTH, type TokenItem } from "@url-keep/shared";
-import { Trash2 } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
+import { haptic } from "../haptics";
 import { useAuth, useOffline } from "../session";
-import { PageHeader, copyToClipboard, formatDate, formatError } from "../ui";
-import { lazy, Suspense } from "react";
-import { LibrarySettings, AccountActions, Connection } from "./LibrarySettings";
+import { toast } from "../toast";
+import { PageHeader, PasswordField, formatDate, formatError } from "../ui";
+import { AppearanceSettings } from "./AppearanceSettings";
+import { ConfirmButton, Section } from "./controls";
+import {
+  Connection,
+  DeleteAccount,
+  LibraryTransfer,
+  ManageAccess,
+  OfflineReading,
+  copyWithToast,
+} from "./LibrarySettings";
+
 const OfflineAudioSettings = lazy(() =>
   import("./OfflineAudioSettings").then((m) => ({ default: m.OfflineAudioSettings })),
 );
+
+const TOKEN_KINDS: Record<TokenItem["kind"], string> = {
+  device: "device",
+  web: "browser",
+  read: "read token",
+  save: "save token",
+};
+
+function Account() {
+  const auth = useAuth();
+  const { online } = useOffline();
+  const [editing, setEditing] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const onSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    setError(null);
+
+    if (newPassword !== confirmPassword) {
+      haptic("error");
+      setError("passwords do not match");
+      return;
+    }
+
+    setBusy(true);
+    try {
+      await auth.client.changePassword({
+        current_password: currentPassword,
+        new_password: newPassword,
+      });
+      toast("password updated · sign in again");
+      await auth.logout();
+    } catch (caught) {
+      haptic("error");
+      setError(formatError(caught, "update failed"));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Section title="account">
+      <div className="setting-row setting-row-wrap">
+        <span className="setting-value">{auth.user?.email ?? "signed in"}</span>
+        <div className="inline-actions">
+          <button
+            aria-expanded={editing}
+            className="button button-secondary button-small"
+            onClick={() => {
+              setEditing((value) => !value);
+              setCurrentPassword("");
+              setNewPassword("");
+              setConfirmPassword("");
+              setError(null);
+            }}
+            type="button"
+          >
+            {editing ? "cancel" : "change password"}
+          </button>
+          <button
+            className="button button-secondary button-small"
+            onClick={() => void auth.logout()}
+            type="button"
+          >
+            sign out
+          </button>
+        </div>
+      </div>
+      {editing ? (
+        <form className="settings-form" onSubmit={onSubmit}>
+          <p className="settings-note">
+            At least {PASSWORD_MIN_LENGTH} characters. Changing it signs out every device and
+            revokes all tokens.
+          </p>
+          <PasswordField
+            autoComplete="current-password"
+            label="current password"
+            onChange={(event) => setCurrentPassword(event.target.value)}
+            required
+            value={currentPassword}
+          />
+          <PasswordField
+            autoComplete="new-password"
+            label="new password"
+            minLength={PASSWORD_MIN_LENGTH}
+            onChange={(event) => setNewPassword(event.target.value)}
+            required
+            value={newPassword}
+          />
+          <PasswordField
+            autoComplete="new-password"
+            label="confirm new password"
+            minLength={PASSWORD_MIN_LENGTH}
+            onChange={(event) => setConfirmPassword(event.target.value)}
+            required
+            value={confirmPassword}
+          />
+          {error ? (
+            <p className="error" role="alert">
+              {error}
+            </p>
+          ) : null}
+          <div>
+            <button className="button" disabled={!online || busy} type="submit">
+              {busy ? "updating…" : "update password"}
+            </button>
+          </div>
+        </form>
+      ) : null}
+    </Section>
+  );
+}
 
 function TokenRow({
   online,
@@ -16,366 +142,210 @@ function TokenRow({
 }: {
   online: boolean;
   token: TokenItem;
-  onRevoke: (id: string) => Promise<void>;
+  onRevoke: (id: string) => void;
 }) {
-  const [armed, setArmed] = useState(false);
-
-  useEffect(() => {
-    if (!armed) {
-      return;
-    }
-
-    const id = setTimeout(() => setArmed(false), 3000);
-    return () => clearTimeout(id);
-  }, [armed]);
-
   return (
-    <div className="token-row">
-      <span>
-        {token.name} · {token.kind}
+    <li className="token-row">
+      <span className="token-copy">
+        <span>{token.name}</span>
+        <small>
+          {TOKEN_KINDS[token.kind]}
+          {token.last_used_at ? ` · used ${formatDate(token.last_used_at)}` : ""} · expires{" "}
+          {formatDate(token.expires_at)}
+        </small>
       </span>
-      <span className="muted">expires {formatDate(token.expires_at)}</span>
-      {token.current ? <span className="muted">current</span> : null}
-      {!token.current ? (
-        <button
-          aria-label={armed ? "confirm revoke" : "revoke token"}
-          className={`icon-action${armed ? " icon-action--danger" : ""}`}
-          disabled={!online}
-          onClick={() => {
-            if (armed) {
-              setArmed(false);
-              void onRevoke(token.id);
-            } else {
-              setArmed(true);
-            }
-          }}
-          title={
-            online ? (armed ? "Confirm revoke" : "Revoke token") : "Revoking requires a connection"
-          }
-          type="button"
-        >
-          {armed ? "revoke?" : <Trash2 aria-hidden="true" size={16} strokeWidth={1.75} />}
-        </button>
+      {token.current ? (
+        <span className="badge">this session</span>
       ) : (
-        <span className="icon-action-spacer" />
+        <ConfirmButton
+          confirmLabel="confirm revoke"
+          disabled={!online}
+          label="revoke"
+          onConfirm={() => onRevoke(token.id)}
+          subject={token.name}
+        />
       )}
-    </div>
+    </li>
   );
 }
 
-export function SettingsPage() {
+function AccessTokens() {
   const auth = useAuth();
-  const offline = useOffline();
-
-  const [showPasswordForm, setShowPasswordForm] = useState(false);
-  const [currentPassword, setCurrentPassword] = useState("");
-  const [newPassword, setNewPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
-  const [passwordError, setPasswordError] = useState<string | null>(null);
-
-  const [showTokenList, setShowTokenList] = useState(false);
+  const { online } = useOffline();
+  const [open, setOpen] = useState(false);
   const [tokens, setTokens] = useState<TokenItem[]>([]);
   const [kind, setKind] = useState<"read" | "save">("save");
-  const [tokenName, setTokenName] = useState("");
-  const [createdToken, setCreatedToken] = useState<string | null>(null);
-  const [tokenError, setTokenError] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [created, setCreated] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const [copied, setCopied] = useState(false);
 
-  const loadTokens = async () => {
-    if (!offline.online) {
-      return;
-    }
-
+  const load = async () => {
+    if (!online) return;
     try {
       const response = await auth.client.listTokens();
       setTokens(response.items);
     } catch (caught) {
-      setTokenError(formatError(caught, "load failed"));
+      setError(formatError(caught, "load failed"));
     }
   };
 
   useEffect(() => {
-    void loadTokens();
-  }, [offline.online]);
+    void load();
+  }, [online]);
 
-  const onChangePassword = async (event: FormEvent) => {
-    event.preventDefault();
-    setPasswordError(null);
-
-    if (!offline.online) {
-      setPasswordError("updating password requires a connection");
-      return;
-    }
-
-    if (newPassword !== confirmPassword) {
-      setPasswordError("passwords do not match");
-      return;
-    }
-
-    try {
-      await auth.client.changePassword({
-        current_password: currentPassword,
-        new_password: newPassword,
-      });
-      await auth.logout();
-      setCurrentPassword("");
-      setNewPassword("");
-      setConfirmPassword("");
-    } catch (caught) {
-      setPasswordError(formatError(caught, "update failed"));
-    }
-  };
-
-  const onCreateToken = async (event: FormEvent) => {
+  const onCreate = async (event: FormEvent) => {
     event.preventDefault();
     if (creating) return;
-    setTokenError(null);
-    setCopied(false);
-
-    if (!offline.online) {
-      setTokenError("creating tokens requires a connection");
-      return;
-    }
-
+    setError(null);
     setCreating(true);
     try {
-      const response = await auth.client.createToken({ name: tokenName, kind });
-      setCreatedToken(response.token);
-      setTokenName("");
-      await loadTokens();
+      const response = await auth.client.createToken({ name, kind });
+      setCreated(response.token);
+      setName("");
+      haptic("success");
+      await load();
     } catch (caught) {
-      setTokenError(formatError(caught, "create failed"));
+      haptic("error");
+      setError(formatError(caught, "create failed"));
     } finally {
       setCreating(false);
     }
   };
 
-  const onCopyToken = async () => {
-    if (!createdToken) {
-      return;
-    }
-
-    try {
-      await copyToClipboard(createdToken);
-      setCopied(true);
-    } catch {
-      setTokenError("copy failed");
-    }
-  };
-
   const onRevoke = async (id: string) => {
-    if (!offline.online) {
-      setTokenError("revoking tokens requires a connection");
-      return;
-    }
-
+    setError(null);
     try {
       await auth.client.revokeToken(id);
-      setCreatedToken(null);
-      await loadTokens();
+      setCreated(null);
+      toast("revoked");
+      await load();
     } catch (caught) {
-      setTokenError(formatError(caught, "revoke failed"));
+      haptic("error");
+      setError(formatError(caught, "revoke failed"));
     }
   };
+
+  return (
+    <Section
+      info="Signed-in devices, and tokens you create for scripts and integrations."
+      title="access tokens"
+    >
+      {created ? (
+        <div className="secret-output" role="status">
+          <p className="settings-note">Copy this token now. It is shown once.</p>
+          <code>{created}</code>
+          <div className="inline-actions">
+            <button
+              className="button button-small"
+              onClick={() => void copyWithToast(created, "token copied")}
+              type="button"
+            >
+              copy token
+            </button>
+            <button
+              className="button button-secondary button-small"
+              onClick={() => setCreated(null)}
+              type="button"
+            >
+              done
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {error ? (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <div>
+        <button
+          aria-expanded={open}
+          className="button button-secondary button-small"
+          onClick={() => setOpen((value) => !value)}
+          type="button"
+        >
+          {open ? "close token manager" : `manage tokens (${tokens.length})`}
+        </button>
+      </div>
+      {open ? (
+        <>
+          <form className="settings-form" onSubmit={onCreate}>
+            <div className="settings-form-row">
+              <label className="field">
+                <span>token name</span>
+                <input
+                  maxLength={80}
+                  onChange={(event) => setName(event.target.value)}
+                  placeholder="e.g. import script"
+                  required
+                  value={name}
+                />
+              </label>
+              <label className="field">
+                <span>permission</span>
+                <select
+                  onChange={(event) => setKind(event.target.value === "save" ? "save" : "read")}
+                  value={kind}
+                >
+                  <option value="save">save links</option>
+                  <option value="read">read library</option>
+                </select>
+              </label>
+              <button
+                className="button button-secondary"
+                disabled={!online || creating || !name.trim()}
+                type="submit"
+              >
+                create token
+              </button>
+            </div>
+          </form>
+          {tokens.length ? (
+            <ul className="token-list">
+              {tokens.map((token) => (
+                <TokenRow
+                  key={token.id}
+                  online={online}
+                  onRevoke={(id) => void onRevoke(id)}
+                  token={token}
+                />
+              ))}
+            </ul>
+          ) : null}
+        </>
+      ) : null}
+    </Section>
+  );
+}
+
+export function SettingsPage() {
+  const auth = useAuth();
+  const { online } = useOffline();
 
   return (
     <div className="page settings-page">
       <PageHeader back />
       <h1 className="page-title">settings</h1>
+      {!online ? (
+        <p className="settings-note settings-offline" role="status">
+          You’re offline. Settings that need the server are paused until you reconnect.
+        </p>
+      ) : null}
 
       <main className="settings-sections">
-        {!offline.online ? (
-          <p className="muted block-muted settings-offline-notice">
-            online settings require a connection
-          </p>
-        ) : null}
-
-        <section className="profile-section">
-          <h2 className="section-title">connect a device</h2>
-          <Connection />
-          <div className="settings-section-body">
-            <p className="settings-note">
-              On iPhone, sign in once, then tap Share → URL Keep. Other apps can send a link.
-            </p>
-            <p className="muted settings-note">
-              To pin it, swipe to More in the app row, tap Edit and move URL Keep to the top of
-              Favorites.
-            </p>
-          </div>
-        </section>
-
-        <LibrarySettings />
-        {auth.instance.capabilities.narration && (
+        <AppearanceSettings />
+        <OfflineReading />
+        {auth.instance.capabilities.narration ? (
           <Suspense fallback={null}>
             <OfflineAudioSettings />
-            <p className="settings-note">
-              Generating audio sends the article text to the configured narration provider, which stores
-              the recording.
-            </p>
           </Suspense>
-        )}
-
-        <section className="profile-section">
-          <h2 className="section-title">account</h2>
-          <div className="settings-section-body">
-            <div className="settings-account-row">
-              <p className="settings-account-email">{auth.user?.email ?? "signed in"}</p>
-              <div className="inline-actions">
-                <button
-                  className="button secondary-button settings-button"
-                  onClick={() => {
-                    setShowPasswordForm((value) => !value);
-                    setCurrentPassword("");
-                    setNewPassword("");
-                    setConfirmPassword("");
-                    setPasswordError(null);
-                  }}
-                  type="button"
-                >
-                  {showPasswordForm ? "cancel" : "change password"}
-                </button>
-                <button
-                  className="button secondary-button settings-button"
-                  type="button"
-                  onClick={() => void auth.logout()}
-                >
-                  sign out
-                </button>
-              </div>
-            </div>
-            {showPasswordForm ? (
-              <form className="stack settings-form" onSubmit={onChangePassword}>
-                <p className="settings-note">
-                  Use at least {PASSWORD_MIN_LENGTH} characters. Changing your password signs out all
-                  devices and revokes all tokens.
-                </p>
-                <label className="field">
-                  <span>current password</span>
-                  <input
-                    autoComplete="current-password"
-                    required
-                    type="password"
-                    value={currentPassword}
-                    onChange={(event) => setCurrentPassword(event.target.value)}
-                  />
-                </label>
-                <label className="field">
-                  <span>new password</span>
-                  <input
-                    autoComplete="new-password"
-                    minLength={PASSWORD_MIN_LENGTH}
-                    required
-                    type="password"
-                    value={newPassword}
-                    onChange={(event) => setNewPassword(event.target.value)}
-                  />
-                </label>
-                <label className="field">
-                  <span>confirm new password</span>
-                  <input
-                    autoComplete="new-password"
-                    minLength={PASSWORD_MIN_LENGTH}
-                    required
-                    type="password"
-                    value={confirmPassword}
-                    onChange={(event) => setConfirmPassword(event.target.value)}
-                  />
-                </label>
-                <button className="button settings-button" disabled={!offline.online} type="submit">
-                  update password
-                </button>
-                {passwordError ? <p className="error">{passwordError}</p> : null}
-              </form>
-            ) : null}
-          </div>
-        </section>
-
-        <AccountActions />
-        <section className="profile-section">
-          <h2 className="section-title">access tokens</h2>
-          <div className="settings-section-body">
-            <p className="muted settings-note">
-              Manage signed-in devices and create tokens for integrations.
-            </p>
-            {createdToken ? (
-              <section className="token-output">
-                <p className="settings-note">copy this token now. it is shown once.</p>
-                <code>{createdToken}</code>
-                <div className="inline-actions">
-                  <button
-                    className="button settings-button"
-                    onClick={() => void onCopyToken()}
-                    type="button"
-                  >
-                    {copied ? "copied" : "copy token"}
-                  </button>
-                  <button
-                    className="button secondary-button settings-button"
-                    type="button"
-                    onClick={() => setCreatedToken(null)}
-                  >
-                    done
-                  </button>
-                </div>
-              </section>
-            ) : null}
-
-            {tokenError ? <p className="error">{tokenError}</p> : null}
-
-            <button
-              className="button secondary-button settings-button"
-              onClick={() => setShowTokenList((value) => !value)}
-              type="button"
-            >
-              {showTokenList ? "close token manager" : `manage tokens (${tokens.length})`}
-            </button>
-
-            {showTokenList ? (
-              <div className="token-manager">
-                <form className="settings-token-form" onSubmit={onCreateToken}>
-                  <label className="field">
-                    <span>token name</span>
-                    <input
-                      required
-                      maxLength={80}
-                      placeholder="e.g. import script"
-                      value={tokenName}
-                      onChange={(event) => setTokenName(event.target.value)}
-                    />
-                  </label>
-                  <label className="field">
-                    <span>permission</span>
-                    <select
-                      value={kind}
-                      onChange={(e) => setKind(e.target.value === "save" ? "save" : "read")}
-                    >
-                      <option value="save">save links</option>
-                      <option value="read">read library</option>
-                    </select>
-                  </label>
-                  <button
-                    className="button settings-button"
-                    disabled={!offline.online || creating || !tokenName.trim()}
-                    type="submit"
-                  >
-                    create token
-                  </button>
-                </form>
-                <section className="token-list">
-                  {tokens.map((token) => (
-                    <TokenRow
-                      key={token.id}
-                      online={offline.online}
-                      token={token}
-                      onRevoke={onRevoke}
-                    />
-                  ))}
-                </section>
-              </div>
-            ) : null}
-          </div>
-        </section>
+        ) : null}
+        <Connection />
+        <LibraryTransfer />
+        <Account />
+        <AccessTokens />
+        {auth.user?.owner ? <ManageAccess /> : <DeleteAccount />}
       </main>
     </div>
   );

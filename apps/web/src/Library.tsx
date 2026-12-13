@@ -1,7 +1,6 @@
 import { classifyBookmarkUrl, toReadableBookmarkUrl, type Bookmark } from "@url-keep/shared";
 import {
   ArrowUpRight,
-  Check,
   Ellipsis,
   FileText,
   Link2,
@@ -13,15 +12,30 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { resolveBookmarkDestination } from "./bookmark-destination";
+import { haptic } from "./haptics";
 import { getOfflineReadableBookmarkIds, type LibraryBookmark } from "./offline/db";
+import { readPositions } from "./reading-position";
+import { SaveDialog, sharedUrl } from "./SaveDialog";
 import { useAuth, useOffline } from "./session";
 import { ShareDialog } from "./ShareDialog";
-import { PageHeader, estimateReadMinutes, formatDate, formatError, getDomain } from "./ui";
+import { toast } from "./toast";
+import {
+  Dialog,
+  PageHeader,
+  estimateReadMinutes,
+  formatDate,
+  formatError,
+  getDomain,
+  moveMenuFocus,
+  useDismiss,
+} from "./ui";
 
-let lastListPosition: { key: string; top: number } | undefined;
+// Rows render in pages so a library of thousands stays quick to open and search.
+const PAGE_SIZE = 80;
+let lastListPosition: { key: string; top: number; count: number } | undefined;
 const tabs = ["all", "reading", "videos"] as const;
 const sources = {
   web: "web",
@@ -29,6 +43,8 @@ const sources = {
   extension: "browser extension",
   ios_share: "iPhone",
 };
+
+type LibraryLocationState = { modal?: boolean; url?: string } | null;
 
 export function DeleteConfirmation({
   bookmark,
@@ -43,40 +59,18 @@ export function DeleteConfirmation({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    dialog?.showModal();
-    return () => {
-      if (dialog?.open) dialog.close();
-    };
-  }, []);
-
   return (
-    <dialog
-      aria-labelledby="delete-bookmark-title"
-      className="confirm-dialog"
-      onCancel={(event) => {
-        event.preventDefault();
-        if (!busy) onCancel();
-      }}
-      onClick={(event) => {
-        if (event.target === event.currentTarget && !busy) onCancel();
-      }}
-      ref={dialogRef}
-    >
-      <h2 id="delete-bookmark-title">delete bookmark?</h2>
+    <Dialog busy={busy} dismissable={false} onClose={onCancel} title="delete bookmark?">
       <p>&ldquo;{bookmark.title}&rdquo;</p>
       {error ? (
         <p className="error" role="alert">
           {error}
         </p>
       ) : null}
-      <div className="confirm-dialog-actions">
+      <div className="dialog-actions">
         <button
-          autoFocus
-          className="button secondary-button"
+          className="button button-secondary"
+          data-autofocus
           disabled={busy}
           onClick={onCancel}
           type="button"
@@ -87,19 +81,103 @@ export function DeleteConfirmation({
           {busy ? "deleting…" : "delete"}
         </button>
       </div>
-    </dialog>
+    </Dialog>
+  );
+}
+
+function RenameDialog({ bookmark, onClose }: { bookmark: Bookmark; onClose: () => void }) {
+  const auth = useAuth();
+  const offline = useOffline();
+  const [title, setTitle] = useState(bookmark.title);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const next = title.trim().replace(/\s+/g, " ");
+
+  async function save() {
+    if (busy || !next) return;
+    if (next === bookmark.title) {
+      onClose();
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await auth.client.updateBookmarkTitle(bookmark.id, { title: next });
+      await offline.refresh(true);
+      toast("title updated");
+      onClose();
+    } catch (caught) {
+      haptic("error");
+      setError(formatError(caught, "couldn’t update the title"));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog busy={busy} onClose={onClose} placement="top" title="edit title">
+      <form
+        className="stack"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+      >
+        <label className="field">
+          <span>title</span>
+          <textarea
+            data-autofocus
+            disabled={busy}
+            maxLength={300}
+            onChange={(event) => setTitle(event.target.value)}
+            onFocus={(event) => {
+              const end = event.currentTarget.value.length;
+              event.currentTarget.setSelectionRange(end, end);
+            }}
+            onKeyDown={(event) => {
+              // A title is one line, so Return saves.
+              if (event.key === "Enter") {
+                event.preventDefault();
+                void save();
+              }
+            }}
+            required
+            rows={3}
+            value={title}
+          />
+        </label>
+        {error ? (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        ) : null}
+        <div className="dialog-actions">
+          <button className="button button-secondary" disabled={busy} onClick={onClose} type="button">
+            cancel
+          </button>
+          <button className="button" disabled={busy || !offline.online || !next} type="submit">
+            {busy ? "saving…" : "save"}
+          </button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 
 function BookmarkRow({
   bookmark,
   available,
+  progress,
+  onRemember,
   onDelete,
+  onRename,
   onShare,
 }: {
   bookmark: LibraryBookmark;
   available: boolean;
+  progress?: number;
+  onRemember: () => void;
   onDelete: () => void;
+  onRename: () => void;
   onShare: () => void;
 }) {
   const auth = useAuth();
@@ -109,10 +187,8 @@ function BookmarkRow({
   const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [above, setAbove] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [title, setTitle] = useState("");
+  const [focusMenu, setFocusMenu] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const [failedImage, setFailedImage] = useState<string>();
   const destination = resolveBookmarkDestination(bookmark, offline.online, available);
   const reader = destination.kind === "reader";
@@ -121,95 +197,28 @@ function BookmarkRow({
     classifyBookmarkUrl(bookmark.normalized_url).autoExtract &&
     bookmark.extraction_status !== "complete";
   const Icon = video ? Play : reader ? FileText : Link2;
+  const minutes = estimateReadMinutes(bookmark.wordCount);
+
+  useDismiss(open, menu, (reason) => {
+    setOpen(false);
+    if (reason === "escape") trigger.current?.focus();
+  });
 
   useEffect(() => {
-    if (!open) return;
-    const outside = (event: Event) => {
-      if (!menu.current?.contains(event.target as Node)) setOpen(false);
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpen(false);
-        trigger.current?.focus();
-      }
-    };
-    document.addEventListener("pointerdown", outside);
-    document.addEventListener("focusin", outside);
-    document.addEventListener("keydown", escape);
-    return () => {
-      document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("focusin", outside);
-      document.removeEventListener("keydown", escape);
-    };
-  }, [open]);
+    if (open && focusMenu) menu.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+  }, [open, focusMenu]);
 
-  async function update(action: "title" | "retry") {
+  async function retry() {
     if (busy || !offline.online) return;
     setBusy(true);
-    setError("");
-    setOpen(false);
     try {
-      if (action === "title") {
-        await auth.client.updateBookmarkTitle(bookmark.id, { title: title.trim() });
-        setEditing(false);
-      } else {
-        await auth.client.extractBookmark(bookmark.id);
-      }
+      await auth.client.extractBookmark(bookmark.id);
       await offline.refresh(true);
     } catch (caught) {
-      setError(formatError(caught, "couldn’t update bookmark"));
+      toast.error(formatError(caught, "couldn’t retry the reader copy"));
     } finally {
       setBusy(false);
     }
-  }
-
-  if (editing) {
-    return (
-      <form
-        className="bookmark-row inline-edit"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void update("title");
-        }}
-      >
-        <input
-          autoFocus
-          aria-label="title"
-          required
-          maxLength={300}
-          disabled={busy}
-          value={title}
-          onKeyDown={(event) => {
-            if (event.key === "Escape" && !busy) setEditing(false);
-          }}
-          onChange={(event) => setTitle(event.target.value)}
-        />
-        <button
-          className="icon-action"
-          disabled={busy || !offline.online || !title.trim()}
-          aria-label="save title"
-        >
-          <Check size={18} />
-        </button>
-        <button
-          className="icon-action"
-          type="button"
-          disabled={busy}
-          aria-label="cancel edit"
-          onClick={() => {
-            setEditing(false);
-            setError("");
-          }}
-        >
-          <X size={18} />
-        </button>
-        {error && (
-          <span role="alert" className="error">
-            {error}
-          </span>
-        )}
-      </form>
-    );
   }
 
   const content = (
@@ -223,7 +232,11 @@ function BookmarkRow({
         <span className="bookmark-meta">
           <span>{getDomain(bookmark.url).replace(/^www\./, "")}</span>
           {reader && bookmark.wordCount > 0 && (
-            <span>{estimateReadMinutes(bookmark.wordCount)} min read</span>
+            <span>
+              {progress
+                ? `${Math.max(1, Math.ceil(minutes * (1 - progress)))} min left`
+                : `${minutes} min read`}
+            </span>
           )}
           {video && <span>video</span>}
           {canRetry && offline.online && (
@@ -261,9 +274,7 @@ function BookmarkRow({
           className="bookmark-link"
           to={destination.href}
           state={{ from: "/" + location.search }}
-          onClick={() => {
-            lastListPosition = { key: location.key, top: window.scrollY };
-          }}
+          onClick={onRemember}
         >
           {content}
         </Link>
@@ -279,62 +290,79 @@ function BookmarkRow({
       <div ref={menu} className="row-menu">
         <button
           ref={trigger}
-          className="icon-action"
+          className="icon-button"
           aria-label={`options for ${bookmark.title}`}
           aria-expanded={open}
+          aria-haspopup="menu"
+          data-haptic="light"
           disabled={busy}
           onClick={(event) => {
             const rect = event.currentTarget.getBoundingClientRect();
-            setAbove(window.innerHeight - rect.bottom < 230 && rect.top > 230);
+            setAbove(window.innerHeight - rect.bottom < 260 && rect.top > 260);
+            // A click without pointer detail came from the keyboard.
+            setFocusMenu(event.detail === 0);
             setOpen(!open);
           }}
+          type="button"
         >
-          <Ellipsis size={19} />
+          <Ellipsis aria-hidden="true" size={19} />
         </button>
         {open && (
           <div
-            role="group"
+            role="menu"
             aria-label="bookmark actions"
             className={`menu${above ? " above" : ""}`}
             onClick={() => setOpen(false)}
+            onKeyDown={moveMenuFocus}
           >
             {reader && offline.online && (
-              <a href={toReadableBookmarkUrl(bookmark.url)} target="_blank" rel="noopener noreferrer">
-                <ArrowUpRight /> open original
+              <a
+                className="menu-item"
+                href={toReadableBookmarkUrl(bookmark.url)}
+                rel="noopener noreferrer"
+                role="menuitem"
+                target="_blank"
+              >
+                <ArrowUpRight aria-hidden="true" /> open original
               </a>
             )}
-            <button onClick={onShare}>
-              <Share2 /> share
+            <button className="menu-item" onClick={onShare} role="menuitem" type="button">
+              <Share2 aria-hidden="true" /> share
             </button>
             <button
+              className="menu-item"
               disabled={!offline.online}
-              onClick={() => {
-                setTitle(bookmark.title);
-                setError("");
-                setEditing(true);
-              }}
+              onClick={onRename}
+              role="menuitem"
+              type="button"
             >
-              <PencilLine /> edit title
+              <PencilLine aria-hidden="true" /> edit title
             </button>
             {canRetry && (
               <button
+                className="menu-item"
                 disabled={!offline.online || bookmark.extraction_status === "pending"}
-                onClick={() => void update("retry")}
+                onClick={() => void retry()}
+                role="menuitem"
+                type="button"
               >
-                <RefreshCw /> retry reader
+                <RefreshCw aria-hidden="true" /> retry reader
               </button>
             )}
-            <button disabled={!offline.online} onClick={onDelete}>
-              <Trash2 /> delete
+            <div className="menu-separator" role="separator" />
+            <button
+              className="menu-item"
+              data-haptic="warning"
+              disabled={!offline.online}
+              onClick={onDelete}
+              role="menuitem"
+              type="button"
+            >
+              <Trash2 aria-hidden="true" /> delete
             </button>
           </div>
         )}
       </div>
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
     </article>
   );
 }
@@ -342,26 +370,63 @@ function BookmarkRow({
 export function Library() {
   const { client } = useAuth();
   const offline = useOffline();
+  const location = useLocation();
+  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const [bookmarks, setBookmarks] = useState<LibraryBookmark[]>([]);
   const [readable, setReadable] = useState(new Set<string>());
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState<Bookmark | null>(null);
+  const [renaming, setRenaming] = useState<Bookmark | null>(null);
   const [sharing, setSharing] = useState<LibraryBookmark | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const search = useRef<HTMLInputElement>(null);
+  const sentinel = useRef<HTMLDivElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const state = location.state as LibraryLocationState;
+  const shared = location.pathname === "/save";
+  const composing = shared || location.pathname === "/add";
   const activeTab = tabs.find((tab) => tab === params.get("tab")) ?? "all";
-  const query = params.get("q") ?? "";
+  const query = composing ? "" : (params.get("q") ?? "");
   const needle = query.trim().toLowerCase();
-  const matches = needle
-    ? bookmarks.filter((b) => [b.title, b.url, b.site_name].join(" ").toLowerCase().includes(needle))
-    : bookmarks;
+  const matches = useMemo(
+    () =>
+      needle
+        ? bookmarks.filter((b) => [b.title, b.url, b.site_name].join(" ").toLowerCase().includes(needle))
+        : bookmarks,
+    [bookmarks, needle],
+  );
   const filtered = activeTab === "all" ? matches : matches.filter((b) => b.bucket === activeTab);
   const pending = loading || !offline.initialized;
   const preparing = bookmarks.some((item) => item.extraction_status === "pending");
+  const positions = useMemo(() => readPositions(), [location.key, offline.syncVersion]);
+
+  // The page count belongs to one view of the list and starts over when it changes.
+  const view = activeTab + "\n" + needle;
+  const [page, setPage] = useState(() => ({
+    view,
+    count: lastListPosition?.key === location.key ? lastListPosition.count : PAGE_SIZE,
+  }));
+  const count = page.view === view ? page.count : PAGE_SIZE;
+  const shown = filtered.slice(0, count);
+
+  useEffect(() => {
+    const element = sentinel.current;
+    if (!element || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setPage({ view, count: count + PAGE_SIZE });
+        }
+      },
+      { rootMargin: "800px 0px" },
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [view, count, filtered.length > count]);
+
   useEffect(() => {
     if (!preparing || !offline.online) return;
     const timer = window.setInterval(() => {
@@ -369,13 +434,13 @@ export function Library() {
     }, 5000);
     return () => window.clearInterval(timer);
   }, [preparing, offline.online, offline.refresh]);
-  const { key } = useLocation();
+
   useLayoutEffect(() => {
-    if (!loading && lastListPosition?.key === key) {
+    if (!loading && lastListPosition?.key === location.key) {
       window.scrollTo(0, lastListPosition.top);
       lastListPosition = undefined;
     }
-  }, [loading, key]);
+  }, [loading, location.key]);
 
   useEffect(() => {
     let active = true;
@@ -401,6 +466,10 @@ export function Library() {
   }, [offline.manager, offline.online, offline.syncVersion]);
 
   useEffect(() => {
+    const typing = (target: EventTarget | null) =>
+      target instanceof HTMLElement &&
+      (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+
     function focusSearch(event: KeyboardEvent) {
       if (
         event.key !== "/" ||
@@ -408,22 +477,46 @@ export function Library() {
         event.metaKey ||
         event.altKey ||
         document.querySelector("dialog[open]") ||
-        event.target instanceof HTMLInputElement
+        typing(event.target)
       )
         return;
       event.preventDefault();
       setSearchOpen(true);
       requestAnimationFrame(() => search.current?.focus());
     }
+
+    // Pasting a link anywhere on the list starts a save.
+    function pasteLink(event: ClipboardEvent) {
+      if (document.querySelector("dialog[open]") || typing(event.target)) return;
+      const url = sharedUrl(new URLSearchParams({ text: event.clipboardData?.getData("text") ?? "" }));
+      if (!url) return;
+      event.preventDefault();
+      navigate("/add", { state: { modal: true, url } });
+    }
+
     document.addEventListener("keydown", focusSearch);
-    return () => document.removeEventListener("keydown", focusSearch);
-  }, []);
+    document.addEventListener("paste", pasteLink);
+    return () => {
+      document.removeEventListener("keydown", focusSearch);
+      document.removeEventListener("paste", pasteLink);
+    };
+  }, [navigate]);
 
   function setQuery(value: string) {
     const next = new URLSearchParams(params);
     if (value) next.set("q", value);
     else next.delete("q");
     setParams(next, { replace: true });
+  }
+
+  function closeSearch() {
+    setQuery("");
+    setSearchOpen(false);
+  }
+
+  function closeCompose() {
+    if (state?.modal) navigate(-1);
+    else navigate("/", { replace: true });
   }
 
   async function confirmDelete() {
@@ -437,8 +530,10 @@ export function Library() {
       await client.deleteBookmarkByUrl(deleting.url);
       setBookmarks((items) => items.filter((item) => item.id !== deleting.id));
       setDeleting(null);
+      toast("deleted");
       await offline.refresh(true);
     } catch (caught) {
+      haptic("error");
       setDeleteError(formatError(caught, "delete failed"));
     } finally {
       setDeleteBusy(false);
@@ -452,61 +547,67 @@ export function Library() {
         <div className={`toolbar${searchOpen || query ? " searching" : ""}`}>
           <nav aria-label="bookmark filters" className="list-tabs">
             {tabs.map((tab) => {
-              const next = new URLSearchParams(params);
+              const next = new URLSearchParams(composing ? undefined : params);
               if (tab === "all") next.delete("tab");
               else next.set("tab", tab);
-              const count =
+              const total =
                 tab === "all" ? matches.length : matches.filter((b) => b.bucket === tab).length;
               return (
                 <Link
                   key={tab}
                   aria-current={activeTab === tab ? "page" : undefined}
                   className="list-tab"
+                  data-haptic="selection"
                   to={{ pathname: "/", search: next.toString() }}
                 >
                   {tab}
-                  <span>{count}</span>
+                  <span>{total}</span>
                 </Link>
               );
             })}
           </nav>
           <button
             aria-label="open search"
-            className="icon-action search-toggle"
+            className="icon-button search-toggle"
             onClick={() => {
               setSearchOpen(true);
               requestAnimationFrame(() => search.current?.focus());
             }}
+            type="button"
           >
-            <Search size={17} />
+            <Search aria-hidden="true" size={18} />
           </button>
           <label className="search-field">
             <Search aria-hidden="true" size={16} />
             <input
               ref={search}
               aria-label="search"
-              placeholder="search"
+              autoCapitalize="none"
               autoComplete="off"
+              autoCorrect="off"
+              enterKeyHint="search"
+              placeholder="search"
+              spellCheck={false}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Escape") {
-                  setQuery("");
-                  setSearchOpen(false);
+                  closeSearch();
+                  search.current?.blur();
+                } else if (event.key === "Enter") {
+                  // Dismiss the on-screen keyboard to reveal the results.
                   search.current?.blur();
                 }
               }}
             />
             {query || searchOpen ? (
               <button
-                className="icon-action"
                 aria-label="clear search"
-                onClick={() => {
-                  setQuery("");
-                  setSearchOpen(false);
-                }}
+                className="icon-button"
+                onClick={closeSearch}
+                type="button"
               >
-                <X size={15} />
+                <X aria-hidden="true" size={15} />
               </button>
             ) : (
               <kbd>/</kbd>
@@ -519,36 +620,50 @@ export function Library() {
           </p>
         )}
         <section aria-busy={pending} aria-label="bookmarks">
-          {filtered.map((bookmark) => (
+          {shown.map((bookmark) => (
             <BookmarkRow
               key={bookmark.id}
               bookmark={bookmark}
               available={readable.has(bookmark.id)}
+              progress={positions[bookmark.id]?.ratio}
+              onRemember={() => {
+                lastListPosition = { key: location.key, top: window.scrollY, count };
+              }}
               onDelete={() => {
                 setDeleteError(null);
                 setDeleting(bookmark);
               }}
+              onRename={() => setRenaming(bookmark)}
               onShare={() => setSharing(bookmark)}
             />
           ))}
+          {filtered.length > count && <div ref={sentinel} aria-hidden="true" />}
           {!error && filtered.length === 0 && (
             <div className="empty" role="status">
               {pending ? (
-                "loading…"
+                <p>loading…</p>
               ) : needle ? (
                 <>
-                  no matches{" "}
-                  <button className="text-action" onClick={() => setQuery("")}>
+                  <p>no matches for &ldquo;{query.trim()}&rdquo;</p>
+                  <button className="text-action" onClick={closeSearch} type="button">
                     clear search
                   </button>
                 </>
+              ) : bookmarks.length > 0 ? (
+                <p>no {activeTab === "videos" ? "videos" : "links"} here yet</p>
               ) : (
                 <>
-                  no {activeTab === "videos" ? "videos" : "links"} yet{" "}
+                  <p>nothing saved yet</p>
                   {offline.online && (
-                    <Link className="text-action" to="/add">
-                      add a url
-                    </Link>
+                    <p>
+                      <Link className="text-action" state={{ modal: true }} to="/add">
+                        add a url
+                      </Link>{" "}
+                      or{" "}
+                      <Link className="text-action" to="/settings">
+                        save from your phone or browser
+                      </Link>
+                    </p>
                   )}
                 </>
               )}
@@ -556,6 +671,14 @@ export function Library() {
           )}
         </section>
       </main>
+      {composing && (
+        <SaveDialog
+          initialTitle={shared ? params.get("title") : null}
+          initialUrl={shared ? sharedUrl(params) : (state?.url ?? "")}
+          onClose={closeCompose}
+          shared={shared}
+        />
+      )}
       {deleting && (
         <DeleteConfirmation
           bookmark={deleting}
@@ -565,6 +688,7 @@ export function Library() {
           onConfirm={() => void confirmDelete()}
         />
       )}
+      {renaming && <RenameDialog bookmark={renaming} onClose={() => setRenaming(null)} />}
       {sharing && (
         <ShareDialog
           articleId={sharing.articleId}

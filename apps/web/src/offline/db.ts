@@ -23,7 +23,11 @@ export function clearDetachedStorage(old: string) {
   if (typeof caches !== "undefined") void caches.delete("url-keep-audio:" + old).catch(() => {});
   try {
     for (const key of Object.keys(localStorage)) {
-      if (key.startsWith("url_keep_audio_position:" + old + ":") || key === "download-all:" + old)
+      if (
+        key.startsWith("url_keep_audio_position:" + old + ":") ||
+        key === "download-all:" + old ||
+        key === "url_keep_reading:" + old
+      )
         localStorage.removeItem(key);
     }
   } catch {}

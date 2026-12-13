@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   clearOfflineAudio,
   getAudioSettings,
@@ -6,15 +6,18 @@ import {
   updateAudioSettings,
 } from "../audio/offline-audio";
 import { OFFLINE_AUDIO_LIMITS, type AudioSettings } from "../offline/db";
+import { toast } from "../toast";
+import { ConfirmButton, Section, SettingSwitch } from "./controls";
 
 function megabytes(bytes: number): string {
-  return `${Math.round(bytes / (1024 * 1024))} MB`;
+  const megabytes = Math.round(bytes / (1024 * 1024));
+  return megabytes >= 1024 && megabytes % 1024 === 0 ? `${megabytes / 1024} GB` : `${megabytes} MB`;
 }
 
 export function OfflineAudioSettings() {
   const [settings, setSettings] = useState<AudioSettings | null>(null);
   const [usage, setUsage] = useState({ bytes: 0, count: 0 });
-  const [clearArmed, setClearArmed] = useState(false);
+  const limitId = useId();
 
   const refresh = async () => {
     setSettings(await getAudioSettings());
@@ -25,83 +28,58 @@ export function OfflineAudioSettings() {
     void refresh();
   }, []);
 
-  if (!settings) {
-    return (
-      <section aria-busy="true" className="profile-section offline-audio-settings">
-        <h2 className="section-title">offline audio</h2>
-      </section>
-    );
-  }
+  if (!settings) return <Section busy title="offline audio" />;
   return (
-    <section className="profile-section offline-audio-settings">
-      <h2 className="section-title">offline audio</h2>
-      <div className="settings-section-body">
-        <div className="settings-row">
-          <span className="settings-label-with-help">
-            <label htmlFor="offline-audio-enabled">keep requested audio on this device</label>
-            <span className="settings-help">
-              <button
-                aria-describedby="offline-audio-help"
-                aria-label="About offline audio storage"
-                className="settings-help-trigger"
-                type="button"
-              >
-                ?
-              </button>
-              <span className="settings-help-card" id="offline-audio-help" role="tooltip">
-                Requested narration downloads to this device for offline listening and counts
-                toward the storage limit below.
-              </span>
-            </span>
-          </span>
-          <input
-            checked={settings.enabled}
-            id="offline-audio-enabled"
-            onChange={async (event) => {
-              setSettings(await updateAudioSettings({ enabled: event.target.checked }));
+    <Section
+      info="Generating audio sends the article text to the narration provider, which stores the recording."
+      title="offline audio"
+    >
+      <SettingSwitch
+        about="About offline audio storage"
+        checked={settings.enabled}
+        description="Requested narration downloads to this device for offline listening and counts toward the storage limit below."
+        label="keep requested audio on this device"
+        onChange={async (enabled) => {
+          setSettings(await updateAudioSettings({ enabled }));
+          await refresh();
+        }}
+      />
+      <div className="setting-row">
+        <span className="setting-copy">
+          <label htmlFor={limitId}>storage limit</label>
+          <small id={`${limitId}-usage`}>
+            {megabytes(usage.bytes)} used · {usage.count} {usage.count === 1 ? "file" : "files"}
+          </small>
+        </span>
+        <select
+          aria-describedby={`${limitId}-usage`}
+          id={limitId}
+          value={settings.byte_limit}
+          onChange={async (event) => {
+            setSettings(await updateAudioSettings({ byte_limit: Number(event.target.value) }));
+            await refresh();
+          }}
+        >
+          {OFFLINE_AUDIO_LIMITS.map((limit) => (
+            <option key={limit} value={limit}>
+              {megabytes(limit)}
+            </option>
+          ))}
+        </select>
+      </div>
+      {usage.count > 0 ? (
+        <div>
+          <ConfirmButton
+            confirmLabel="confirm clear"
+            label="clear audio"
+            onConfirm={async () => {
+              await clearOfflineAudio();
               await refresh();
+              toast("audio cleared");
             }}
-            type="checkbox"
           />
         </div>
-        <div className="settings-inline-row">
-          <p className="muted settings-note">
-            {megabytes(usage.bytes)} used of {megabytes(settings.byte_limit)} · {usage.count} files
-          </p>
-          <label className="settings-inline-field">
-            <span>limit</span>
-            <select
-              value={settings.byte_limit}
-              onChange={async (event) => {
-                setSettings(await updateAudioSettings({ byte_limit: Number(event.target.value) }));
-                await refresh();
-              }}
-            >
-              {OFFLINE_AUDIO_LIMITS.map((limit) => (
-                <option key={limit} value={limit}>{megabytes(limit)}</option>
-              ))}
-            </select>
-          </label>
-        </div>
-        {usage.count > 0 ? (
-          <button
-            className={`button secondary-button settings-button${clearArmed ? " button-danger" : ""}`}
-            onClick={async () => {
-              if (!clearArmed) {
-                setClearArmed(true);
-                window.setTimeout(() => setClearArmed(false), 3_000);
-                return;
-              }
-              await clearOfflineAudio();
-              setClearArmed(false);
-              await refresh();
-            }}
-            type="button"
-          >
-            {clearArmed ? "confirm clear" : "clear audio"}
-          </button>
-        ) : null}
-      </div>
-    </section>
+      ) : null}
+    </Section>
   );
 }

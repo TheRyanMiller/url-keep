@@ -112,16 +112,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   if (!state)
     return (
-      <main className="page narrow login-page" role="status">
+      <main className="page app-status" role="status">
         {error ? (
           <>
-            {error}{" "}
-            <button className="text-action" onClick={() => location.reload()}>
+            <p>{error}</p>
+            <button className="text-action" onClick={() => location.reload()} type="button">
               retry
             </button>
           </>
         ) : (
-          "opening library…"
+          <p>opening library…</p>
         )}
       </main>
     );

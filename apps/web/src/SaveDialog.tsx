@@ -1,0 +1,111 @@
+import { useState } from "react";
+import { haptic } from "./haptics";
+import { useAuth, useOffline } from "./session";
+import { toast } from "./toast";
+import { Dialog, formatError } from "./ui";
+
+/** Finds the link in a share-target request or in pasted text. */
+export function sharedUrl(params: URLSearchParams) {
+  const raw = params.get("url")?.trim() || params.get("text")?.match(/https?:\/\/\S+/i)?.[0];
+  return raw && /^https?:\/\//i.test(raw) && URL.canParse(raw) ? raw : "";
+}
+
+const OUTCOMES = {
+  link_saved: "saved",
+  queued: "saved · preparing a reader copy",
+  preserved: "already saved · kept your copy",
+};
+
+export function SaveDialog({
+  initialUrl,
+  initialTitle,
+  shared,
+  onClose,
+}: {
+  initialUrl: string;
+  initialTitle: string | null;
+  shared: boolean;
+  onClose: () => void;
+}) {
+  const { client } = useAuth();
+  const { online, refresh } = useOffline();
+  const [url, setUrl] = useState(initialUrl);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function save() {
+    if (!online || busy) return;
+    const value = url.trim();
+    if (!/^https?:\/\//i.test(value) || !URL.canParse(value)) {
+      haptic("error");
+      setError("enter a link starting with https:// or http://");
+      return;
+    }
+    setError("");
+    setBusy(true);
+    try {
+      const result = await client.saveBookmark({
+        url: value,
+        title: value === initialUrl ? initialTitle?.trim().slice(0, 300) || undefined : undefined,
+        saved_via: shared ? "mobile_web" : "web",
+      });
+      toast(OUTCOMES[result.outcome]);
+      onClose();
+      await refresh(true);
+    } catch (caught) {
+      haptic("error");
+      setError(formatError(caught, "save failed"));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog busy={busy} onClose={onClose} placement="top" title="add url">
+      <form
+        className="stack"
+        noValidate
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+      >
+        <label className="field">
+          <span>page address</span>
+          <input
+            aria-describedby={error ? "save-error" : undefined}
+            aria-invalid={error ? true : undefined}
+            autoCapitalize="none"
+            autoComplete="off"
+            autoCorrect="off"
+            data-autofocus
+            disabled={busy || !online}
+            enterKeyHint="go"
+            inputMode="url"
+            onChange={(event) => {
+              setUrl(event.target.value);
+              setError("");
+            }}
+            placeholder="https://…"
+            spellCheck={false}
+            type="url"
+            value={url}
+          />
+        </label>
+        {!online && <p className="muted">saving requires a connection</p>}
+        {error && (
+          <p className="error" id="save-error" role="alert">
+            {error}
+          </p>
+        )}
+        <button
+          className="button button-block"
+          data-haptic="light"
+          disabled={busy || !online || !url.trim()}
+          type="submit"
+        >
+          {busy ? "saving…" : "save"}
+        </button>
+      </form>
+    </Dialog>
+  );
+}

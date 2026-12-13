@@ -1,25 +1,113 @@
-import { useState } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { QRCodeSVG } from "qrcode.react";
+import { haptic } from "../haptics";
 import { useAuth, useOffline } from "../session";
-import { formatError, copyToClipboard } from "../ui";
+import { toast } from "../toast";
+import { Dialog, InfoTip, PasswordField, Segmented, copyToClipboard, formatError } from "../ui";
+import { Section, SettingSwitch } from "./controls";
 import { importLibrary } from "./transfer";
 
-export function LibrarySettings() {
-  const auth = useAuth();
-  const { online, coverage, full, setFull, refresh } = useOffline();
-  const [message, status] = useState("");
-  const [busy, setBusy] = useState(false);
-  async function run(action: () => Promise<string>) {
-    if (busy) return;
-    setBusy(true);
-    try {
-      status(await action());
-    } catch (error) {
-      status(formatError(error, "Transfer failed. Previously imported records are safe to retry."));
-    } finally {
-      setBusy(false);
-    }
+export async function copyWithToast(value: string, message: string) {
+  try {
+    await copyToClipboard(value);
+    toast(message);
+  } catch {
+    toast.error("couldn’t copy");
   }
+}
+
+export function OfflineReading() {
+  const { online, initialized, coverage, full, setFull, refresh } = useOffline();
+  const counted = initialized || coverage.total > 0;
+  const behind = coverage.stored < coverage.total;
+  return (
+    <Section title="offline reading">
+      <div className={behind ? "setting-row" : "setting-row setting-row-plain"}>
+        <span>
+          {counted
+            ? `${coverage.stored} of ${coverage.total} articles on this device`
+            : "checking this device…"}
+        </span>
+        {behind ? (
+          <button
+            className="text-action"
+            disabled={!online}
+            onClick={() => void refresh()}
+            type="button"
+          >
+            retry downloads
+          </button>
+        ) : null}
+      </div>
+      <SettingSwitch
+        checked={full}
+        description="When off, this device keeps the 20 most recently updated articles and any you open. Images may still need a connection."
+        label="download the entire library"
+        onChange={setFull}
+      />
+    </Section>
+  );
+}
+
+export function Connection() {
+  const [showCode, setShowCode] = useState(false);
+  const secure = location.protocol === "https:";
+  return (
+    <Section
+      info="Safari and Chrome can send the loaded page, including personalized text, to this server. Its operator can read saved articles."
+      title="connect a device"
+    >
+      <p className="settings-note">
+        For the iPhone app and Chrome extension.
+        <InfoTip label="About connecting a device">
+          Enter this address in the app or extension, then sign in. On iPhone, save with Share →
+          URL Keep. To pin it there, open More → Edit and add it to Favorites.
+        </InfoTip>
+      </p>
+      <div className="server-address">
+        <strong>{location.origin}</strong>
+        <button
+          className="button button-secondary button-small"
+          onClick={() => void copyWithToast(location.origin, "address copied")}
+          type="button"
+        >
+          copy
+        </button>
+      </div>
+      {secure ? (
+        <div>
+          <button
+            aria-expanded={showCode}
+            className="text-action"
+            onClick={() => setShowCode((value) => !value)}
+            type="button"
+          >
+            {showCode ? "hide setup QR code" : "show setup QR code"}
+          </button>
+          {showCode ? (
+            <QRCodeSVG
+              className="qr-code"
+              marginSize={4}
+              size={152}
+              title="Server URL"
+              value={location.origin}
+            />
+          ) : null}
+        </div>
+      ) : (
+        <p className="settings-note">iPhone sharing needs an HTTPS address.</p>
+      )}
+    </Section>
+  );
+}
+
+export function LibraryTransfer() {
+  const auth = useAuth();
+  const { online, refresh } = useOffline();
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+
   function download(format: "html" | "ndjson") {
     if (!auth.user) return;
     const query = new URLSearchParams({ format, account: auth.user.id, epoch: auth.instance.epoch });
@@ -28,219 +116,254 @@ export function LibrarySettings() {
     link.target = "_blank";
     link.rel = "noopener";
     link.click();
-    status("Check downloads for progress or to cancel.");
+    setMessage("Check downloads for progress or to cancel.");
   }
+
+  async function importFile(file: File) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      setMessage(await importLibrary(auth.client, file, setMessage));
+      haptic("success");
+    } catch (error) {
+      haptic("error");
+      setMessage(formatError(error, "Transfer failed. Previously imported records are safe to retry."));
+    } finally {
+      await refresh(true).catch(() => undefined);
+      setBusy(false);
+    }
+  }
+
   return (
-    <>
-      <section className="profile-section">
-        <h2 className="section-title">offline reading</h2>
-        <div className="settings-section-body">
-          <div className="settings-inline-row">
-            <span>
-              {coverage.stored} of {coverage.total} articles on this device
-            </span>
-            <button className="text-action" disabled={!online} onClick={() => void refresh()}>
-              retry downloads
-            </button>
-          </div>
-          <label className="settings-inline-row">
-            download the entire library
-            <input type="checkbox" checked={full} onChange={(e) => setFull(e.target.checked)} />
+    <Section
+      info="Exports hold your saved text and links, so keep the file private. Images and audio stay on their original servers. Import reads a URL Keep .ndjson export and skips URLs you already have."
+      title="library transfer"
+    >
+      <div className="inline-actions">
+        <button
+          className="button button-secondary button-small"
+          disabled={busy || !online}
+          onClick={() => download("ndjson")}
+          type="button"
+        >
+          export library
+        </button>
+        <button
+          className="button button-secondary button-small"
+          disabled={busy || !online}
+          onClick={() => download("html")}
+          type="button"
+        >
+          export bookmarks HTML
+        </button>
+        <button
+          className="button button-secondary button-small"
+          disabled={busy || !online}
+          onClick={() => picker.current?.click()}
+          type="button"
+        >
+          {busy ? "importing…" : "import library"}
+        </button>
+        <input
+          accept=".ndjson"
+          aria-label="import a URL Keep .ndjson file"
+          className="visually-hidden"
+          disabled={busy || !online}
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file) void importFile(file);
+          }}
+          ref={picker}
+          tabIndex={-1}
+          type="file"
+        />
+      </div>
+      <p className="settings-note" role="status">
+        {message}
+      </p>
+    </Section>
+  );
+}
+
+const CODE_KINDS = [
+  { value: "invite", label: "invite member" },
+  { value: "recover", label: "reset password" },
+] as const;
+
+/** The owner hands out one-time codes: to invite a member, or to reset a password. */
+export function ManageAccess() {
+  const { client } = useAuth();
+  const { online } = useOffline();
+  const [kind, setKind] = useState<"invite" | "recover">("invite");
+  const [email, setEmail] = useState("");
+  const [issued, setIssued] = useState<{ code: string; note: string } | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const reset = () => {
+    setIssued(null);
+    setError("");
+  };
+
+  const onSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    reset();
+    setBusy(true);
+    try {
+      const result = await client.issueCode(email, kind);
+      setIssued({
+        code: result.code,
+        note: `Give this code privately to ${email}. Expires ${new Date(result.expires_at).toLocaleString()}.`,
+      });
+      haptic("success");
+    } catch (caught) {
+      haptic("error");
+      setError(formatError(caught, "Couldn’t create a code."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Section
+      info="A one-time code lets someone new create an account, or lets a locked-out member choose a new password. They enter it on the sign-in page."
+      title="manage access"
+    >
+      <form className="settings-form" onSubmit={onSubmit}>
+        <Segmented
+          label="one-time code"
+          onChange={(next) => {
+            setKind(next);
+            reset();
+          }}
+          options={CODE_KINDS}
+          value={kind}
+        />
+        <div className="settings-form-row">
+          <label className="field">
+            <span>member email</span>
+            <input
+              autoCapitalize="none"
+              autoComplete="off"
+              onChange={(event) => {
+                setEmail(event.target.value);
+                reset();
+              }}
+              required
+              spellCheck={false}
+              type="email"
+              value={email}
+            />
           </label>
-          <p className="muted settings-note">
-            By default, this device downloads the 20 most recently updated articles and anything you
-            open. Images may require a connection.
-          </p>
+          <button className="button button-secondary" disabled={!online || busy} type="submit">
+            create code
+          </button>
         </div>
-      </section>
-      <section className="profile-section">
-        <h2 className="section-title">library transfer</h2>
-        <div className="settings-section-body">
-          <p className="settings-note">
-            The private export includes saved text and links. Images and audio stay on their original
-            servers. Keep the file private.
-          </p>
+      </form>
+      {error ? (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {issued ? (
+        <div className="secret-output" role="status">
+          <p className="settings-note">{issued.note}</p>
+          <code aria-label="one-time code">{issued.code}</code>
           <div className="inline-actions">
             <button
-              className="button secondary-button"
-              disabled={busy || !online}
-              onClick={() => download("ndjson")}
+              className="button button-small"
+              onClick={() => void copyWithToast(issued.code, "code copied")}
+              type="button"
             >
-              export library
+              copy code
             </button>
-            <button className="text-action" disabled={busy || !online} onClick={() => download("html")}>
-              bookmarks HTML
+            <button className="button button-secondary button-small" onClick={reset} type="button">
+              done
             </button>
           </div>
-          <label className="field">
-            <span>import a URL Keep .ndjson file · skip existing URLs</span>
-            <input
-              type="file"
-              accept=".ndjson"
-              disabled={busy || !online}
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                e.target.value = "";
-                if (file)
-                  void run(async () => {
-                    try {
-                      return await importLibrary(auth.client, file, status);
-                    } finally {
-                      await refresh(true);
-                    }
-                  });
-              }}
-            />
-          </label>
-          <span role="status" className="muted settings-note">
-            {message}
-          </span>
         </div>
-      </section>
-    </>
+      ) : null}
+    </Section>
   );
 }
 
-export function Connection() {
-  return (
-    <div className="settings-section-body">
-      <p className="settings-note">
-        Enter this server in URL Keep on iPhone or in the Chrome extension.
-      </p>
-      <strong className="server-name">{location.origin}</strong>
-      {location.protocol === "https:" ? (
-        <details>
-          <summary>show setup QR code</summary>
-          <QRCodeSVG value={location.origin} size={152} marginSize={4} title="Server URL" />
-        </details>
-      ) : (
-        <p className="muted settings-note">
-          Use an HTTPS address reachable by your phone to connect iPhone sharing.
-        </p>
-      )}
-      <p className="muted settings-note">
-        Safari and Chrome can send the loaded page, including personalized text, to this server. Its
-        operator can read saved articles.
-      </p>
-    </div>
-  );
-}
-
-export function AccountActions() {
-  const { user, client, logout } = useAuth();
+function DeleteAccountDialog({ onClose }: { onClose: () => void }) {
+  const { client, logout } = useAuth();
   const { online } = useOffline();
-  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [kind, setKind] = useState<"invite" | "recover">("invite");
-  const [code, setCode] = useState("");
-  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const onSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    setError("");
+    setBusy(true);
+    try {
+      await client.deleteAccount(password);
+      await logout();
+    } catch (caught) {
+      haptic("error");
+      setError(formatError(caught, "Couldn’t delete the account."));
+      setBusy(false);
+    }
+  };
+
   return (
-    <section className="profile-section">
-      <h2 className="section-title">{user?.owner ? "manage access" : "delete account"}</h2>
-      <div className="settings-section-body">
-        {user?.owner ? (
-          <form
-            className="stack"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setCode("");
-              setNotice("");
-              try {
-                const result = await client.issueCode(email, kind);
-                setCode(result.code);
-                setNotice(
-                  `Give this code privately to ${email}. Expires ${new Date(result.expires_at).toLocaleString()}.`,
-                );
-              } catch (error) {
-                setNotice(formatError(error, "Couldn’t create a code."));
-              }
-            }}
-          >
-            <label className="field">
-              <span>one-time code</span>
-              <select
-                value={kind}
-                onChange={(e) => {
-                  setKind(e.target.value === "invite" ? "invite" : "recover");
-                  setCode("");
-                  setNotice("");
-                }}
-              >
-                <option value="invite">invite a new member</option>
-                <option value="recover">reset a member’s password</option>
-              </select>
-            </label>
-            <input
-              aria-label="member email"
-              type="email"
-              required
-              value={email}
-              placeholder="member email"
-              onChange={(e) => {
-                setEmail(e.target.value);
-                setCode("");
-                setNotice("");
-              }}
-            />
-            <button className="button secondary-button" disabled={!online}>
-              create code
-            </button>
-            {code && (
-              <>
-                <input
-                  readOnly
-                  aria-label="one-time code"
-                  value={code}
-                  onFocus={(e) => e.target.select()}
-                />
-                <button
-                  type="button"
-                  className="text-action"
-                  onClick={() => void copyToClipboard(code)}
-                >
-                  copy code
-                </button>
-              </>
-            )}
-          </form>
-        ) : (
-          <details>
-            <summary>permanently delete my library</summary>
-            <form
-              className="stack settings-form"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!confirm("Permanently delete your account, articles, shared links and recordings?"))
-                  return;
-                try {
-                  await client.deleteAccount(password);
-                  await logout();
-                } catch (error) {
-                  setNotice(formatError(error, "Couldn’t delete the account."));
-                }
-              }}
-            >
-              <input
-                required
-                type="password"
-                autoComplete="current-password"
-                placeholder="confirm password"
-                aria-label="confirm password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-              />
-              <button className="button" disabled={!online}>
-                delete my account
-              </button>
-            </form>
-          </details>
-        )}
-        {notice && (
-          <p className="settings-note" role="status">
-            {notice}
+    <Dialog busy={busy} onClose={onClose} placement="top" title="delete account?">
+      <form className="stack" onSubmit={onSubmit}>
+        <p>
+          This permanently deletes your account, saved articles, shared links and recordings. It
+          can’t be undone.
+        </p>
+        <PasswordField
+          autoComplete="current-password"
+          data-autofocus
+          label="confirm your password"
+          onChange={(event) => setPassword(event.target.value)}
+          required
+          value={password}
+        />
+        {error ? (
+          <p className="error" role="alert">
+            {error}
           </p>
-        )}
+        ) : null}
+        <div className="dialog-actions">
+          <button className="button button-secondary" disabled={busy} onClick={onClose} type="button">
+            cancel
+          </button>
+          <button className="button button-danger" disabled={!online || busy || !password} type="submit">
+            {busy ? "deleting…" : "delete my account"}
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+export function DeleteAccount() {
+  const { online } = useOffline();
+  const [confirming, setConfirming] = useState(false);
+  return (
+    <Section
+      info="Permanently removes your account, saved articles, shared links and recordings from this server."
+      title="delete account"
+    >
+      <div>
+        <button
+          className="button button-secondary button-small"
+          data-haptic="warning"
+          disabled={!online}
+          onClick={() => setConfirming(true)}
+          type="button"
+        >
+          delete my account…
+        </button>
       </div>
-    </section>
+      {confirming ? <DeleteAccountDialog onClose={() => setConfirming(false)} /> : null}
+    </Section>
   );
 }

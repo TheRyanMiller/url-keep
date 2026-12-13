@@ -1,12 +1,17 @@
 import { PASSWORD_MIN_LENGTH } from "@url-keep/shared";
 import { Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { useLayoutEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { haptic, installHaptics } from "./haptics";
 import { AuthProvider, OfflineProvider, useAuth } from "./session";
-import { BrandLogo, StandaloneControls, formatError } from "./ui";
+import { useTheme } from "./theme";
+import { Toaster } from "./toast";
+import { BrandLogo, PasswordField, StandaloneControls, formatError } from "./ui";
 import { Library } from "./Library";
-import { SavePage } from "./SavePage";
 import { ReaderPage, PublicSharePage } from "./Reader";
 import { SettingsPage } from "./settings/SettingsPage";
+
+// The list and its add-url dialog are one screen at three addresses.
+const libraryPaths = ["/", "/add", "/save"];
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const auth = useAuth();
@@ -51,21 +56,24 @@ function LoginPage() {
       auth.setSession(response.user);
       navigate(redirect, { replace: true });
     } catch (caught) {
+      haptic("error");
       setBusy(false);
       setError(formatError(caught, "login failed"));
     }
   };
 
   return (
-    <div className="page narrow login-page">
-      <header className="page-header standalone-header">
+    <div className="page login-page">
+      <header className="page-header">
         <BrandLogo />
         <StandaloneControls />
       </header>
       <form className="stack" onSubmit={onSubmit}>
+        <h1 className="page-title">
+          {setup ? "create owner account" : usingCode ? "use a code" : "sign in"}
+        </h1>
         {usingCode && (
           <>
-            <h1 className="page-title">{setup ? "create owner account" : "use a code"}</h1>
             <p className="muted">
               {setup
                 ? "Enter the one-time code shown in your server terminal. Run ./url-keep setup for a new code."
@@ -74,12 +82,15 @@ function LoginPage() {
             <label className="field">
               <span>{setup ? "setup code" : "one-time code"}</span>
               <input
+                autoCapitalize="none"
                 autoComplete="one-time-code"
-                type="password"
-                required
+                autoCorrect="off"
                 minLength={16}
-                value={code}
                 onChange={(e) => setCode(e.target.value)}
+                required
+                spellCheck={false}
+                type="password"
+                value={code}
               />
             </label>
           </>
@@ -87,28 +98,33 @@ function LoginPage() {
         <label className="field">
           <span>email</span>
           <input
+            autoCapitalize="none"
             autoComplete="email"
-            required
+            autoCorrect="off"
             name="email"
+            onChange={(event) => setEmail(event.target.value)}
+            required
+            spellCheck={false}
             type="email"
             value={email}
-            onChange={(event) => setEmail(event.target.value)}
           />
         </label>
-        <label className="field">
-          <span>password</span>
-          <input
-            autoComplete={usingCode ? "new-password" : "current-password"}
-            minLength={usingCode ? PASSWORD_MIN_LENGTH : 1}
-            placeholder={usingCode ? `at least ${PASSWORD_MIN_LENGTH} characters` : undefined}
-            required
-            name="password"
-            type="password"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-          />
-        </label>
-        <button className="button" disabled={busy} type="submit">
+        <PasswordField
+          autoComplete={usingCode ? "new-password" : "current-password"}
+          label={usingCode ? "new password" : "password"}
+          minLength={usingCode ? PASSWORD_MIN_LENGTH : 1}
+          name="password"
+          onChange={(event) => setPassword(event.target.value)}
+          placeholder={usingCode ? `at least ${PASSWORD_MIN_LENGTH} characters` : undefined}
+          required
+          value={password}
+        />
+        {error ? (
+          <p role="alert" className="error">
+            {error}
+          </p>
+        ) : null}
+        <button className="button button-block" data-haptic="light" disabled={busy} type="submit">
           {busy
             ? "signing in…"
             : setup
@@ -130,53 +146,36 @@ function LoginPage() {
             {usingCode ? "back to sign in" : "use an invitation or recovery code"}
           </button>
         )}
-        {error ? (
-          <p role="alert" className="error">
-            {error}
-          </p>
-        ) : null}
       </form>
     </div>
   );
 }
 
 function AppRoutes() {
-  const location = useLocation();
+  const { pathname } = useLocation();
+  const previous = useRef(pathname);
 
   useLayoutEffect(() => {
-    window.scrollTo(0, 0);
-    if (!/^\/(?:read|s)\//.test(location.pathname)) {
-      delete document.documentElement.dataset.readerTheme;
-    }
-  }, [location.pathname]);
+    const withinLibrary =
+      libraryPaths.includes(previous.current) && libraryPaths.includes(pathname);
+    if (!withinLibrary) window.scrollTo(0, 0);
+    previous.current = pathname;
+  }, [pathname]);
 
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route
-        path="/"
         element={
           <RequireAuth>
             <Library />
           </RequireAuth>
         }
-      />
-      <Route
-        path="/add"
-        element={
-          <RequireAuth>
-            <SavePage />
-          </RequireAuth>
-        }
-      />
-      <Route
-        path="/save"
-        element={
-          <RequireAuth>
-            <SavePage shared />
-          </RequireAuth>
-        }
-      />
+      >
+        {libraryPaths.map((path) => (
+          <Route key={path} path={path} element={null} />
+        ))}
+      </Route>
       <Route
         path="/read/:id"
         element={
@@ -200,11 +199,18 @@ function AppRoutes() {
 }
 
 export function App() {
+  // Keeps the page in step with the saved theme and the system setting.
+  useTheme();
+  useEffect(() => installHaptics(), []);
+
   return (
-    <AuthProvider>
-      <OfflineProvider>
-        <AppRoutes />
-      </OfflineProvider>
-    </AuthProvider>
+    <>
+      <AuthProvider>
+        <OfflineProvider>
+          <AppRoutes />
+        </OfflineProvider>
+      </AuthProvider>
+      <Toaster />
+    </>
   );
 }

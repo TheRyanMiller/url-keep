@@ -1,9 +1,10 @@
 import { toReadableBookmarkUrl, type Bookmark } from "@url-keep/shared";
-import { Link2, Share2, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Link2, Share2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { haptic } from "./haptics";
 import { shareLink } from "./pwa";
 import { useAuth, useOffline } from "./session";
-import { copyToClipboard, formatError } from "./ui";
+import { Dialog, copyToClipboard, formatError } from "./ui";
 
 export function ShareDialog({
   bookmark,
@@ -16,7 +17,6 @@ export function ShareDialog({
 }) {
   const { client, instance } = useAuth();
   const { online } = useOffline();
-  const dialog = useRef<HTMLDialogElement>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [status, setStatus] = useState("");
   const [loading, setLoading] = useState(true);
@@ -27,12 +27,6 @@ export function ShareDialog({
     instance.capabilities.public_sharing &&
     online &&
     bookmark.extraction_status === "complete";
-
-  useEffect(() => {
-    const element = dialog.current!;
-    element.showModal();
-    return () => element.close();
-  }, []);
 
   useEffect(() => {
     if (!canPublish) return;
@@ -67,7 +61,9 @@ export function ShareDialog({
         setUrl(null);
         setStatus("public link revoked");
       }
+      haptic("success");
     } catch (caught) {
+      haptic("error");
       setStatus(formatError(caught, "couldn’t update reader link"));
     } finally {
       setBusy(false);
@@ -81,35 +77,31 @@ export function ShareDialog({
         navigator.share?.bind(navigator),
         copyToClipboard,
       );
-      if (result === "copied") setStatus("link copied");
+      if (result === "copied") {
+        haptic("success");
+        setStatus("link copied");
+      }
     } catch {
+      haptic("error");
       setStatus("couldn’t share link");
     }
   }
 
   const verb = typeof navigator.share === "function" ? "share" : "copy";
   return (
-    <dialog
-      ref={dialog}
-      className="confirm-dialog share-dialog"
-      aria-labelledby="share-title"
-      onCancel={(event) => {
-        event.preventDefault();
-        if (!busy) onClose();
-      }}
-    >
-      <div className="row-between">
-        <h2 id="share-title">share</h2>
-        <button className="icon-action" aria-label="close" disabled={busy} onClick={onClose}>
-          <X size={17} />
-        </button>
-      </div>
+    <Dialog busy={busy} className="share-dialog" onClose={onClose} title="share">
       <p>{bookmark.title}</p>
-      <button className="button" onClick={() => void send(toReadableBookmarkUrl(bookmark.url))}>
-        <Link2 size={15} /> {verb} original link
+      <button
+        className="button button-block"
+        data-autofocus
+        data-haptic="light"
+        onClick={() => void send(toReadableBookmarkUrl(bookmark.url))}
+        type="button"
+      >
+        <Link2 aria-hidden="true" size={15} /> {verb} original link
       </button>
       {canPublish && (
-        <section className="public-link">
+        <section className="dialog-section">
           <h3>public reader link</h3>
           <p className="muted">
             Anyone with this link can read your saved copy, including subscriber-only text.
@@ -126,33 +118,40 @@ export function ShareDialog({
               />
               <div className="inline-actions">
                 <button
-                  className="button secondary-button"
+                  className="button button-secondary"
+                  data-haptic="light"
                   disabled={busy}
                   onClick={() => void send(url)}
+                  type="button"
                 >
-                  <Share2 size={15} /> {verb} reader link
+                  <Share2 aria-hidden="true" size={15} /> {verb} reader link
                 </button>
-                <button className="text-action" disabled={busy} onClick={() => void publish(false)}>
+                <button
+                  className="text-action"
+                  disabled={busy}
+                  onClick={() => void publish(false)}
+                  type="button"
+                >
                   revoke
                 </button>
               </div>
             </>
           ) : (
             <button
-              className="button secondary-button"
+              className="button button-secondary"
+              data-haptic="light"
               disabled={busy}
               onClick={() => void publish(true)}
+              type="button"
             >
               {busy ? "updating…" : "create public link"}
             </button>
           )}
         </section>
       )}
-      {status && (
-        <div className="muted" role="status">
-          {status}
-        </div>
-      )}
-    </dialog>
+      <div className="muted" role="status">
+        {status}
+      </div>
+    </Dialog>
   );
 }

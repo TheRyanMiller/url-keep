@@ -7,32 +7,52 @@ import {
   type PublicShareArticle,
 } from "@url-keep/shared";
 import { ArrowLeft, ArrowUpRight, Moon, Share2, Sun } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { sanitizeArticleHtml } from "./article-sanitize";
-import { lazy, Suspense } from "react";
+import { ReaderDockContext } from "./audio/dock";
+import type { OfflineArticle } from "./offline/db";
+import { shareLink } from "./pwa";
+import { currentScrollRatio, getReadingPosition, saveReadingPosition } from "./reading-position";
+import { API_ORIGIN, useAuth, useOffline } from "./session";
+import { ShareDialog } from "./ShareDialog";
+import { useTheme } from "./theme";
+import { toast } from "./toast";
+import {
+  BrandLogo,
+  Segmented,
+  copyToClipboard,
+  estimateReadMinutes,
+  formatError,
+  getDomain,
+  useDismiss,
+} from "./ui";
+
 const ArticleAudio = lazy(() =>
   import("./audio/ArticleAudio").then((mod) => ({ default: mod.ArticleAudio })),
 );
-import type { OfflineArticle } from "./offline/db";
-import { API_ORIGIN, useAuth, useOffline } from "./session";
-import { copyToClipboard, estimateReadMinutes, formatError, getDomain } from "./ui";
-import { shareLink } from "./pwa";
-import { ShareDialog } from "./ShareDialog";
 
 const READER_TEXT_SIZE_KEY = "url_keep_reader_text_size";
-const READER_THEME_KEY = "url_keep_reader_theme";
+const POSITION_SAVE_DELAY_MS = 400;
 type ReaderTextSize = "s" | "m" | "l";
-type ReaderTheme = "light" | "dark";
 
 type ReaderLocationState = {
   from?: string;
 };
 
-const READER_TEXT_SIZE_OPTIONS: Array<{ label: string; value: ReaderTextSize }> = [
-  { label: "S", value: "s" },
-  { label: "M", value: "m" },
-  { label: "L", value: "l" },
+const READER_TEXT_SIZE_OPTIONS: Array<{ label: string; name: string; value: ReaderTextSize }> = [
+  { label: "S", name: "S text size", value: "s" },
+  { label: "M", name: "M text size", value: "m" },
+  { label: "L", name: "L text size", value: "l" },
 ];
 
 function readStoredReaderTextSize(): ReaderTextSize {
@@ -47,22 +67,6 @@ function readStoredReaderTextSize(): ReaderTextSize {
 function writeStoredReaderTextSize(value: ReaderTextSize) {
   try {
     window.localStorage.setItem(READER_TEXT_SIZE_KEY, value);
-  } catch {
-    // Ignore storage errors and keep the in-memory preference.
-  }
-}
-
-function readStoredReaderTheme(): ReaderTheme {
-  try {
-    return window.localStorage.getItem(READER_THEME_KEY) === "dark" ? "dark" : "light";
-  } catch {
-    return "light";
-  }
-}
-
-function writeStoredReaderTheme(value: ReaderTheme) {
-  try {
-    window.localStorage.setItem(READER_THEME_KEY, value);
   } catch {
     // Ignore storage errors and keep the in-memory preference.
   }
@@ -194,62 +198,18 @@ export function ReaderDocument({
   };
   audioControl?: ReactNode;
 }) {
+  const { theme, setPreference } = useTheme();
   const [textSize, setTextSize] = useState<ReaderTextSize>(() => readStoredReaderTextSize());
-  const [theme, setTheme] = useState<ReaderTheme>(() => readStoredReaderTheme());
   const [preferencesMenuOpen, setPreferencesMenuOpen] = useState(false);
+  const [dock, setDock] = useState<HTMLElement | null>(null);
   const preferencesControlRef = useRef<HTMLSpanElement | null>(null);
+  const otherTheme = theme === "light" ? "dark" : "light";
 
   useEffect(() => {
     writeStoredReaderTextSize(textSize);
   }, [textSize]);
 
-  useEffect(() => {
-    writeStoredReaderTheme(theme);
-  }, [theme]);
-
-  useLayoutEffect(() => {
-    const root = document.documentElement;
-    root.dataset.readerTheme = theme;
-    const themeColor = document.querySelector('meta[name="theme-color"]');
-    themeColor?.setAttribute("content", theme === "dark" ? "#111111" : "#ffffff");
-
-    return () => {
-      delete root.dataset.readerTheme;
-      themeColor?.setAttribute("content", "#ffffff");
-    };
-  }, [theme]);
-
-  useEffect(() => {
-    if (!preferencesMenuOpen) {
-      return;
-    }
-
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target;
-      if (!(target instanceof Node)) {
-        return;
-      }
-
-      if (preferencesControlRef.current?.contains(target)) {
-        return;
-      }
-
-      setPreferencesMenuOpen(false);
-    };
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setPreferencesMenuOpen(false);
-      }
-    };
-
-    document.addEventListener("pointerdown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [preferencesMenuOpen]);
+  useDismiss(preferencesMenuOpen, preferencesControlRef, () => setPreferencesMenuOpen(false));
 
   const html = useMemo(
     () => (contentHtml ? sanitizeArticleHtml(contentHtml, API_ORIGIN) : null),
@@ -269,16 +229,18 @@ export function ReaderDocument({
     () => Boolean(imageUrl && html && !articleContainsImage(html, imageUrl, sourceUrl)),
     [html, imageUrl, sourceUrl],
   );
+  const readable = extractionStatus === "complete" && Boolean(html);
 
   return (
-    <>
+    <ReaderDockContext.Provider value={dock}>
       <header className="page-header reader-page-header">
         <span className="reader-page-leading">{header}</span>
         <span aria-label="Reader controls" className="reader-toolbar" role="toolbar">
           {shareAction ? (
             <button
               aria-label={shareAction.busy ? "Sharing article" : "Share article"}
-              className="reader-toolbar-action"
+              className="icon-button icon-button-outline"
+              data-haptic="light"
               disabled={shareAction.busy}
               onClick={shareAction.onClick}
               title={shareAction.busy ? "Sharing" : "Share"}
@@ -292,7 +254,8 @@ export function ReaderDocument({
             <button
               aria-expanded={preferencesMenuOpen}
               aria-label="Reading preferences"
-              className="reader-toolbar-action reader-preferences-trigger"
+              className="icon-button icon-button-outline reader-preferences-trigger"
+              data-haptic="light"
               onClick={() => setPreferencesMenuOpen((open) => !open)}
               title="Reading preferences"
               type="button"
@@ -301,32 +264,25 @@ export function ReaderDocument({
             </button>
             {preferencesMenuOpen ? (
               <span aria-label="Reading preferences" className="reader-preferences-menu" role="group">
-                <span aria-label="Text size" className="reader-preferences-options" role="group">
-                  {READER_TEXT_SIZE_OPTIONS.map((option) => (
-                    <button
-                      aria-label={`${option.label} text size`}
-                      aria-pressed={textSize === option.value}
-                      className={`reader-preference-option${textSize === option.value ? " is-active" : ""}`}
-                      key={option.value}
-                      onClick={() => setTextSize(option.value)}
-                      type="button"
-                    >
-                      {option.label}
-                    </button>
-                  ))}
-                </span>
+                <Segmented
+                  label="Text size"
+                  onChange={setTextSize}
+                  options={READER_TEXT_SIZE_OPTIONS}
+                  value={textSize}
+                />
                 <span aria-hidden="true" className="reader-preferences-divider" />
                 <button
-                  aria-label={`Switch to ${theme === "light" ? "dark" : "light"} reader theme`}
-                  className="reader-preference-option"
-                  onClick={() => setTheme((current) => (current === "light" ? "dark" : "light"))}
-                  title={`Switch to ${theme === "light" ? "dark" : "light"} theme`}
+                  aria-label={`Switch to ${otherTheme} theme`}
+                  className="icon-button"
+                  data-haptic="selection"
+                  onClick={() => setPreference(otherTheme)}
+                  title={`Switch to ${otherTheme} theme`}
                   type="button"
                 >
                   {theme === "light" ? (
-                    <Moon aria-hidden="true" size={14} strokeWidth={1.8} />
+                    <Moon aria-hidden="true" size={15} strokeWidth={1.8} />
                   ) : (
-                    <Sun aria-hidden="true" size={14} strokeWidth={1.8} />
+                    <Sun aria-hidden="true" size={15} strokeWidth={1.8} />
                   )}
                 </button>
               </span>
@@ -335,7 +291,7 @@ export function ReaderDocument({
           {sourceAvailable ? (
             <a
               aria-label="Read on web"
-              className="reader-toolbar-action"
+              className="icon-button icon-button-outline"
               href={sourceHref}
               rel="noopener noreferrer"
               target="_blank"
@@ -347,13 +303,16 @@ export function ReaderDocument({
             <span
               aria-disabled="true"
               aria-label="Read on web unavailable offline"
-              className="reader-toolbar-action is-disabled"
+              className="icon-button icon-button-outline"
+              role="link"
               title="Unavailable offline"
             >
               <ArrowUpRight aria-hidden="true" size={16} strokeWidth={1.8} />
             </span>
           )}
         </span>
+        <div className="reader-dock" ref={setDock} />
+        {readable ? <span aria-hidden="true" className="reader-progress" /> : null}
       </header>
       <article className="reader-shell">
         <header className="reader-header">
@@ -380,11 +339,30 @@ export function ReaderDocument({
 
         {showLeadImage && imageUrl ? <ReaderLeadImage key={imageUrl} src={imageUrl} /> : null}
 
-        {extractionStatus === "complete" && html ? (
-          <div
-            className={`reader-content reader-content-size-${textSize}`}
-            dangerouslySetInnerHTML={{ __html: html }}
-          />
+        {readable && html ? (
+          <>
+            <div
+              className={`reader-content reader-content-size-${textSize}`}
+              dangerouslySetInnerHTML={{ __html: html }}
+            />
+            <footer className="reader-footer">
+              <button
+                className="text-action"
+                onClick={() => {
+                  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+                  window.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
+                }}
+                type="button"
+              >
+                back to top
+              </button>
+              {sourceAvailable ? (
+                <a className="text-action" href={sourceHref} rel="noopener noreferrer" target="_blank">
+                  read on web <ArrowUpRight aria-hidden="true" size={14} />
+                </a>
+              ) : null}
+            </footer>
+          </>
         ) : (
           <div className="reader-empty">
             <p>
@@ -398,7 +376,7 @@ export function ReaderDocument({
           </div>
         )}
       </article>
-    </>
+    </ReaderDockContext.Provider>
   );
 }
 
@@ -465,10 +443,40 @@ export function ReaderPage() {
     };
   }, [id, offline.initialized, offline.manager, offline.online, offline.syncVersion]);
 
+  // Reopen an article where it was left. A layout effect, so the listener is gone
+  // before the next page resets the scroll position.
+  const readable = Boolean(bookmark && bookmark.id === id && article?.content_html);
+  useLayoutEffect(() => {
+    if (!id || !readable) return;
+    const stored = location.hash ? null : getReadingPosition(id);
+    if (stored !== null) {
+      const range = document.documentElement.scrollHeight - window.innerHeight;
+      window.scrollTo(0, Math.round(stored * range));
+    }
+    let latest: number | null = null;
+    let timer = 0;
+    const persist = () => {
+      timer = 0;
+      if (latest !== null) saveReadingPosition(id, latest);
+    };
+    const onScroll = () => {
+      latest = currentScrollRatio();
+      if (!timer) timer = window.setTimeout(persist, POSITION_SAVE_DELAY_MS);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("pagehide", persist);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("pagehide", persist);
+      window.clearTimeout(timer);
+      persist();
+    };
+  }, [id, readable]);
+
   const back = (
     <Link
       aria-label="Back to reading list"
-      className="reader-back-link"
+      className="icon-button reader-back-link"
       to={state?.from ?? "/"}
       onClick={(event) => {
         if (
@@ -492,7 +500,7 @@ export function ReaderPage() {
       {(loading || error) && (
         <>
           <header className="page-header reader-page-header">{back}</header>
-          <p role={error ? "alert" : "status"} className="muted">
+          <p role={error ? "alert" : "status"} className={error ? "error reader-status" : "muted reader-status"}>
             {error ?? "loading article…"}
           </p>
         </>
@@ -532,7 +540,7 @@ export function ReaderPage() {
           header={
             <>
               {back}
-              {!offline.online ? <span className="offline-badge">offline</span> : null}
+              {!offline.online ? <span className="badge">offline</span> : null}
             </>
           }
           imageUrl={bookmark.image_url}
@@ -544,7 +552,10 @@ export function ReaderPage() {
           siteName={bookmark.site_name}
           sourceAvailable={offline.online}
           sourceUrl={bookmark.url}
-          title={article?.title ?? bookmark.title}
+          // A title the reader typed wins over the one found on the page.
+          title={
+            bookmark.title_source === "user" ? bookmark.title : (article?.title ?? bookmark.title)
+          }
           wordCount={article?.word_count}
         />
       ) : null}
@@ -558,14 +569,7 @@ export function PublicSharePage() {
   const [article, setArticle] = useState<(PublicShareArticle & { content_html: string }) | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [notice, setNotice] = useState<{ id: number; message: string } | null>(null);
   const [shareBusy, setShareBusy] = useState(false);
-
-  useEffect(() => {
-    if (!notice) return;
-    const timeoutId = window.setTimeout(() => setNotice(null), 2800);
-    return () => window.clearTimeout(timeoutId);
-  }, [notice]);
 
   useEffect(() => {
     let active = true;
@@ -624,11 +628,9 @@ export function PublicSharePage() {
         navigator.share?.bind(navigator),
         copyToClipboard,
       );
-      if (result === "copied") {
-        setNotice({ id: Date.now(), message: "link copied" });
-      }
+      if (result === "copied") toast("link copied");
     } catch {
-      setNotice({ id: Date.now(), message: "could not share link" });
+      toast.error("couldn’t share link");
     } finally {
       setShareBusy(false);
     }
@@ -636,23 +638,22 @@ export function PublicSharePage() {
 
   return (
     <div aria-busy={loading} className="page reader-page">
-      {notice ? (
-        <div aria-live="polite" className="app-notice" role="status">
-          {notice.message}
-        </div>
-      ) : null}
-      {error ? <p className="error">{error}</p> : null}
-      {loading && (
-        <p className="muted" role="status">
-          loading article…
-        </p>
+      {(loading || error) && (
+        <>
+          <header className="page-header reader-page-header">
+            <BrandLogo />
+          </header>
+          <p role={error ? "alert" : "status"} className={error ? "error reader-status" : "muted reader-status"}>
+            {error ?? "loading article…"}
+          </p>
+        </>
       )}
       {article ? (
         <ReaderDocument
           author={article.author}
           contentHtml={article.content_html}
           extractionStatus="complete"
-          header={<span className="reader-page-label">url-keep</span>}
+          header={<BrandLogo />}
           imageUrl={article.image_url}
           publishedDate={article.published_date}
           shareAction={{

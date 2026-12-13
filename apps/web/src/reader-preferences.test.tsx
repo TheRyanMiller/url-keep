@@ -18,12 +18,12 @@ function renderReader() {
 
 beforeEach(() => {
   localStorage.clear();
-  delete document.documentElement.dataset.readerTheme;
+  delete document.documentElement.dataset.theme;
 });
 
 afterEach(() => {
   cleanup();
-  delete document.documentElement.dataset.readerTheme;
+  delete document.documentElement.dataset.theme;
 });
 
 describe("reader preferences", () => {
@@ -36,14 +36,14 @@ describe("reader preferences", () => {
       "aria-pressed",
       "true",
     );
-    expect(screen.getByRole("button", { name: "Switch to dark reader theme" })).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Switch to light reader theme" }))
+    expect(screen.getByRole("button", { name: "Switch to dark theme" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Switch to light theme" }))
       .not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Switch to dark reader theme" }));
-    expect(document.documentElement.dataset.readerTheme).toBe("dark");
-    expect(localStorage.getItem("url_keep_reader_theme")).toBe("dark");
-    expect(screen.getByRole("button", { name: "Switch to light reader theme" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Switch to dark theme" }));
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(localStorage.getItem("url_keep_theme")).toBe("dark");
+    expect(screen.getByRole("button", { name: "Switch to light theme" })).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "L text size" }));
     expect(localStorage.getItem("url_keep_reader_text_size")).toBe("l");
@@ -54,13 +54,14 @@ describe("reader preferences", () => {
     expect(screen.queryByRole("group", { name: "Reading preferences" })).not.toBeInTheDocument();
   });
 
-  it("restores the application theme when the reader closes", () => {
+  it("keeps the chosen theme for the whole app after the reader closes", () => {
     const reader = renderReader();
     fireEvent.click(screen.getByRole("button", { name: "Reading preferences" }));
-    fireEvent.click(screen.getByRole("button", { name: "Switch to dark reader theme" }));
+    fireEvent.click(screen.getByRole("button", { name: "Switch to dark theme" }));
 
     reader.unmount();
 
-    expect(document.documentElement).not.toHaveAttribute("data-reader-theme");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(localStorage.getItem("url_keep_theme")).toBe("dark");
   });
 });

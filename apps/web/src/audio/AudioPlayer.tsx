@@ -1,6 +1,8 @@
 import { activeScope } from "../offline/db";
 import { Check, Pause, Play, RotateCcw, RotateCw, Volume2 } from "lucide-react";
-import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { useContext, useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
+import { ReaderDockContext } from "./dock";
 
 export const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 1.75, 2] as const;
 
@@ -334,8 +336,118 @@ export function AudioPlayer({
     }
   }, [currentTime, duration, playbackRate, playing]);
 
+  const dock = useContext(ReaderDockContext);
   const seekProgress = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
   const seekStyle = { "--audio-progress": `${seekProgress}%` } as CSSProperties;
+
+  const player = playerOpen ? (
+    <div aria-label="Article audio player" className="article-audio-player" id={playerId} role="group">
+      <span className="article-audio-transport">
+        <button
+          aria-label="Skip back 10 seconds"
+          className="icon-button article-audio-skip-button"
+          data-haptic="light"
+          disabled={duration <= 0}
+          onClick={() => skip(-10)}
+          type="button"
+        >
+          <RotateCcw aria-hidden="true" size={19} strokeWidth={1.8} />
+          <span aria-hidden="true" className="article-audio-skip-label">
+            10
+          </span>
+        </button>
+        <button
+          aria-label={playing ? "Pause article audio" : "Play article audio"}
+          className="icon-button"
+          data-haptic="light"
+          onClick={() => void togglePlayback()}
+          type="button"
+        >
+          {playing ? (
+            <Pause aria-hidden="true" size={17} strokeWidth={2} />
+          ) : (
+            <Play aria-hidden="true" size={17} strokeWidth={2} />
+          )}
+        </button>
+        <button
+          aria-label="Skip forward 10 seconds"
+          className="icon-button article-audio-skip-button"
+          data-haptic="light"
+          disabled={duration <= 0}
+          onClick={() => skip(10)}
+          type="button"
+        >
+          <RotateCw aria-hidden="true" size={19} strokeWidth={1.8} />
+          <span aria-hidden="true" className="article-audio-skip-label">
+            10
+          </span>
+        </button>
+      </span>
+      <span className="article-audio-timeline">
+        <span aria-hidden="true" className="article-audio-time">
+          {formatPlaybackTime(currentTime)}
+        </span>
+        <input
+          aria-label="Article audio position"
+          aria-valuetext={`${formatPlaybackTime(currentTime)} of ${formatPlaybackTime(duration)}`}
+          className="article-audio-seek"
+          disabled={duration <= 0}
+          max={duration > 0 ? duration : 0}
+          min="0"
+          onBlur={() => persistPosition(true)}
+          onChange={(event) => seek(Number(event.currentTarget.value))}
+          onPointerUp={() => persistPosition(true)}
+          step="0.1"
+          style={seekStyle}
+          type="range"
+          value={duration > 0 ? Math.min(currentTime, duration) : 0}
+        />
+        <span aria-hidden="true" className="article-audio-time article-audio-duration">
+          {formatPlaybackTime(duration)}
+        </span>
+      </span>
+      <span className="article-audio-speed-control" ref={speedControlRef}>
+        <button
+          aria-controls={speedMenuOpen ? speedOptionsId : undefined}
+          aria-expanded={speedMenuOpen}
+          aria-label={`Playback speed ${formatPlaybackRate(playbackRate)}`}
+          className="icon-button article-audio-speed-button"
+          onClick={() => setSpeedMenuOpen((open) => !open)}
+          ref={speedButtonRef}
+          type="button"
+        >
+          {formatPlaybackRate(playbackRate)}
+        </button>
+        {speedMenuOpen ? (
+          <span
+            aria-label="Playback speed"
+            className="menu article-audio-speed-menu"
+            id={speedOptionsId}
+            role="group"
+          >
+            {PLAYBACK_RATES.map((rate) => (
+              <button
+                aria-pressed={rate === playbackRate}
+                className="menu-item"
+                data-haptic="selection"
+                key={rate}
+                onClick={() => selectPlaybackRate(rate)}
+                type="button"
+              >
+                <span>{formatPlaybackRate(rate)}</span>
+                {rate === playbackRate ? <Check aria-hidden="true" size={13} strokeWidth={2} /> : null}
+              </button>
+            ))}
+          </span>
+        ) : null}
+      </span>
+      {message ? (
+        <span className="article-audio-playback-error" role="status">
+          {message}
+        </span>
+      ) : null}
+    </div>
+  ) : null;
 
   return (
     <span className="article-audio-control">
@@ -344,7 +456,8 @@ export function AudioPlayer({
         aria-expanded={playerOpen}
         aria-label={playerOpen ? "Hide article audio player" : "Play article audio"}
         aria-pressed={playerOpen}
-        className={`reader-toolbar-action${playerOpen ? "" : " article-audio-button-ready"}`}
+        className={`icon-button icon-button-outline${playerOpen ? "" : " article-audio-button-ready"}`}
+        data-haptic="light"
         onClick={togglePlayer}
         title={playerOpen ? "Hide audio player" : "Play article audio"}
         type="button"
@@ -380,117 +493,8 @@ export function AudioPlayer({
         ref={audioRef}
         src={audioUrl}
       />
-      {playerOpen ? (
-        <span
-          aria-label="Article audio player"
-          className="article-audio-overlay"
-          id={playerId}
-          role="group"
-        >
-          <span className="article-audio-transport">
-            <button
-              aria-label="Skip back 10 seconds"
-              className="article-audio-skip-button"
-              disabled={duration <= 0}
-              onClick={() => skip(-10)}
-              type="button"
-            >
-              <RotateCcw aria-hidden="true" size={19} strokeWidth={1.8} />
-              <span aria-hidden="true" className="article-audio-skip-label">
-                10
-              </span>
-            </button>
-            <button
-              aria-label={playing ? "Pause article audio" : "Play article audio"}
-              className="article-audio-play-button"
-              onClick={() => void togglePlayback()}
-              type="button"
-            >
-              {playing ? (
-                <Pause aria-hidden="true" size={16} strokeWidth={2} />
-              ) : (
-                <Play aria-hidden="true" size={16} strokeWidth={2} />
-              )}
-            </button>
-            <button
-              aria-label="Skip forward 10 seconds"
-              className="article-audio-skip-button"
-              disabled={duration <= 0}
-              onClick={() => skip(10)}
-              type="button"
-            >
-              <RotateCw aria-hidden="true" size={19} strokeWidth={1.8} />
-              <span aria-hidden="true" className="article-audio-skip-label">
-                10
-              </span>
-            </button>
-          </span>
-          <span className="article-audio-speed-control" ref={speedControlRef}>
-            <button
-              aria-controls={speedMenuOpen ? speedOptionsId : undefined}
-              aria-expanded={speedMenuOpen}
-              aria-label={`Playback speed ${formatPlaybackRate(playbackRate)}`}
-              className="article-audio-speed-button"
-              onClick={() => setSpeedMenuOpen((open) => !open)}
-              ref={speedButtonRef}
-              type="button"
-            >
-              {formatPlaybackRate(playbackRate)}
-            </button>
-            {speedMenuOpen ? (
-              <span
-                aria-label="Playback speed"
-                className="article-audio-speed-menu"
-                id={speedOptionsId}
-                role="group"
-              >
-                {PLAYBACK_RATES.map((rate) => (
-                  <button
-                    aria-pressed={rate === playbackRate}
-                    className="article-audio-speed-option"
-                    key={rate}
-                    onClick={() => selectPlaybackRate(rate)}
-                    type="button"
-                  >
-                    <span>{formatPlaybackRate(rate)}</span>
-                    {rate === playbackRate ? (
-                      <Check aria-hidden="true" size={13} strokeWidth={2} />
-                    ) : null}
-                  </button>
-                ))}
-              </span>
-            ) : null}
-          </span>
-          <span className="article-audio-timeline">
-            <span aria-hidden="true" className="article-audio-time">
-              {formatPlaybackTime(currentTime)}
-            </span>
-            <input
-              aria-label="Article audio position"
-              aria-valuetext={`${formatPlaybackTime(currentTime)} of ${formatPlaybackTime(duration)}`}
-              className="article-audio-seek"
-              disabled={duration <= 0}
-              max={duration > 0 ? duration : 0}
-              min="0"
-              onBlur={() => persistPosition(true)}
-              onChange={(event) => seek(Number(event.currentTarget.value))}
-              onPointerUp={() => persistPosition(true)}
-              step="0.1"
-              style={seekStyle}
-              type="range"
-              value={duration > 0 ? Math.min(currentTime, duration) : 0}
-            />
-            <span aria-hidden="true" className="article-audio-time article-audio-duration">
-              {formatPlaybackTime(duration)}
-            </span>
-          </span>
-          {message ? (
-            <span className="article-audio-playback-error" role="status">
-              {message}
-            </span>
-          ) : null}
-        </span>
-      ) : null}
+      {/* Docked under the reader header when there is one, inline otherwise. */}
+      {player && dock ? createPortal(player, dock) : player}
     </span>
   );
 }

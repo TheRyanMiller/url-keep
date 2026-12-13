@@ -25,11 +25,11 @@ export function ArticleAudio(props: AudioProps) {
           <button
             aria-busy="true"
             aria-label="Loading article audio"
-            className="reader-toolbar-action"
+            className="icon-button icon-button-outline"
             disabled
             type="button"
           >
-            <span aria-hidden="true" className="article-audio-spinner" />
+            <span aria-hidden="true" className="spinner" />
           </button>
           <span className="article-audio-label" role="status">
             Loading audio…
@@ -43,7 +43,7 @@ export function ArticleAudio(props: AudioProps) {
           {view.asset.retryable && online ? (
             <button
               aria-label="Retry loading article audio"
-              className="reader-toolbar-action"
+              className="icon-button icon-button-outline"
               onClick={() => void loadReadyAudio(view.summary, true)}
               title="Retry loading"
               type="button"
@@ -61,7 +61,8 @@ export function ArticleAudio(props: AudioProps) {
       <span className="article-audio-control">
         <button
           aria-label="Listen to article audio"
-          className="reader-toolbar-action article-audio-button-ready"
+          className="icon-button icon-button-outline article-audio-button-ready"
+          data-haptic="light"
           onClick={() => void loadReadyAudio(view.summary, true)}
           title="Listen"
           type="button"
@@ -79,11 +80,11 @@ export function ArticleAudio(props: AudioProps) {
         <button
           aria-busy="true"
           aria-label={view.kind === "pending" ? "Preparing article audio" : "Checking article audio"}
-          className="reader-toolbar-action"
+          className="icon-button icon-button-outline"
           disabled
           type="button"
         >
-          <span aria-hidden="true" className="article-audio-spinner" />
+          <span aria-hidden="true" className="spinner" />
         </button>
         <span className="article-audio-label" role="status">
           {view.kind === "pending" ? "Preparing audio…" : "Checking audio…"}
@@ -98,7 +99,7 @@ export function ArticleAudio(props: AudioProps) {
       <span className="article-audio-control">
         <button
           aria-label="Retry checking article audio"
-          className="reader-toolbar-action"
+          className="icon-button icon-button-outline"
           onClick={() => startStatusWork()}
           title="Retry checking article audio"
           type="button"
@@ -118,7 +119,7 @@ export function ArticleAudio(props: AudioProps) {
         {view.retryable && online ? (
           <button
             aria-label="Retry generating article audio"
-            className="reader-toolbar-action"
+            className="icon-button icon-button-outline"
             onClick={() => void requestNarration(view.retryMode === "retry")}
             title="Retry generating audio"
             type="button"
@@ -138,7 +139,8 @@ export function ArticleAudio(props: AudioProps) {
       {online ? (
         <button
           aria-label="Generate article audio"
-          className="reader-toolbar-action"
+          className="icon-button icon-button-outline"
+          data-haptic="light"
           onClick={() => void requestNarration(false)}
           title="Generate audio"
           type="button"

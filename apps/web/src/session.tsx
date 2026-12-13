@@ -11,6 +11,7 @@ import { useOnlineStatus } from "./hooks/useOnlineStatus";
 import { activeScope } from "./offline/db";
 import { SyncManager } from "./offline/sync";
 import { useAuth } from "./identity";
+import { setNotice } from "./toast";
 export { useAuth, AuthProvider } from "./identity";
 export const API_ORIGIN = location.origin;
 
@@ -40,7 +41,8 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
   const [initialized, setInitialized] = useState(false);
   const [syncVersion, setSyncVersion] = useState(0);
   const [syncFailed, setSyncFailed] = useState(false);
-  const [storageNotice, setStorageNotice] = useState<string | null>(null);
+  const [partial, setPartial] = useState(false);
+  const [blocked, setBlocked] = useState<string | null>(null);
 
   const key = "download-all:" + activeScope();
   const [full, changeFull] = useState(() => {
@@ -56,8 +58,7 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
     () =>
       new SyncManager(
         auth.client,
-        (partial) =>
-          setStorageNotice(partial ? "Some articles couldn’t download. Retry in settings." : null),
+        setPartial,
         full,
         (stored, total) => setCoverage({ stored, total }),
         audio,
@@ -92,9 +93,7 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
         .catch(() => {});
     }
     const onBlocked = (event: Event) => {
-      setStorageNotice(
-        (event as CustomEvent<string>).detail ?? "Close other URL Keep tabs, then reload.",
-      );
+      setBlocked((event as CustomEvent<string>).detail ?? "Close other URL Keep tabs, then reload.");
     };
     window.addEventListener("url-keep:database-blocked", onBlocked);
     return () => window.removeEventListener("url-keep:database-blocked", onBlocked);
@@ -133,6 +132,32 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
     };
   }, [refresh]);
 
+  // Lasting problems surface as notices with the one action that resolves them.
+  const signedIn = Boolean(auth.user);
+  useEffect(() => {
+    const retry = { label: "retry", run: () => void refresh() };
+    setNotice(
+      "sync",
+      syncFailed && signedIn && online ? { message: "couldn’t sync your list", action: retry } : null,
+    );
+    setNotice(
+      "downloads",
+      partial && signedIn && online
+        ? { message: "some articles couldn’t download", action: retry }
+        : null,
+    );
+    setNotice(
+      "storage",
+      blocked ? { message: blocked, action: { label: "reload", run: () => location.reload() } } : null,
+    );
+  }, [syncFailed, partial, blocked, signedIn, online, refresh]);
+  useEffect(
+    () => () => {
+      for (const key of ["sync", "downloads", "storage"]) setNotice(key, null);
+    },
+    [],
+  );
+
   const value = useMemo<OfflineState>(
     () => ({
       online,
@@ -148,21 +173,6 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
   );
 
   return (
-    <OfflineContext.Provider value={value}>
-      {syncFailed && auth.user && online ? (
-        <div className="sync-warning" role="alert">
-          couldn’t sync your list.{" "}
-          <button className="text-action" onClick={() => void refresh()}>
-            retry
-          </button>
-        </div>
-      ) : null}
-      {storageNotice ? (
-        <div className="app-notice" role="alert">
-          {storageNotice}
-        </div>
-      ) : null}
-      {children}
-    </OfflineContext.Provider>
+    <OfflineContext.Provider value={value}>{children}</OfflineContext.Provider>
   );
 }
