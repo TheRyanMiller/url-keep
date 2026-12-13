@@ -144,6 +144,46 @@ it("keeps the title when the provider's thumbnail and channel expire", async () 
   expect(store.db.all("SELECT * FROM video_metadata")).toEqual([]);
 });
 
+it("preserves saved fields when a partial provider result disappears", async () => {
+  const store = testDatabase();
+  const saved = { site_name: "Page channel", image_url: "https://cdn.example/poster.jpg" };
+  saveBookmark(store, "user-1", { url: watch, saved_via: "extension", ...saved });
+  await lookup(store, () => Response.json({ title: "Title only" })).run();
+  due(store);
+  await lookup(store, () => new Response(null, { status: 404 })).run();
+  expect(store.getBookmarkByNormalizedUrl("user-1", watch)).toMatchObject({
+    title: "Title only",
+    siteName: saved.site_name,
+    imageUrl: saved.image_url,
+  });
+});
+
+it("falls back to saved metadata and refreshes the manifest when provider fields expire", async () => {
+  const store = testDatabase();
+  saveBookmark(store, "user-1", { url: watch, saved_via: "extension", site_name: "From page" });
+  await lookup(store, found).run();
+  const manifest = () => store.listManifest("user-1", { limit: 1 }).items[0].bookmark;
+  expect(manifest()).toMatchObject({ siteName: "Channel", imageUrl: expect.stringContaining("ytimg") });
+  const revision = store.getSyncRevision("user-1");
+  store.db.run("UPDATE video_metadata SET next_at=0,expires_at=1");
+  await lookup(store, () => new Response(null, { status: 503 })).run();
+  expect(manifest()).toMatchObject({ siteName: "From page", imageUrl: null });
+  expect(store.getSyncRevision("user-1")).toBeGreaterThan(revision);
+});
+
+it("can fill saved fields on a second save while provider metadata is visible", async () => {
+  const store = testDatabase();
+  saveBookmark(store, "user-1", { url: watch, saved_via: "web" });
+  await lookup(store, found).run();
+  saveBookmark(store, "user-1", { url: short, saved_via: "extension", site_name: "From page" });
+  due(store);
+  await lookup(store, () => new Response(null, { status: 404 })).run();
+  expect(store.getBookmarkByNormalizedUrl("user-1", watch)).toMatchObject({
+    siteName: "From page",
+    imageUrl: null,
+  });
+});
+
 it("leaves ordinary articles on a video provider’s site readable", () => {
   const store = testDatabase();
   const url = "https://www.loom.com/blog/remote-work";

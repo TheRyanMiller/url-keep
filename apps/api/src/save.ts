@@ -28,6 +28,7 @@ export function saveBookmark(store: Store, userId: string, parsed: CreateBookmar
   let existing = store.getBookmarkByNormalizedUrl(userId, normalizedUrl);
   const trimmedTitle = isHackmdRawMarkdownUrl(parsed.url) ? undefined : parsed.title?.trim();
   const classification = classifyBookmarkUrl(normalizedUrl);
+  const siteName = parsed.site_name?.trim() || null;
 
   if (!existing) {
     const title = trimmedTitle || deriveFallbackTitle(normalizedUrl);
@@ -41,7 +42,7 @@ export function saveBookmark(store: Store, userId: string, parsed: CreateBookmar
       title,
       titleSource,
       imageUrl,
-      siteName: parsed.site_name?.trim() || null,
+      siteName,
       savedVia: parsed.saved_via,
       createdAt: now,
       updatedAt: now,
@@ -64,30 +65,18 @@ export function saveBookmark(store: Store, userId: string, parsed: CreateBookmar
   const existingContent = store.getArticleContentByBookmarkId(userId, existing.id);
   if (existingContent?.extractionStatus === "complete" && classification.bucket === "videos")
     return { bookmark: existing, content: existingContent, created: false };
-  const nextBookmark = { ...existing, bucket: classification.bucket };
-
-  if (existing.titleSource === "fallback" && trimmedTitle) {
-    nextBookmark.title = trimmedTitle;
-    nextBookmark.titleSource = "client";
-  }
-
-  if (!existing.imageUrl && imageUrl) {
-    nextBookmark.imageUrl = imageUrl;
-  }
-
-  if (!existing.siteName && parsed.site_name?.trim()) {
-    nextBookmark.siteName = parsed.site_name.trim();
-  }
-
-  if (
-    nextBookmark.bucket !== existing.bucket ||
-    nextBookmark.titleSource !== existing.titleSource ||
-    nextBookmark.imageUrl !== existing.imageUrl ||
-    nextBookmark.siteName !== existing.siteName
-  ) {
-    nextBookmark.updatedAt = now;
-    store.mergeBookmark(nextBookmark);
-  }
+  // Supply only the page's own fields. Displayed metadata can include temporary
+  // provider results that must never be copied onto the underlying bookmark.
+  const nextBookmark = {
+    ...existing,
+    bucket: classification.bucket,
+    title: trimmedTitle || existing.title,
+    titleSource: trimmedTitle ? "client" : existing.titleSource,
+    imageUrl,
+    siteName,
+    updatedAt: now,
+  } as const;
+  store.mergeBookmark(nextBookmark);
   if (classification.autoExtract && existingContent?.extractionStatus !== "complete")
     store.ensureJob(nextBookmark);
   return {

@@ -134,7 +134,7 @@ export async function enrichVideo(db: Database, request: typeof fetch, signal: A
   const now = Date.now();
   // Only what a lookup filled in has an expiry. What the save itself carried is not touched.
   const forget = () => {
-    db.run("UPDATE bookmarks SET image_url=NULL,site_name=NULL WHERE id=?", row.id);
+    db.run("UPDATE video_metadata SET thumbnail=NULL,channel=NULL WHERE bookmark_id=?", row.id);
   };
   const stop = () => {
     db.run("DELETE FROM video_metadata WHERE bookmark_id=?", row.id);
@@ -166,17 +166,22 @@ export async function enrichVideo(db: Database, request: typeof fetch, signal: A
   db.transaction(() => {
     db.run(
       `UPDATE bookmarks SET title=CASE WHEN title_source='user' THEN title ELSE ? END,
-      title_source=CASE WHEN title_source='user' THEN 'user' ELSE 'client' END,
-      image_url=coalesce(?,image_url),site_name=coalesce(?,site_name) WHERE id=? AND bucket='videos'`,
+      title_source=CASE WHEN title_source='user' THEN 'user' ELSE 'client' END
+      WHERE id=? AND bucket='videos'`,
       found.title,
-      found.image,
-      found.channel,
       row.id,
     );
+    if (!found.image && !found.channel) {
+      forget();
+      return stop();
+    }
     db.run(
-      "UPDATE video_metadata SET next_at=?,expires_at=?,attempts=0 WHERE bookmark_id=?",
+      `UPDATE video_metadata SET next_at=?,expires_at=?,attempts=0,thumbnail=?,channel=?
+      WHERE bookmark_id=?`,
       now + 28 * day,
       now + 30 * day,
+      found.image,
+      found.channel,
       row.id,
     );
   });

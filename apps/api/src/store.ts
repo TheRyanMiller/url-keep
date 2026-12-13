@@ -144,14 +144,15 @@ function bookmarkSelectSql() {
       b.bucket,
       b.title,
       b.title_source,
-      b.image_url,
-      b.site_name,
+      coalesce(v.thumbnail, b.image_url) AS image_url,
+      coalesce(v.channel, b.site_name) AS site_name,
       b.saved_via,
       b.created_at,
       b.updated_at,
       ${extractionStatusSql},
       ${liveShareSql}
     FROM bookmarks b
+    LEFT JOIN video_metadata v ON v.bookmark_id = b.id
     LEFT JOIN article_content ac ON ac.bookmark_id = b.id
   `;
 }
@@ -258,8 +259,8 @@ export class Store {
           b.bucket,
           b.title,
           b.title_source,
-          b.image_url,
-          b.site_name,
+          coalesce(v.thumbnail, b.image_url) AS image_url,
+          coalesce(v.channel, b.site_name) AS site_name,
           b.saved_via,
           b.created_at,
           b.updated_at,
@@ -272,6 +273,7 @@ export class Store {
           n.byte_size AS narration_byte_size,
           n.duration_ms AS narration_duration_ms
         FROM bookmarks b
+        LEFT JOIN video_metadata v ON v.bookmark_id = b.id
         LEFT JOIN article_content ac ON ac.bookmark_id = b.id AND ac.user_id = b.user_id
         LEFT JOIN narrations n ON n.article_id = ac.id AND n.status = 'ready' AND n.stale = 0
         WHERE ${clauses.join(" AND ")}
@@ -365,7 +367,9 @@ export class Store {
           title = CASE WHEN title_source = 'fallback' THEN ? ELSE title END,
           title_source = CASE WHEN title_source = 'fallback' THEN ? ELSE title_source END,
           image_url = coalesce(image_url, ?), site_name = coalesce(site_name, ?), updated_at = ?
-         WHERE id = ? AND user_id = ?`,
+         WHERE id = ? AND user_id = ?
+           AND (bucket != ? OR (title_source = 'fallback' AND ? != 'fallback')
+             OR (image_url IS NULL AND ? IS NOT NULL) OR (site_name IS NULL AND ? IS NOT NULL))`,
       bookmark.bucket,
       bookmark.title,
       bookmark.titleSource,
@@ -374,6 +378,10 @@ export class Store {
       bookmark.updatedAt,
       bookmark.id,
       bookmark.userId,
+      bookmark.bucket,
+      bookmark.titleSource,
+      bookmark.imageUrl,
+      bookmark.siteName,
     );
   }
 
