@@ -1,7 +1,12 @@
 import Foundation
 
-struct Instance: Decodable {
-    struct Limits: Decodable { let capture_bytes: Int }
+struct Instance: Codable {
+    struct Capabilities: Codable, Equatable {
+        let narration: Bool
+        let public_sharing: Bool
+    }
+    let capabilities: Capabilities
+    struct Limits: Codable { let capture_bytes: Int }
     let id: String
     let epoch: String
     let `protocol`: Int
@@ -11,8 +16,12 @@ struct Instance: Decodable {
 
 struct Session: Codable {
     let origin: URL
-    let captureBytes: Int
-    struct User: Codable { let email: String }
+    let instance: Instance
+    let libraryID: UUID
+    struct User: Codable {
+        let id: String
+        let email: String
+    }
     let token: String
     let user: User
 }
@@ -72,13 +81,15 @@ enum SaveResult: Equatable {
 }
 
 enum KeepError: LocalizedError {
-    case signIn, credentials, storage, unsupported, server, address, incompatible, setup, limited
+    case signIn, credentials, storage, unsupported, server, address, incompatible, limited, invalidCode, changed, invalidRequest
 
     var errorDescription: String? {
         switch self {
         case .address: "Enter an HTTPS server address without a path or credentials."
         case .incompatible: "This server doesn’t support URL Keep protocol 1."
-        case .setup: "Create the first account in your web browser, then connect again."
+        case .invalidCode: "Check the email and code. The code may have expired."
+        case .changed: "The saved copy changed. Refresh your library and try again."
+        case .invalidRequest: "Check your entry and try again."
         case .limited: "Too many requests. Try again later."
         case .signIn: "Open URL Keep and sign in, then share again."
         case .credentials: "Check your email and password."
@@ -117,7 +128,7 @@ struct KeepClient {
 
     let origin: URL
     let captureBytes: Int
-    private static let session: URLSession = {
+    static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.urlCache = nil
@@ -150,16 +161,29 @@ struct KeepClient {
         guard let info = try? JSONDecoder().decode(Instance.self, from: data),
               info.protocol == 1, info.id.count == 32, info.epoch.count == 32,
               info.limits.capture_bytes > 0 else { throw KeepError.incompatible }
-        guard !info.setup_required else { throw KeepError.setup }
         return info
     }
 
-    private func request(_ path: String, token: String? = nil,
-                         json: [String: String]? = nil, html: String? = nil,
-                         base: String? = nil, approval: String? = nil) async throws -> Data {
+    func request(_ path: String, method: String = "GET", token: String? = nil,
+                 query: [URLQueryItem] = [],
+                 json: [String: String]? = nil, html: String? = nil,
+                 base: String? = nil, approval: String? = nil) async throws -> Data {
         try Task.checkCancellation()
-        var request = URLRequest(url: origin.appending(path: "api").appending(path: path), timeoutInterval: 15)
-        request.httpMethod = path == "instance" ? "GET" : html == nil ? "POST" : "PUT"
+        var url = origin.appending(path: "api").appending(path: path)
+        if !query.isEmpty {
+            // The server parses query strings as form data. Preserve literal plus signs in URLs.
+            guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw KeepError.address }
+            parts.queryItems = query
+            parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            guard let result = parts.url else { throw KeepError.address }
+            url = result
+        }
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.httpMethod = method
+        if path == "auth/redeem" {
+            request.setValue("1", forHTTPHeaderField: "X-URL-Keep")
+            request.setValue(origin.absoluteString, forHTTPHeaderField: "Origin")
+        }
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let html {
             request.setValue("text/html; charset=utf-8", forHTTPHeaderField: "Content-Type")
@@ -171,25 +195,41 @@ struct KeepClient {
             request.httpBody = try JSONEncoder().encode(json)
         }
         let (data, response) = try await send(request)
-        guard let http = response as? HTTPURLResponse else { throw KeepError.server }
-        if http.statusCode == 429 { throw KeepError.limited }
-        if http.statusCode == 401 { throw token == nil ? KeepError.credentials : KeepError.signIn }
-        guard (200..<300).contains(http.statusCode) else { throw KeepError.server }
+        try Task.checkCancellation()
+        try Self.validate(response, authenticated: token != nil)
         return data
     }
 
-    func login(email: String, password: String) async throws -> Session {
-        let data = try await request("auth/login", json: [
+    static func validate(_ response: URLResponse, authenticated: Bool) throws {
+        guard let http = response as? HTTPURLResponse else { throw KeepError.server }
+        if http.statusCode == 429 { throw KeepError.limited }
+        if http.statusCode == 401 { throw authenticated ? KeepError.signIn : KeepError.credentials }
+        if http.statusCode == 400 { throw KeepError.invalidRequest }
+        if http.statusCode == 409 { throw KeepError.changed }
+        guard (200..<300).contains(http.statusCode) else { throw KeepError.server }
+    }
+
+    func redeem(email: String, password: String, code: String) async throws {
+        do {
+            _ = try await request("auth/redeem", method: "POST", json: [
+                "email": email.trimmingCharacters(in: .whitespacesAndNewlines),
+                "password": password, "code": code.trimmingCharacters(in: .whitespacesAndNewlines)
+            ])
+        } catch KeepError.invalidRequest { throw KeepError.invalidCode }
+    }
+
+    func login(email: String, password: String, instance: Instance) async throws -> Session {
+        let data = try await request("auth/login", method: "POST", json: [
             "email": email.trimmingCharacters(in: .whitespacesAndNewlines),
             "password": password, "client_name": "URL Keep for iPhone"
         ])
         struct Credentials: Decodable { let token: String; let user: Session.User }
         let result = try JSONDecoder().decode(Credentials.self, from: data)
-        return Session(origin: origin, captureBytes: captureBytes, token: result.token, user: result.user)
+        return Session(origin: origin, instance: instance, libraryID: UUID(), token: result.token, user: result.user)
     }
 
     func logout(_ token: String) async throws {
-        _ = try await request("auth/logout", token: token)
+        _ = try await request("auth/logout", method: "POST", token: token)
     }
 
     func save(_ page: SharedPage, token: String, replacing review: CaptureReview? = nil) async throws -> SaveResult {
@@ -201,7 +241,7 @@ struct KeepClient {
         } else {
             var fields = ["url": page.url.absoluteString, "saved_via": "ios_share"]
             fields["title"] = page.title
-            let data = try await request("bookmarks", token: token, json: fields)
+            let data = try await request("bookmarks", method: "POST", token: token, json: fields)
             let saved = try JSONDecoder().decode(Mutation.self, from: data)
             switch saved.outcome {
             case .link_saved: return .link
@@ -216,7 +256,7 @@ struct KeepClient {
             return base == nil ? .failedPending : .failedPreserved
         }
         do {
-            let data = try await request("bookmarks/\(bookmark)/capture", token: token, html: html,
+            let data = try await request("bookmarks/\(bookmark)/capture", method: "PUT", token: token, html: html,
                                          base: base, approval: review?.candidate.approval)
             let result = try JSONDecoder().decode(Mutation.self, from: data)
             switch result.outcome {

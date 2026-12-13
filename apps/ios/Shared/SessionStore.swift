@@ -17,7 +17,7 @@ enum SessionStore {
         let status = SecItemCopyMatching(search as CFDictionary, &value)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = value as? Data else { throw KeepError.storage }
-        return try JSONDecoder().decode(Session.self, from: data)
+        return try? JSONDecoder().decode(Session.self, from: data)
     }
 
     static func write(_ session: Session) throws {

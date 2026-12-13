@@ -7,6 +7,20 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		74696FDD0740BD77EE7BFD26 /* LibraryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02BBEACCBDAD7544D8B8EEE9 /* LibraryTests.swift */; };
+		4749AF6115BC2A60BA3BB344 /* Narration.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB98768F987A804224516B1A /* Narration.swift */; };
+		37945ADB0A77622CE9C001F2 /* Narration.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB98768F987A804224516B1A /* Narration.swift */; };
+		92077FB5E2B47BCD90C2EDD9 /* ReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15905CE89D0571FD58CB93EB /* ReaderView.swift */; };
+		BCB81E9DF7000A602E6FCD8A /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC89C398383BAACF950D819D /* SettingsView.swift */; };
+		8BDAA58ADA7EBB2E984F856A /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78B2CB0D7E3AABD5E85999E1 /* LibraryView.swift */; };
+		5F4BEDCC2A5B9EE9D5D5E48F /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81365E4DB7CD17A1E42AB937 /* Library.swift */; };
+		F65490B31AC3FC51D2F36763 /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81365E4DB7CD17A1E42AB937 /* Library.swift */; };
+		3A346FDB0D318A876FEF59E9 /* ArticleText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B829B2552851C3C408CE7C4 /* ArticleText.swift */; };
+		7AC8E66542855E0478E5CB1B /* ArticleText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B829B2552851C3C408CE7C4 /* ArticleText.swift */; };
+		3EA3DD6B2D8D9D3BA82FCAEA /* LibraryFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90DDBB7C8C4070C704FA59FD /* LibraryFiles.swift */; };
+		D53565F18A0D93D2D6E9B6A5 /* LibraryFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90DDBB7C8C4070C704FA59FD /* LibraryFiles.swift */; };
+		335094BFB5C7B7D26A733E6F /* LibraryAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC6F8B140C94A370D509104E /* LibraryAPI.swift */; };
+		B9D1E5080BFE92C640451BEA /* LibraryAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC6F8B140C94A370D509104E /* LibraryAPI.swift */; };
 		8116FBF2BB26E3A9BC8E0708 /* Capture.js in Resources */ = {isa = PBXBuildFile; fileRef = E0670DB2E845020C00ABE0DD /* Capture.js */; };
         B9A71120A9EA46A69B321124 /* protocol.json in Resources */ = {isa = PBXBuildFile; fileRef = B9A71120A9EA46A69B321123; };
 		01972D37413418ACDD66BF79 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C012F84600D7CACBC6B9731 /* ShareViewController.swift */; };
@@ -56,6 +70,16 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		02BBEACCBDAD7544D8B8EEE9 /* LibraryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/LibraryTests.swift; sourceTree = "<group>"; };
+		BB98768F987A804224516B1A /* Narration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/Narration.swift; sourceTree = "<group>"; };
+		15905CE89D0571FD58CB93EB /* ReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/ReaderView.swift; sourceTree = "<group>"; };
+		FC89C398383BAACF950D819D /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/SettingsView.swift; sourceTree = "<group>"; };
+		78B2CB0D7E3AABD5E85999E1 /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/LibraryView.swift; sourceTree = "<group>"; };
+		81365E4DB7CD17A1E42AB937 /* Library.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/Library.swift; sourceTree = "<group>"; };
+		3B829B2552851C3C408CE7C4 /* ArticleText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/ArticleText.swift; sourceTree = "<group>"; };
+		90DDBB7C8C4070C704FA59FD /* LibraryFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/LibraryFiles.swift; sourceTree = "<group>"; };
+		EC6F8B140C94A370D509104E /* LibraryAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/LibraryAPI.swift; sourceTree = "<group>"; };
+		A2CDD2B51B9CC7AF9D7B2D55 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = App/Info.plist; sourceTree = "<group>"; };
         B9A71120A9EA46A69B321123 /* protocol.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = ../../packages/shared/test/protocol.json; sourceTree = SOURCE_ROOT; };
 		062B35756606860BDE24725A /* Assets.xcassets */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = App/Assets.xcassets; sourceTree = "<group>"; };
 		1A9FBC135237912A90BB451B /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
@@ -114,6 +138,16 @@
 		5857F51C175CC5E7ACD94A72 = {
 			isa = PBXGroup;
 			children = (
+				02BBEACCBDAD7544D8B8EEE9 /* LibraryTests.swift */,
+				BB98768F987A804224516B1A /* Narration.swift */,
+				15905CE89D0571FD58CB93EB /* ReaderView.swift */,
+				FC89C398383BAACF950D819D /* SettingsView.swift */,
+				78B2CB0D7E3AABD5E85999E1 /* LibraryView.swift */,
+				81365E4DB7CD17A1E42AB937 /* Library.swift */,
+				3B829B2552851C3C408CE7C4 /* ArticleText.swift */,
+				90DDBB7C8C4070C704FA59FD /* LibraryFiles.swift */,
+				EC6F8B140C94A370D509104E /* LibraryAPI.swift */,
+				A2CDD2B51B9CC7AF9D7B2D55 /* Info.plist */,
 				73C756F4CE20EE50F51A4FF6 /* Products */,
 				1ADF73FC52F3F422614028CF /* Frameworks */,
 				062B35756606860BDE24725A /* Assets.xcassets */,
@@ -283,6 +317,14 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				37945ADB0A77622CE9C001F2 /* Narration.swift in Sources */,
+				92077FB5E2B47BCD90C2EDD9 /* ReaderView.swift in Sources */,
+				BCB81E9DF7000A602E6FCD8A /* SettingsView.swift in Sources */,
+				8BDAA58ADA7EBB2E984F856A /* LibraryView.swift in Sources */,
+				F65490B31AC3FC51D2F36763 /* Library.swift in Sources */,
+				7AC8E66542855E0478E5CB1B /* ArticleText.swift in Sources */,
+				D53565F18A0D93D2D6E9B6A5 /* LibraryFiles.swift in Sources */,
+				B9D1E5080BFE92C640451BEA /* LibraryAPI.swift in Sources */,
 				C186FE11BADB346EEFD3244E /* URLKeepApp.swift in Sources */,
 				560DE6F62DCE0162E20474C1 /* Brand.swift in Sources */,
 				68BE257A09659B2169F36FE3 /* KeepClient.swift in Sources */,
@@ -294,6 +336,12 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				74696FDD0740BD77EE7BFD26 /* LibraryTests.swift in Sources */,
+				4749AF6115BC2A60BA3BB344 /* Narration.swift in Sources */,
+				5F4BEDCC2A5B9EE9D5D5E48F /* Library.swift in Sources */,
+				3A346FDB0D318A876FEF59E9 /* ArticleText.swift in Sources */,
+				3EA3DD6B2D8D9D3BA82FCAEA /* LibraryFiles.swift in Sources */,
+				335094BFB5C7B7D26A733E6F /* LibraryAPI.swift in Sources */,
 				A5568A9CAD3E99E4056D4E00 /* Input.swift in Sources */,
 				7A6DF8AFF4A1EA0DC7681B0F /* KeepClient.swift in Sources */,
 				7DA018CE650EB607A26F4960 /* ShareTests.swift in Sources */,
@@ -340,6 +388,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0.0;
+				HEADER_SEARCH_PATHS = "$(SDKROOT)/usr/include/libxml2";
 				PRODUCT_BUNDLE_IDENTIFIER = "com.url-keep.ios.ShareTests";
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -356,6 +405,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "URL Keep";
+				INFOPLIST_FILE = App/Info.plist;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Scan the server URL shown in URL Keep settings.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -363,6 +413,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				MARKETING_VERSION = 1.0.0;
+				HEADER_SEARCH_PATHS = "$(SDKROOT)/usr/include/libxml2";
 				PRODUCT_BUNDLE_IDENTIFIER = "com.url-keep.ios";
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -436,6 +487,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "URL Keep";
+				INFOPLIST_FILE = App/Info.plist;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Scan the server URL shown in URL Keep settings.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -443,6 +495,7 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				MARKETING_VERSION = 1.0.0;
+				HEADER_SEARCH_PATHS = "$(SDKROOT)/usr/include/libxml2";
 				PRODUCT_BUNDLE_IDENTIFIER = "com.url-keep.ios";
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -459,6 +512,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0.0;
+				HEADER_SEARCH_PATHS = "$(SDKROOT)/usr/include/libxml2";
 				PRODUCT_BUNDLE_IDENTIFIER = "com.url-keep.ios.ShareTests";
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;

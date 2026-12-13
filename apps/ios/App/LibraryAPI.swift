@@ -1,0 +1,157 @@
+import Foundation
+
+struct Entry: Codable, Identifiable {
+    struct Bookmark: Codable {
+        let id: String
+        let title: String
+        let url: URL
+        let bucket: String
+        let created_at: String
+        let extraction_status: String?
+    }
+
+    struct Article: Codable {
+        let id: String
+        let status: String
+        let word_count: Int
+        let author: String?
+        let published_date: String?
+    }
+
+    struct Recording: Codable {
+        let id: String
+        let article_id: String
+        let byte_size: Int
+        let sha256: String
+    }
+
+    let bookmark: Bookmark
+    let article: Article?
+    let narration: Recording?
+
+    var id: String { bookmark.id }
+    var title: String { bookmark.title.isEmpty ? domain : bookmark.title }
+    var domain: String {
+        let host = bookmark.url.host ?? bookmark.url.absoluteString
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+    var readable: Article? { article?.status == "complete" ? article : nil }
+    var savedDate: Date? {
+        let format = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        return (try? format.parse(bookmark.created_at)) ?? (try? Date(bookmark.created_at, strategy: .iso8601))
+    }
+    var video: Bool { bookmark.bucket == "videos" }
+    var pending: Bool { bookmark.extraction_status == "pending" }
+    var failed: Bool { bookmark.extraction_status == "failed" }
+    var minutes: Int { max(1, Int(ceil(Double(article?.word_count ?? 0) / 230))) }
+
+    func matches(_ query: String) -> Bool {
+        query.isEmpty || title.localizedStandardContains(query) ||
+            bookmark.url.absoluteString.localizedStandardContains(query) ||
+            article?.author?.localizedStandardContains(query) == true
+    }
+}
+
+struct LibrarySnapshot: Codable {
+    let revision: Int
+    let entries: [Entry]
+    let capabilities: Instance.Capabilities
+}
+
+struct LibraryAPI {
+    let session: Session
+    let client: KeepClient
+
+    init(_ session: Session, client: KeepClient? = nil) {
+        self.session = session
+        self.client = client ?? KeepClient(origin: session.origin, captureBytes: session.instance.limits.capture_bytes)
+    }
+
+    private func revision() async throws -> Int {
+        struct Response: Decodable { let revision: Int }
+        let data = try await client.request("sync/revision", token: session.token)
+        return try JSONDecoder().decode(Response.self, from: data).revision
+    }
+
+    // A cursor belongs to one pass. Never install a mixture of different revisions.
+    func sync(after previous: LibrarySnapshot?) async throws -> LibrarySnapshot? {
+        let info = try await client.discover()
+        guard info.id == session.instance.id, info.epoch == session.instance.epoch,
+              !info.setup_required else { throw KeepError.signIn }
+        var start = try await revision()
+        if start == previous?.revision && info.capabilities == previous?.capabilities { return nil }
+        for _ in 0..<3 {
+            let entries = try await manifest()
+            let end = try await revision()
+            if start == end {
+                return LibrarySnapshot(revision: end, entries: entries, capabilities: info.capabilities)
+            }
+            start = end
+        }
+        throw KeepError.changed
+    }
+
+    private func manifest() async throws -> [Entry] {
+        struct Page: Decodable { let items: [Entry]; let next_cursor: String? }
+        var entries = [Entry]()
+        var ids = Set<String>()
+        var cursors = Set<String>()
+        var query = [URLQueryItem]()
+        while true {
+            let data = try await client.request("sync/manifest", token: session.token, query: query)
+            let page = try JSONDecoder().decode(Page.self, from: data)
+            guard page.items.count <= 100 else { throw KeepError.incompatible }
+            for entry in page.items {
+                guard UUID(uuidString: entry.id) != nil, SharedPage(entry.bookmark.url) != nil,
+                      entry.article.map({ UUID(uuidString: $0.id) != nil }) ?? true,
+                      entry.narration.map({ UUID(uuidString: $0.id) != nil && $0.article_id == entry.readable?.id }) ?? true
+                else { throw KeepError.incompatible }
+                if ids.insert(entry.id).inserted { entries.append(entry) }
+            }
+            guard let cursor = page.next_cursor else { return entries }
+            guard !page.items.isEmpty, cursors.count < 250, cursors.insert(cursor).inserted else {
+                throw KeepError.incompatible
+            }
+            query = [URLQueryItem(name: "cursor", value: cursor)]
+        }
+    }
+
+    func body(_ id: String) async throws -> Data {
+        let data = try await client.request("articles/\(id)/body", token: session.token)
+        guard (1...1_500_000).contains(data.count) else { throw KeepError.incompatible }
+        return data
+    }
+
+    func rename(_ entry: Entry, to title: String) async throws {
+        _ = try await client.request("bookmarks/\(entry.id)", method: "PATCH", token: session.token,
+                                     json: ["title": title])
+    }
+
+    func remove(_ entry: Entry) async throws {
+        _ = try await client.request("bookmarks/by-url", method: "DELETE", token: session.token,
+                                     query: [URLQueryItem(name: "url", value: entry.bookmark.url.absoluteString)])
+    }
+
+    func retry(_ entry: Entry) async throws {
+        _ = try await client.request("bookmarks/\(entry.id)/extract", method: "POST", token: session.token)
+    }
+
+    func share(_ entry: Entry, publish: Bool = false) async throws -> URL? {
+        struct Response: Decodable {
+            struct Item: Decodable { let share_url: URL? }
+            let item: Item
+        }
+        guard let article = entry.readable else { throw KeepError.changed }
+        let data = try await client.request("bookmarks/\(entry.id)/share", method: publish ? "PUT" : "GET",
+                                            token: session.token, json: publish ? ["article_id": article.id] : nil)
+        let url = try JSONDecoder().decode(Response.self, from: data).item.share_url
+        guard url?.absoluteString.hasPrefix(session.origin.absoluteString + "/s/") ?? !publish else {
+            throw KeepError.incompatible
+        }
+        return url
+    }
+
+    func revoke(_ entry: Entry) async throws {
+        _ = try await client.request("bookmarks/\(entry.id)/share", method: "DELETE", token: session.token)
+    }
+}

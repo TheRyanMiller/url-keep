@@ -24,7 +24,7 @@ PUBLIC_ORIGIN=https://keep.example.com ./url-keep serve
 
 `serve` keeps setup codes out of service logs. Run `./url-keep setup` separately for a new unattended installation. `PORT` changes the local port and `HOST` changes the listen address. Set `TRUST_PROXY=true` only when a trusted proxy controls all incoming traffic and replaces `X-Real-IP`.
 
-- **iPhone** — Open URL Keep and scan the QR code in web settings or enter the address. The code contains only the server URL. Check the address and sign in. In Safari, wait for the article to load and choose **Share → URL Keep**. Pin it under **More → Edit → Favorites**.
+- **iPhone** — Open URL Keep and scan the QR code in web settings or enter the address. The code contains only the server URL. Sign in once for the native library and share extension. In Safari, wait for the article to load and choose **Share → URL Keep**. Pin it under **More → Edit → Favorites**. The app keeps your latest 20 articles, opened copies and requested audio offline. Change downloads in **Settings → Offline**. Signing out removes downloads and reading positions from the phone.
 - **Chrome** — Load the unpacked extension, enter the server address, grant access to that host and sign in. Pin the extension for one-click saves. Turn off **one-click save** in its settings to confirm each save.
 - **Web** — Open the same address. The reader downloads the 20 most recently updated articles and articles you open. Settings shows offline coverage and lets you download the entire library. Remote images can still need a connection.
 
@@ -34,7 +34,7 @@ If the new page has at least 30% less readable text, URL Keep keeps your origina
 
 ## Manage access
 
-Use **Settings → Manage access** or run an operator command. Deliver codes privately. Invitations expire after 48 hours and recovery codes after one hour.
+Use **Settings → Manage access** on the web or run an operator command. Deliver codes privately. Invitations expire after 48 hours and recovery codes after one hour.
 
 ```sh
 ./url-keep invite reader@example.com
@@ -48,7 +48,7 @@ Public links and narration are off by default. `PUBLIC_SHARING=true` lets reader
 
 ## Move, upgrade or recover
 
-**One account** — Use **Settings → Library transfer**. The `.ndjson` export includes URLs, titles, timestamps and sanitized article HTML. Import skips existing URLs. Choose bookmarks HTML for a browser. Credentials, public links, image files and recordings stay out of both exports.
+**One account** — Use **Settings → Library transfer** on the web. The `.ndjson` export includes URLs, titles, timestamps and sanitized article HTML. Import skips existing URLs. Choose bookmarks HTML for a browser. Credentials, public links, image files and recordings stay out of both exports.
 
 **Whole server** — Back up before updating. The command works while the server is running. Choose a new filename and keep a private copy off the host. It includes all libraries and password hashes. Back up external recordings separately.
 

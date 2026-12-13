@@ -119,7 +119,7 @@ private struct SaveView: View {
             domain = page.url.host ?? ""
             title = page.title
             do {
-                outcome = try await KeepClient(origin: session.origin, captureBytes: session.captureBytes).save(page, token: session.token, replacing: replacement)
+                outcome = try await KeepClient(origin: session.origin, captureBytes: session.instance.limits.capture_bytes).save(page, token: session.token, replacing: replacement)
             } catch KeepError.signIn {
                 if try SessionStore.read()?.token == session.token { try SessionStore.clear() }
                 throw KeepError.signIn

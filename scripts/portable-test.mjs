@@ -100,6 +100,7 @@ try {
   if (swiftClient)
     execFileSync("swiftc", [
       "apps/ios/Shared/KeepClient.swift",
+      "apps/ios/App/LibraryAPI.swift",
       "scripts/ClientSmoke.swift",
       "-o",
       swiftClient,

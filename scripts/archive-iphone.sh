@@ -10,6 +10,7 @@ xcodebuild -project apps/ios/URLKeep.xcodeproj -scheme URLKeep \
 app="$archive/Products/Applications/URLKeep.app"
 share="$app/PlugIns/Share.appex"
 read_key() { plutil -extract "$2" raw "$1/Info.plist"; }
+test "$(read_key "$app" UIBackgroundModes.0)" = audio
 test "$(read_key "$share" CFBundleIdentifier)" = "$(read_key "$app" CFBundleIdentifier).Share"
 test "$(read_key "$share" NSExtension.NSExtensionPointIdentifier)" = com.apple.share-services
 test "$(read_key "$share" NSExtension.NSExtensionAttributes.NSExtensionJavaScriptPreprocessingFile)" = Capture

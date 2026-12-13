@@ -4,105 +4,149 @@ import AVFoundation
 
 @main
 struct URLKeepApp: App {
+    @AppStorage("appearance") private var appearance = "System"
+
     var body: some Scene {
-        WindowGroup { AccountView() }
+        WindowGroup {
+            AccountView()
+                .preferredColorScheme(appearance == "Dark" ? .dark : appearance == "Light" ? .light : nil)
+                .tint(.primary)
+        }
     }
 }
 
 struct AccountView: View {
     @Environment(\.scenePhase) private var phase
-    @State private var session: Session?
-    @State private var email = ""
-    @State private var password = ""
-    @State private var busy = false
+    @State private var library: Library?
+    @State private var ready = false
     @State private var message: String?
     @State private var address = ""
-    @State private var client: KeepClient?
+
+    var body: some View {
+        Group {
+            if let library {
+                LibraryView(library: library) { Task { await signOut(library) } }
+                    .id(library.api.session.libraryID)
+                    .task(id: phase) {
+                        guard phase == .active else { return }
+                        do {
+                            guard try SessionStore.read()?.libraryID == library.api.session.libraryID else {
+                                await signOut(library, expired: true)
+                                return
+                            }
+                            await library.activate()
+                        } catch { library.report(error) }
+                    }
+                    .onChange(of: library.expired) {
+                        if library.expired { Task { await signOut(library, expired: true) } }
+                    }
+            } else if ready {
+                ConnectionView(address: $address, message: $message) { library = Library($0) }
+            } else {
+                ProgressView().task {
+                    do {
+                        if let session = try SessionStore.read() { library = Library(session) }
+                        else { await LibraryFiles.removeUnused() }
+                    } catch { message = error.localizedDescription }
+                    ready = true
+                }
+            }
+        }
+    }
+
+    private func signOut(_ current: Library, expired: Bool = false) async {
+        guard current === library else { return }
+        let session = current.api.session
+        do {
+            if try SessionStore.read()?.libraryID == session.libraryID { try SessionStore.clear() }
+        } catch { current.issue = error.localizedDescription; return }
+        library = nil
+        address = session.origin.absoluteString
+        message = expired ? "Your session ended. Sign in again." : nil
+        do { try await current.close() }
+        catch { message = "Couldn’t remove all downloads. Restart the app to finish cleanup." }
+        if !expired {
+            do { try await current.api.client.logout(session.token) }
+            catch KeepError.signIn { return }
+            catch { message = "Signed out on this iPhone. Revoke the session in web settings when online." }
+        }
+    }
+}
+
+private struct ConnectionView: View {
+    @Binding var address: String
+    @Binding var message: String?
+    let signedIn: (Session) -> Void
+    @State private var email = ""
+    @State private var password = ""
+    @State private var code = ""
+    @State private var redeeming = false
+    @State private var busy = false
+    @State private var server: (client: KeepClient, info: Instance)?
     @State private var scanning = false
+    @FocusState private var focus: Field?
+    private enum Field { case address, email, password, code }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                Brand()
-                Divider()
-                if let session {
-                    Label("Ready to save", systemImage: "checkmark.circle")
-                        .font(.headline.monospaced())
-                    Text(session.origin.absoluteString).bold()
-                    Text(session.user.email).foregroundStyle(.secondary)
-                    Text("Tap Share in Safari or another app, then choose URL Keep. Saving starts immediately.")
-                    Label("Pin to Favorites", systemImage: "star").font(.headline.monospaced())
-                    Text("In the share sheet, swipe to More in the app row. Tap Edit, add URL Keep to Favorites and drag it to the front.")
-                    Divider()
-                    Link("Open reading list ↗", destination: session.origin)
-                        .underline()
-                    Button("Sign out") { Task { await signOut(session) } }
-                        .frame(minHeight: 44)
-                } else if let client {
-                    Text(client.origin.absoluteString).font(.headline.monospaced())
-                    Button("Change server") {
-                        self.client = nil
-                        password = ""
-                        message = nil
+            VStack(alignment: .leading, spacing: 22) {
+                Brand(width: 144).padding(.top, 22)
+                Rectangle().frame(height: 1).padding(.vertical, 6)
+                if let server {
+                    HStack {
+                        Text(server.client.origin.absoluteString).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Button("Change") {
+                            self.server = nil
+                            code = ""
+                            password = ""
+                            message = nil
+                        }.underline()
+                    }.font(.footnote.monospaced())
+                    Text(server.info.setup_required ? "Set up your library" : redeeming ? "Set a password" : "Sign in")
+                        .font(.title2.monospaced().weight(.semibold))
+                    credentials
+                    if !server.info.setup_required {
+                        Button(redeeming ? "Back to sign in" : "Have a setup or recovery code?") {
+                            redeeming.toggle()
+                            password = ""
+                            code = ""
+                            message = nil
+                        }.font(.footnote.monospaced()).frame(minHeight: 40)
                     }
-                    Text("Save from your iPhone").font(.title3.monospaced().weight(.semibold))
-                    Text("Sign in once to save articles from the share sheet.")
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Email").font(.caption.monospaced())
-                        TextField("you@example.com", text: $email)
-                            .textContentType(.username).keyboardType(.emailAddress)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .padding(12).border(.secondary)
-                    }
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Password").font(.caption.monospaced())
-                        SecureField("Password", text: $password)
-                            .textContentType(.password).padding(12).border(.secondary)
-                            .onSubmit { Task { await signIn() } }
-                    }
-                    Button { Task { await signIn() } } label: {
-                        Text(busy ? "Signing in…" : "Sign in")
-                            .frame(maxWidth: .infinity, minHeight: 48)
-                            .foregroundStyle(Color(uiColor: .systemBackground))
-                            .background(Color.primary)
-                    }
-                    .disabled(email.isEmpty || password.isEmpty)
                 } else {
-                    Text("Connect your library").font(.title3.monospaced().weight(.semibold))
-                    Text("Enter the address you use to open URL Keep in your browser.")
+                    Text("Connect your library").font(.title2.monospaced().weight(.semibold))
+                    Text("Enter your URL Keep server address or scan the QR code in web settings.")
+                        .font(.callout).foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Server URL").font(.caption.monospaced())
                         TextField("https://keep.example.com", text: $address)
                             .keyboardType(.URL).textContentType(.URL)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                             .padding(12).border(.secondary)
+                            .focused($focus, equals: .address).submitLabel(.go)
                             .onSubmit { Task { await connect() } }
                     }
-                    Button { Task { await connect() } } label: {
-                        Text(busy ? "Connecting…" : "Connect")
-                            .frame(maxWidth: .infinity, minHeight: 48)
-                            .foregroundStyle(Color(uiColor: .systemBackground))
-                            .background(Color.primary)
-                    }.disabled(address.isEmpty)
+                    action(busy ? "Connecting…" : "Connect", disabled: address.isEmpty) { await connect() }
                     if DataScannerViewController.isSupported {
-                        Button("Scan setup QR code", systemImage: "qrcode.viewfinder") {
+                        Button("Scan server QR code", systemImage: "qrcode.viewfinder") {
                             Task {
                                 if await AVCaptureDevice.requestAccess(for: .video), DataScannerViewController.isAvailable {
                                     scanning = true
                                 } else { message = "Camera unavailable. Enter the server URL above." }
                             }
-                        }
+                        }.frame(maxWidth: .infinity, minHeight: 44)
                     }
                 }
-                if let message { Text(message).font(.callout.monospaced()) }
-                Text("Safari sends the loaded page, including personalized text, to this server. Its operator can read saved articles. Other apps send a link.")
-                    .font(.footnote.monospaced()).foregroundStyle(.secondary)
+                if let message { Text(message).font(.callout).foregroundStyle(.red) }
+                Divider()
+                Text("Sign in once to read and save. Sharing from Safari sends the loaded page, including personalized text, to this server. Other apps send a link.")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
-            .disabled(busy)
-            .frame(maxWidth: 480, alignment: .leading)
-            .padding(24)
+            .disabled(busy).frame(maxWidth: 480, alignment: .leading).padding(24)
         }
-        .font(.body.monospaced()).tint(.primary)
+        .scrollDismissesKeyboard(.interactively)
+        .font(.body.monospaced())
         .sheet(isPresented: $scanning) {
             VStack {
                 Button("Cancel") { scanning = false }.padding()
@@ -110,17 +154,47 @@ struct AccountView: View {
                     scanning = false
                     if let value, let origin = try? KeepClient.server(value) {
                         address = origin.absoluteString
-                        message = "Check the address, then tap Connect."
+                        message = nil
                     } else { message = "Couldn’t read a server URL. Type the address instead." }
                 }
             }
         }
-        .onChange(of: phase, initial: true) {
-            if phase == .active && !busy {
-                do { session = try SessionStore.read() }
-                catch { message = error.localizedDescription }
+    }
+
+    private var credentials: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Email").font(.caption.monospaced())
+            TextField("you@example.com", text: $email)
+                .textContentType(.username).keyboardType(.emailAddress)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .padding(12).border(.secondary)
+                .focused($focus, equals: .email).submitLabel(.next).onSubmit { focus = .password }
+            Text(redeeming ? "New password · 8+ characters" : "Password").font(.caption.monospaced())
+            SecureField("Password", text: $password)
+                .textContentType(redeeming ? .newPassword : .password).padding(12).border(.secondary)
+                .focused($focus, equals: .password).submitLabel(redeeming ? .next : .go)
+                .onSubmit { if redeeming { focus = .code } else { Task { await signIn() } } }
+            if redeeming {
+                Text("One-time code").font(.caption.monospaced())
+                TextField("Paste your code", text: $code)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .padding(12).border(.secondary).focused($focus, equals: .code)
+                    .submitLabel(.go).onSubmit { Task { await signIn() } }
             }
+            action(busy ? "Signing in…" : redeeming ? "Set password and sign in" : "Sign in",
+                   disabled: !canSignIn) { await signIn() }.padding(.top, 8)
         }
+    }
+
+    private var canSignIn: Bool {
+        !email.isEmpty && !password.isEmpty && (!redeeming || (!code.isEmpty && password.utf16.count >= 8))
+    }
+
+    private func action(_ label: String, disabled: Bool, run: @escaping () async -> Void) -> some View {
+        Button { Task { await run() } } label: {
+            Text(label).frame(maxWidth: .infinity, minHeight: 50)
+                .foregroundStyle(Color(uiColor: .systemBackground)).background(Color.primary)
+        }.disabled(disabled).opacity(disabled ? 0.55 : 1)
     }
 
     private func connect() async {
@@ -129,41 +203,35 @@ struct AccountView: View {
         message = nil
         defer { busy = false }
         do {
-            let origin = try KeepClient.server(address)
-            let instance = try await KeepClient(origin: origin).discover()
-            client = KeepClient(origin: origin, captureBytes: instance.limits.capture_bytes)
+            let input = address.trimmingCharacters(in: .whitespacesAndNewlines)
+            let origin = try KeepClient.server(input.contains("://") ? input : "https://" + input)
+            let client = KeepClient(origin: origin)
+            let info = try await client.discover()
+            server = (client, info)
+            redeeming = info.setup_required
+            focus = .email
         } catch { message = error.localizedDescription }
     }
 
     private func signIn() async {
-        guard let client, !busy, !email.isEmpty, !password.isEmpty else { return }
+        guard let server, !busy, canSignIn else { return }
         busy = true
         message = nil
         defer { busy = false }
         do {
-            let next = try await client.login(email: email, password: password)
+            if redeeming {
+                try await server.client.redeem(email: email, password: password, code: code)
+                redeeming = false
+                code = ""
+            }
+            let next = try await server.client.login(email: email, password: password, instance: server.info)
             do { try SessionStore.write(next) }
             catch {
-                try? await client.logout(next.token)
+                try? await server.client.logout(next.token)
                 throw error
             }
             password = ""
-            session = next
-        } catch { message = error.localizedDescription }
-    }
-
-    private func signOut(_ current: Session) async {
-        busy = true
-        message = nil
-        defer { busy = false }
-        do {
-            try SessionStore.clear()
-            session = nil
-            client = nil
-            address = current.origin.absoluteString
-            do { try await KeepClient(origin: current.origin).logout(current.token) }
-            catch KeepError.signIn { return }
-            catch { message = "Signed out locally. Revoke this session in web settings." }
+            signedIn(next)
         } catch { message = error.localizedDescription }
     }
 }

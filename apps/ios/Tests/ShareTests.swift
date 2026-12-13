@@ -155,7 +155,7 @@ final class ShareTests: XCTestCase {
         }
         let instance = try await client.discover()
         XCTAssertEqual(instance.limits.capture_bytes, 5242880)
-        let session = try await client.login(email: "reader@example.com", password: "fixture")
+        let session = try await client.login(email: "reader@example.com", password: "fixture", instance: instance)
         XCTAssertEqual(session.origin, origin)
         let result = try await client.save(SharedPage(url)!, token: session.token)
         XCTAssertEqual(result, .queued)
