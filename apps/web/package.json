@@ -9,7 +9,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@noble/hashes": "^2.4.0",
     "@url-keep/api-client": "*",
     "@url-keep/shared": "*",
     "dompurify": "^3.2.7",

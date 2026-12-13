@@ -246,7 +246,7 @@ struct KeepClient {
                  query: [URLQueryItem] = [],
                  json: [String: String]? = nil, jsonData: Data? = nil, html: String? = nil,
                  base: String? = nil, approval: String? = nil,
-                 allowMissing: Bool = false, allowsCellularAccess: Bool = true) async throws -> Data {
+                 allowMissing: Bool = false) async throws -> Data {
         try Task.checkCancellation()
         var url = origin.appending(path: "api").appending(path: path)
         if !query.isEmpty {
@@ -259,7 +259,6 @@ struct KeepClient {
         }
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.httpMethod = method
-        request.allowsCellularAccess = allowsCellularAccess
         if path == "auth/redeem" {
             request.setValue("1", forHTTPHeaderField: "X-URL-Keep")
             request.setValue(origin.absoluteString, forHTTPHeaderField: "Origin")

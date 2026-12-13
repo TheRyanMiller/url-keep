@@ -58,13 +58,6 @@ async function main() {
       const db = openLibrary(databaseFile);
       try {
         const env = settings();
-        const { videoConfig, toolVersions } = await import("../video-downloads");
-        const videos = videoConfig(process.env);
-        if (videos.tools) {
-          const { ytdlp, ffmpeg } = toolVersions(videos.tools);
-          console.log("yt-dlp", ytdlp);
-          console.log(ffmpeg);
-        }
         verifyDatabase(db);
         console.log("Origin", env.PUBLIC_ORIGIN);
         console.log("Configuration, migrations and SQLite integrity OK");

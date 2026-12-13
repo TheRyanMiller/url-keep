@@ -19,7 +19,6 @@ struct Entry: Codable, Identifiable {
         var site_name: String? = nil
         var image_url: String? = nil
         var video: Video? = nil
-        var downloadable: Bool? = nil
     }
 
     struct Article: Codable {

@@ -1,6 +1,5 @@
 import {
   instanceSchema,
-  downloadStatusSchema,
   watchChangesSchema,
   watchResultSchema,
   type Checkpoint,
@@ -270,28 +269,6 @@ export class UrlKeepClient {
       token: null,
       schema: publicShareArticleResponseSchema,
     });
-  }
-
-  // `available` is the space left on this device, in bytes.
-  prepareVideo(id: string, available: number) {
-    return this.request("/bookmarks/" + encodeURIComponent(id) + "/download", {
-      method: "POST",
-      body: { available },
-      schema: downloadStatusSchema,
-    });
-  }
-  videoStatus(id: string, signal?: AbortSignal) {
-    return this.request("/downloads/" + encodeURIComponent(id), { schema: downloadStatusSchema, signal });
-  }
-  async videoFile(id: string, signal: AbortSignal, offset: number) {
-    const res = await this.fetchResponse("/downloads/" + encodeURIComponent(id) + "/file", {
-      signal, headers: offset ? { Range: "bytes=" + offset + "-" } : {},
-    });
-    if (!res.ok) await this.throwResponseError(res, true);
-    return res;
-  }
-  async releaseVideo(id: string) {
-    await this.request("/downloads/" + encodeURIComponent(id), {method:"DELETE"});
   }
 
   watchChanges(after: number) {

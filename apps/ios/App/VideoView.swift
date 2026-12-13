@@ -2,17 +2,6 @@ import AVKit
 import SwiftUI
 import WebKit
 
-extension Entry {
-    var canDownloadVideo: Bool {
-        video && bookmark.downloadable == true && bookmark.url.pathExtension.lowercased() != "webm"
-    }
-}
-
-extension VideoLibrary {
-    // What the first download on this device is told: the room left and the network it may use.
-    var offer: String { "\(size(available)) available · " + (wifiOnly ? "Wi-Fi only" : "Wi-Fi or cellular") }
-}
-
 struct VideoRow: View {
     let entry: Entry
     let videos: VideoLibrary
@@ -30,11 +19,6 @@ struct VideoRow: View {
                     if let remaining = point.remaining, !point.watched {
                         Text(remaining).layoutPriority(1)
                     }
-                    if videos.downloading == entry.id {
-                        ProgressView(value: videos.progress).controlSize(.small).frame(maxWidth: 44)
-                    } else if videos.copies[entry.id] != nil {
-                        Image(systemName: "arrow.down.circle").accessibilityLabel("Downloaded")
-                    }
                 }.font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }.frame(maxWidth: .infinity, alignment: .leading)
             if let raw = entry.bookmark.image_url, let url = URL(string: raw), url.scheme == "https" {
@@ -49,10 +33,6 @@ struct VideoRow: View {
     }
 }
 
-private func size(_ bytes: Int) -> String {
-    ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
-}
-
 struct VideoView: View {
     let library: Library
     let entry: Entry
@@ -61,16 +41,11 @@ struct VideoView: View {
     @AppStorage("typeface") private var typeface: Typeface?
     @AppStorage("readingStyle") private var style = ReadingStyle.standard
     @State private var failed = false
-    @State private var offer = false
-    @State private var removing = false
-    @State private var manage = false
     @State private var pausedByUser = false
     @State private var pause = 0
     @State private var start: Int?
-    @State private var playingFile: URL?
     private var videos: VideoLibrary { library.videos }
     private var point: WatchPoint { videos.point(entry.id) }
-    private var local: URL? { videos.local(entry.id) }
 
     var body: some View {
         ScrollView {
@@ -86,10 +61,7 @@ struct VideoView: View {
                         else if let time = point.remaining { Text(time) }
                     }.font(.caption).foregroundStyle(colors.muted)
                 }
-                if let error = videos.error {
-                    Text(error).font(.callout)
-                    Button("Manage downloads") { manage = true }
-                }
+                if let error = videos.error { Text(error).font(.callout) }
             }.padding()
         }
         .background(colors.page.ignoresSafeArea())
@@ -98,7 +70,6 @@ struct VideoView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                downloadControl
                 Button {
                     pausedByUser = true
                     pause += 1
@@ -112,68 +83,19 @@ struct VideoView: View {
         }
         .task {
             if library.player.playing { library.player.toggle() }
-            // The source is chosen once, as playback starts: the verified copy when there is one.
-            playingFile = local
             start = resume
-        }
-        .onChange(of: local) {
-            // A download that finishes never interrupts the stream. Its copy plays next time.
-            // The player changes source only when its own is gone or has failed.
-            guard failed || (local == nil && playingFile != nil) else { return }
-            playingFile = local
-            failed = false
-            start = resume
-        }
-        .confirmationDialog("Download to this device", isPresented: $offer, titleVisibility: .visible) {
-            if videos.available > 0 { Button("Download") { videos.download(entry) } }
-            Button("Manage downloads") { manage = true }
-        } message: {
-            Text(videos.offer)
-        }
-        .confirmationDialog("Remove download and keep the bookmark?", isPresented: $removing, titleVisibility: .visible) {
-            Button("Remove download", role: .destructive) { videos.remove([entry.id]) }
-        }
-        .sheet(isPresented: $manage) {
-            NavigationStack {
-                VideoSettings(library: library).toolbar { Button("Done") { manage = false } }
-            }
         }
     }
 
     private var resume: Int { point.watched ? 0 : point.position > 0 ? point.position : video.start }
 
-    @ViewBuilder private var downloadControl: some View {
-        if local != nil {
-            Button { removing = true } label: { Image(systemName: "arrow.down.circle.fill") }
-                .accessibilityLabel("Remove download")
-        } else if videos.downloading == entry.id {
-            Button { videos.cancel() } label: {
-                ZStack {
-                    if let fraction = videos.progress {
-                        Circle().trim(from: 0, to: fraction).stroke(lineWidth: 2).frame(width: 24, height: 24)
-                            .rotationEffect(.degrees(-90))
-                    } else { ProgressView().controlSize(.small) }
-                    Image(systemName: "stop.fill").font(.caption2)
-                }
-            }.accessibilityLabel("Cancel download")
-        } else if entry.canDownloadVideo {
-            Button {
-                if videos.confirmed && videos.available > 0 { videos.download(entry) }
-                else { offer = true }
-            } label: { Image(systemName: "arrow.down.to.line") }
-            .disabled(videos.downloading != nil)
-            .accessibilityLabel("Download")
-        }
-    }
-
     @ViewBuilder private var player: some View {
         if failed {
             Link("Open original ↗", destination: entry.bookmark.url).foregroundStyle(.white)
         } else if let start {
-            if playingFile != nil || video.provider == "file" {
-                NativeMovie(url: playingFile ?? entry.bookmark.url, start: start, pause: pause,
+            if video.provider == "file" {
+                NativeMovie(url: entry.bookmark.url, start: start, pause: pause,
                             onPlay: { pausedByUser = false }, onFailure: { failed = true }, save: record)
-                    .id(playingFile)
             } else if let url = embed(start: start) {
                 EmbeddedMovie(url: url, pause: pause, onPlay: { pausedByUser = false },
                               onFailure: { failed = true }, save: record)
@@ -308,90 +230,6 @@ private struct EmbeddedMovie: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             parent.onFailure()
-        }
-    }
-}
-
-struct VideoSettings: View {
-    let library: Library
-    @Environment(\.pageColors) private var colors
-    @State private var sort = "Largest"
-    @State private var selected = Set<String>()
-    @State private var remove = [String]()
-    @State private var custom = false
-    private let options = [1.0, 2, 5, 10, 20]
-    private var videos: VideoLibrary { library.videos }
-
-    private var sorted: [VideoCopy] {
-        videos.copies.values.sorted { a, b in
-            switch sort {
-            case "Oldest": return a.date < b.date
-            case "Watched" where videos.point(a.id).watched != videos.point(b.id).watched:
-                return videos.point(a.id).watched
-            default: return a.bytes > b.bytes
-            }
-        }
-    }
-
-    var body: some View {
-        @Bindable var model = videos
-        let watched = sorted.filter { videos.point($0.id).watched }.map(\.id)
-        Form {
-            Section {
-                LabeledContent("On this iPhone", value: size(videos.used))
-                Picker("Limit", selection: Binding(get: {
-                    custom || !options.contains(videos.limitGB) ? 0 : videos.limitGB
-                }, set: { value in
-                    custom = value == 0
-                    if !custom { videos.limitGB = value }
-                })) {
-                    ForEach(options, id: \.self) { Text("\(Int($0)) GB").tag($0) }
-                    Text("Custom").tag(0.0)
-                }
-                if custom || !options.contains(videos.limitGB) {
-                    LabeledContent("Limit in GB") {
-                        TextField("GB", value: $model.limitGB, format: .number)
-                            .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
-                    }
-                }
-                Toggle("Wi-Fi only", isOn: $model.wifiOnly)
-            }.disabled(videos.downloading != nil).listRowBackground(colors.panel)
-            if videos.downloading != nil {
-                Button("Cancel download", role: .destructive) { videos.cancel() }
-            }
-            if let error = videos.error {
-                Button { videos.error = nil } label: { Label(error, systemImage: "xmark.circle").font(.footnote) }
-            }
-            if !sorted.isEmpty {
-                Section {
-                    Picker("Sort by", selection: $sort) {
-                        ForEach(["Largest", "Oldest", "Watched"], id: \.self) { Text($0) }
-                    }
-                    ForEach(sorted) { copy in
-                        Button {
-                            if !selected.insert(copy.id).inserted { selected.remove(copy.id) }
-                        } label: {
-                            HStack {
-                                Image(systemName: selected.contains(copy.id) ? "checkmark.circle.fill" : "circle")
-                                Text(library.entries.first { $0.id == copy.id }?.title ?? "Video").lineLimit(2)
-                                Spacer()
-                                Text(size(copy.bytes)).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }.swipeActions {
-                            Button("Remove", role: .destructive) { remove = [copy.id] }
-                        }
-                    }
-                    if !selected.isEmpty { Button("Remove selected", role: .destructive) { remove = Array(selected) } }
-                    if !watched.isEmpty { Button("Remove watched", role: .destructive) { remove = watched } }
-                } header: { Text("Downloads") } footer: { Text("Removing downloads keeps bookmarks and watch progress.") }
-                .listRowBackground(colors.panel)
-            }
-        }
-        .readingForm()
-        .navigationTitle("Video downloads")
-        .confirmationDialog("Remove from this iPhone?", isPresented: .init(get: { !remove.isEmpty }, set: { if !$0 { remove = [] } }),
-                            titleVisibility: .visible, presenting: remove) { ids in
-            Button("Remove", role: .destructive) { videos.remove(ids); selected.subtract(ids) }
         }
     }
 }

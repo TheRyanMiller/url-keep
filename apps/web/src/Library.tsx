@@ -8,7 +8,6 @@ import {
   ArrowUpRight,
   BookOpen,
   CircleCheck,
-  Download,
   Ellipsis,
   FileText,
   Globe,
@@ -26,7 +25,6 @@ import {
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useVideos } from "./video/context";
-import { DownloadButton } from "./video/Storage";
 import { formatTime } from "./video/progress";
 import { resolveBookmarkDestination } from "./bookmark-destination";
 import { haptic } from "./haptics";
@@ -211,11 +209,10 @@ function BookmarkRow({
   const [focusMenu, setFocusMenu] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failedImage, setFailedImage] = useState<string>();
-  const { files, history } = useVideos();
+  const { history } = useVideos();
   const video = bookmark.bucket === "videos";
-  const local = video && files.has(bookmark.id);
   const watch = history.get(bookmark.id);
-  const destination = resolveBookmarkDestination(bookmark, offline.online, video ? local : available);
+  const destination = resolveBookmarkDestination(bookmark, offline.online, available);
   const reader = destination.kind === "reader";
   const canRetry =
     classifyBookmarkUrl(bookmark.normalized_url).autoExtract &&
@@ -272,7 +269,6 @@ function BookmarkRow({
             ? formatTime(Math.max(0, watch.duration - watch.position)) + " left"
             : formatTime(watch.duration)}</span>}
           {watch.watched && <span>watched</span>}
-          {local && <span className="shared-mark"><Download aria-label="downloaded" size={13} /></span>}
           {canRetry && offline.online && (
             <span>
               {busy
@@ -356,7 +352,6 @@ function BookmarkRow({
             }}
             onKeyDown={moveMenuFocus}
           >
-            {video && <DownloadButton item={bookmark} menu />}
             {video && (
               <button className="menu-item" role="menuitem" type="button"
                 onClick={() => history.set(bookmark.id, 0, watch.duration, !watch.watched)}>
@@ -444,7 +439,7 @@ function BookmarkRow({
 
 export function Library() {
   const { compact } = useTheme();
-  const { history, files } = useVideos();
+  const { history } = useVideos();
   const { client } = useAuth();
   const offline = useOffline();
   const location = useLocation();
@@ -486,7 +481,6 @@ export function Library() {
       case "watched": return history.get(b.id).watched;
       case "unwatched": return !history.get(b.id).watched;
       case "in progress": return history.get(b.id).position > 0;
-      case "downloaded": return files.has(b.id);
       default: return true;
     }
   });
@@ -720,7 +714,7 @@ export function Library() {
         </div>
         {activeTab === "videos" && (videoFilter !== "all" || matches.some(item =>
           item.bucket === "videos" && (history.get(item.id).sequence || history.get(item.id).watched ||
-            history.get(item.id).position || files.has(item.id)))) && (
+            history.get(item.id).position))) && (
           <div className="video-filter">
             <select aria-label="filter videos" value={videoFilter} onChange={e=>{
               const next = new URLSearchParams(params);
@@ -732,7 +726,6 @@ export function Library() {
               <option>unwatched</option>
               <option>in progress</option>
               <option>watched</option>
-              {(files.copies.length>0 || videoFilter==="downloaded") && <option>downloaded</option>}
             </select>
           </div>
         )}

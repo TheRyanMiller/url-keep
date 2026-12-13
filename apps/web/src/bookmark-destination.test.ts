@@ -53,7 +53,7 @@ describe("resolveBookmarkDestination", () => {
   });
 });
 
-it("opens a video the server can play in the player and requires a local file offline", () => {
+it("opens a video the server can play in the player while online", () => {
   const video = bookmark({
     bucket: "videos",
     url: "https://youtu.be/AbCdEfGhI01",
@@ -64,7 +64,6 @@ it("opens a video the server can play in the player and requires a local file of
     kind: "watch",
     href: "/watch/bookmark-1",
   });
-  expect(resolveBookmarkDestination(video, false, true).kind).toBe("watch");
   expect(resolveBookmarkDestination(video, false, false).kind).toBe("unavailable");
 });
 

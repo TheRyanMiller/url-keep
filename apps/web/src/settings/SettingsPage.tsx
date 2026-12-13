@@ -6,7 +6,6 @@ import { useAuth, useOffline } from "../session";
 import { toast } from "../toast";
 import { PageHeader, PasswordField, formatDate, formatError } from "../ui";
 import { AppearanceSettings } from "./AppearanceSettings";
-import { VideoSettings } from "../video/Storage";
 import { ConfirmButton, Section } from "./controls";
 import {
   Connection,
@@ -360,7 +359,6 @@ export function SettingsPage() {
       <main className="settings-sections">
         <AppearanceSettings />
         <OfflineReading />
-        <VideoSettings />
         {auth.instance.capabilities.narration ? (
           <Suspense fallback={<TransitionHold />}>
             <OfflineAudioSettings />

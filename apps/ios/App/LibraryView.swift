@@ -6,12 +6,11 @@ private enum Shelf: String, CaseIterable {
 }
 
 enum LibrarySheet: Identifiable {
-    case add, settings, downloads, waiting, rename(Entry)
+    case add, settings, waiting, rename(Entry)
     var id: String {
         switch self {
         case .add: "add"
         case .settings: "settings"
-        case .downloads: "downloads"
         case .waiting: "waiting"
         case .rename(let entry): "edit-" + entry.id
         }
@@ -24,8 +23,6 @@ struct LibraryView: View {
     @State private var path = [String]()
     @State private var shelf = Shelf.all
     @State private var videoFilter = "All videos"
-    @State private var downloadOffer: Entry?
-    @State private var removeCopy: Entry?
     @State private var query = ""
     @State private var searching = false
     @State private var sheet: LibrarySheet?
@@ -67,7 +64,6 @@ struct LibraryView: View {
         .sheet(item: $sheet) { sheet in
             NavigationStack {
                 switch sheet {
-                case .downloads: VideoSettings(library: library).toolbar { Button("Done") { self.sheet = nil } }
                 case .settings: SettingsView(library: library, signOut: signOut)
                 case .waiting: WaitingView(library: library)
                 case .add: EditView(library: library, entry: nil)
@@ -76,17 +72,6 @@ struct LibraryView: View {
             }
             .preferredColorScheme(scheme)
             .presentationDragIndicator(.visible)
-        }
-        .confirmationDialog("Download to this device", isPresented: .init(
-            get: { downloadOffer != nil }, set: { if !$0 { downloadOffer = nil } }
-        ), titleVisibility: .visible, presenting: downloadOffer) { entry in
-            if library.videos.available > 0 { Button("Download") { library.videos.download(entry) } }
-            Button("Manage downloads") { sheet = .downloads }
-        } message: { _ in Text(library.videos.offer) }
-        .confirmationDialog("Remove download and keep the bookmark?", isPresented: .init(
-            get: { removeCopy != nil }, set: { if !$0 { removeCopy = nil } }
-        ), titleVisibility: .visible, presenting: removeCopy) { entry in
-            Button("Remove download", role: .destructive) { library.videos.remove([entry.id]) }
         }
         .alert("Delete this save?", isPresented: .init(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                presenting: deleting) { entry in
@@ -131,7 +116,6 @@ struct LibraryView: View {
             case "Unwatched": return !point.watched
             case "In progress": return point.position > 0
             case "Watched": return point.watched
-            case "Downloaded": return library.videos.copies[entry.id] != nil
             default: return true
             }
         }
@@ -174,9 +158,6 @@ struct LibraryView: View {
                     Menu {
                         Picker("Show", selection: $videoFilter) {
                             ForEach(["All videos", "Unwatched", "In progress", "Watched"], id: \.self) { Text($0) }
-                            if !library.videos.copies.isEmpty || videoFilter == "Downloaded" {
-                                Text("Downloaded").tag("Downloaded")
-                            }
                         }
                     } label: {
                         icon(videoFilter == "All videos" ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
@@ -191,7 +172,7 @@ struct LibraryView: View {
                 }
             }
             if let error = library.videos.error {
-                Button { sheet = .downloads } label: {
+                Button { library.videos.error = nil } label: {
                     Label(error, systemImage: "exclamationmark.circle").font(.footnote).padding(12)
                 }
             } else if let problem = library.syncProblem, library.snapshot != nil {
@@ -307,16 +288,6 @@ struct LibraryView: View {
     @ViewBuilder private func menu(_ entry: Entry) -> some View {
         Link(destination: entry.bookmark.url) { Label("Open original", systemImage: "arrow.up.right.square") }
         if entry.video {
-            if library.videos.copies[entry.id] != nil {
-                Button("Remove download", systemImage: "minus.circle") { removeCopy = entry }
-            } else if library.videos.downloading == entry.id {
-                Button("Cancel download", systemImage: "xmark.circle") { library.videos.cancel() }
-            } else if entry.canDownloadVideo {
-                Button("Download", systemImage: "arrow.down.circle") {
-                    if library.videos.confirmed && library.videos.available > 0 { library.videos.download(entry) }
-                    else { downloadOffer = entry }
-                }.disabled(library.videos.downloading != nil)
-            }
             let watched = library.videos.point(entry.id).watched
             Button(watched ? "Mark unwatched" : "Mark watched", systemImage: watched ? "circle" : "checkmark.circle") {
                 library.videos.toggle(entry.id)

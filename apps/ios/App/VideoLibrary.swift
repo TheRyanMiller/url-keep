@@ -18,20 +18,10 @@ struct WatchPoint: Codable, Equatable {
     }
 }
 
-struct VideoCopy: Codable, Identifiable {
-    let id: String
-    let bytes: Int
-    let date: Date
-}
-
 private struct VideoIndex: Codable {
     var cursor = 0
     var points = [String: WatchPoint]()
     var pending = Set<String>()
-    var copies = [String: VideoCopy]()
-    var limitGB = 5.0
-    var wifiOnly = true
-    var confirmed = false
 }
 
 @MainActor @Observable
@@ -42,26 +32,7 @@ final class VideoLibrary {
     private var closed = false
     @ObservationIgnored private var syncing: Task<Void, Never>?
     @ObservationIgnored private var writing = [String: Task<Void, Never>]()
-    @ObservationIgnored private var transfer: Task<Void, Never>?
-    private(set) var downloading: String?
-    private(set) var progress: Double?
     var error: String?
-    var limitGB: Double {
-        get { index.limitGB }
-        set {
-            guard downloading == nil, (0.1...1000).contains(newValue) else { return }
-            index.limitGB = newValue
-            persist()
-        }
-    }
-    var wifiOnly: Bool {
-        get { index.wifiOnly }
-        set { index.wifiOnly = newValue; persist() }
-    }
-    var confirmed: Bool { index.confirmed }
-    var copies: [String: VideoCopy] { index.copies }
-    var used: Int { index.copies.values.reduce(0) { $0 + $1.bytes } }
-    var available: Int { max(0, Int(limitGB * 1_000_000_000) - used) }
 
     init(api: LibraryAPI, root: URL) {
         self.api = api
@@ -76,7 +47,7 @@ final class VideoLibrary {
             if FileManager.default.fileExists(atPath: file.path) {
                 index = try JSONDecoder().decode(VideoIndex.self, from: Data(contentsOf: file))
             }
-        } catch { self.error = "Couldn’t open video storage." }
+        } catch { self.error = "Couldn’t open watch progress." }
     }
 
     private func persist() {
@@ -84,26 +55,18 @@ final class VideoLibrary {
         do {
             try JSONEncoder().encode(index).write(to: folder.appending(path: "index"),
                                                   options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        } catch { self.error = "Couldn’t save video settings or progress." }
+        } catch { self.error = "Couldn’t save watch progress." }
     }
 
     func reconcile(_ entries: [Entry]) {
         let keep = Set(entries.filter(\.video).map(\.id))
-        if let downloading, !keep.contains(downloading) { cancel() }
         index.points = index.points.filter { keep.contains($0.key) }
         index.pending.formIntersection(keep)
-        index.copies = index.copies.filter { keep.contains($0.key) && local($0.key) != nil }
-        if let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
-            for file in files where file.pathExtension == "mp4" && index.copies[file.deletingPathExtension().lastPathComponent] == nil {
-                try? FileManager.default.removeItem(at: file)
-            }
-        }
         persist()
     }
 
     func close() {
         closed = true
-        cancel()
         syncing?.cancel()
         for task in writing.values { task.cancel() }
     }
@@ -174,146 +137,5 @@ final class VideoLibrary {
         }
         syncing = task
         return task
-    }
-
-    func local(_ id: String) -> URL? {
-        guard !closed, UUID(uuidString: id) != nil, let copy = index.copies[id] else { return nil }
-        let file = folder.appending(path: id + ".mp4")
-        guard (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) == copy.bytes else { return nil }
-        return file
-    }
-
-    func remove(_ ids: [String]) {
-        for id in ids where UUID(uuidString: id) != nil && index.copies[id] != nil {
-            do {
-                let url = folder.appending(path: id + ".mp4")
-                if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
-                index.copies[id] = nil
-            } catch { self.error = "Couldn’t remove download." }
-        }
-        persist()
-    }
-
-    func cancel() { transfer?.cancel() }
-
-    func download(_ entry: Entry) {
-        guard !closed, downloading == nil, entry.video, entry.bookmark.downloadable == true,
-              UUID(uuidString: entry.id) != nil, local(entry.id) == nil else { return }
-        guard available > 0 else { error = "Video storage is full. Remove downloads or raise the limit."; return }
-        downloading = entry.id
-        index.confirmed = true
-        persist()
-        error = nil
-        transfer = Task {
-            defer { downloading = nil; progress = nil; transfer = nil }
-            do { try await receive(entry.id) }
-            catch where Task.isCancelled { }
-            catch KeepError.changed { self.error = "Server busy or out of video storage. Try again later." }
-            catch let reason as VideoProblem { self.error = reason.rawValue }
-            catch let failure as URLError where wifiOnly && failure.code == .notConnectedToInternet {
-                self.error = "Connect to Wi-Fi or turn off Wi-Fi only in Video settings."
-            }
-            catch { self.error = "Couldn’t download this video. Try again." }
-        }
-    }
-
-    private func checkSpace(for size: Int) throws {
-        let free = try folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-        if let bytes = free.volumeAvailableCapacityForImportantUsage, bytes < size + 256_000_000 {
-            throw VideoProblem.space
-        }
-    }
-
-    private func receive(_ id: String) async throws {
-        try checkSpace(for: 1)
-        // Send only the user-selected allowance. Device free space stays local.
-        let body = try JSONEncoder().encode(["available": available])
-        let token = api.session.token
-        let first = try await api.client.request("bookmarks/\(id)/download", method: "POST", token: token,
-                                                 jsonData: body, allowsCellularAccess: !wifiOnly)
-        var job = try JSONDecoder().decode(VideoJob.self, from: first)
-        guard UUID(uuidString: job.id) != nil else { throw KeepError.incompatible }
-        let path = "downloads/" + job.id
-        defer {
-            Task { [api] in _ = try? await api.client.request(path, method: "DELETE", token: token) }
-        }
-        let deadline = Date.now.addingTimeInterval(21 * 60)
-        while job.state == "preparing" && Date.now < deadline {
-            try await Task.sleep(for: .seconds(1))
-            let data = try await api.client.request(path, token: token, allowsCellularAccess: !wifiOnly)
-            job = try JSONDecoder().decode(VideoJob.self, from: data)
-        }
-        if job.error == "device_full" { throw VideoProblem.full }
-        if job.error == "server_full" { throw VideoProblem.server }
-        guard job.state == "ready", job.bytes > 0, let sha = job.sha256 else { throw KeepError.unavailable }
-        guard job.mime == "video/mp4" || job.mime == "video/x-m4v" else { throw VideoProblem.format }
-        guard job.bytes <= available else { throw VideoProblem.full }
-        try checkSpace(for: job.bytes)
-        var request = URLRequest(url: api.session.origin.appending(path: "api/" + path + "/file"), timeoutInterval: 60)
-        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-        request.allowsCellularAccess = !wifiOnly
-        progress = 0
-        let delegate = VideoTransfer(limit: job.bytes) { [weak self] fraction in
-            Task { @MainActor in
-                if self?.downloading == id { self?.progress = fraction }
-            }
-        }
-        let (temporary, response) = try await KeepClient.session.download(for: request, delegate: delegate)
-        defer { try? FileManager.default.removeItem(at: temporary) }
-        try KeepClient.validate(response, authenticated: true)
-        guard (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "ETag") == "\"\(sha)\"" else {
-            throw KeepError.incompatible
-        }
-        try await Self.verify(temporary, bytes: job.bytes, sha: sha)
-        try Task.checkCancellation()
-        guard !closed, job.bytes <= available else { throw VideoProblem.full }
-        let file = folder.appending(path: id + ".mp4")
-        try FileManager.default.moveItem(at: temporary, to: file)
-        index.copies[id] = VideoCopy(id: id, bytes: job.bytes, date: Date())
-        persist()
-    }
-
-    private nonisolated static func verify(_ file: URL, bytes: Int, sha: String) async throws {
-        try LibraryFiles.verify(file, bytes: bytes, sha256: sha)
-    }
-}
-
-private struct VideoJob: Decodable {
-    let id: String
-    let state: String
-    let bytes: Int
-    let mime: String?
-    let sha256: String?
-    let error: String?
-}
-
-private enum VideoProblem: String, Error {
-    case full = "Video storage limit reached. Remove downloads or increase the limit."
-    case space = "Not enough space on this iPhone."
-    case server = "This video exceeds the server’s storage allowance."
-    case format = "This video format can’t be saved on iPhone."
-}
-
-private final class VideoTransfer: NSObject, URLSessionDownloadDelegate {
-    let limit: Int
-    let update: @Sendable (Double) -> Void
-
-    init(limit: Int, update: @escaping @Sendable (Double) -> Void) {
-        self.limit = limit
-        self.update = update
-    }
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
-                    totalBytesWritten bytes: Int64, totalBytesExpectedToWrite expected: Int64) {
-        guard bytes <= limit, expected <= limit else { downloadTask.cancel(); return }
-        if bytes * 100 / Int64(limit) != (bytes - bytesWritten) * 100 / Int64(limit) {
-            update(Double(bytes) / Double(limit))
-        }
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        completionHandler(nil)
     }
 }

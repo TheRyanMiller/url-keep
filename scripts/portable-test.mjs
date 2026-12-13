@@ -100,18 +100,6 @@ async function read(cookie) {
 }
 try {
   if (swiftClient) {
-    // A deterministic provider fixture. No external credentials, media, or runtime.
-    env.YT_DLP_PATH = join(dir, "test provider");
-    env.FFMPEG_PATH = join(dir, "test merger");
-    // Stands in for yt-dlp: prints the size, then leaves the merged file in the folder it is given.
-    writeFileSync(env.YT_DLP_PATH, `#!/bin/sh
-case "$1" in --version) echo fixture; exit 0;; esac
-while [ $# -gt 1 ]; do [ "$1" = "-P" ] && folder=$2; shift; done
-[ "$1" = "https://www.youtube.com/watch?v=Abc12345xyz" ] || exit 1
-echo 19
-printf '0000ftypisomfixture' > "$folder/media.mp4"
-`, { mode: 0o700 });
-    writeFileSync(env.FFMPEG_PATH, "#!/bin/sh\necho fixture\n", { mode: 0o700 });
     execFileSync("swiftc", [
       "apps/ios/Shared/KeepClient.swift",
       "apps/ios/Shared/Outbox.swift",

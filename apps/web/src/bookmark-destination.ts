@@ -11,7 +11,7 @@ export function resolveBookmarkDestination(
   availableOffline: boolean,
 ): BookmarkDestination {
   // The server names the videos this app can play. Any other video opens at its source.
-  if (bookmark.video && (online || availableOffline)) {
+  if (bookmark.video && online) {
     return { kind: "watch", href: `/watch/${bookmark.id}` };
   }
   if (

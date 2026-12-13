@@ -7,25 +7,18 @@ import { getOfflineDb } from "../offline/db";
 import { sendLink } from "../share";
 import { useVideos } from "./context";
 import { formatTime } from "./progress";
-import { DownloadButton } from "./Storage";
 
 function Player({ item, stop }: { item: Bookmark; stop: RefObject<(() => void) | null> }) {
-  const { history, files } = useVideos();
+  const { history } = useVideos();
   const { online } = useOffline();
   const info = item.video!;
   const [start] = useState(() => {
     const state = history.get(item.id);
     return state.watched ? 0 : state.position || info.start;
   });
-  const [local, setLocal] = useState<string>();
   const [failed, setFailed] = useState(false);
-  const [fileError, setFileError] = useState(false);
   const frame = useRef<HTMLIFrameElement>(null);
   const media = useRef<HTMLVideoElement>(null);
-  // Finishing a download must not interrupt an active stream.
-  const [preferLocal, setPreferLocal] = useState(() => files.has(item.id));
-  const saved = files.has(item.id) && (preferLocal || !online || failed);
-
   const last = useRef(0);
   const manual = useRef(false);
   useEffect(() => {
@@ -39,31 +32,7 @@ function Player({ item, stop }: { item: Bookmark; stop: RefObject<(() => void) |
     };
   }, [stop]);
   useEffect(() => {
-    if (!saved) {
-      setLocal(undefined);
-      return;
-    }
-    setPreferLocal(true);
-    setFileError(false);
-    let alive = true;
-    let url: string | undefined;
-    void files
-      .file(item.id)
-      .then((blob) => {
-        if (!alive || !blob) return;
-        url = URL.createObjectURL(blob);
-        setLocal(url);
-      })
-      .catch(() => {
-        if (alive) setFileError(true);
-      });
-    return () => {
-      alive = false;
-      if (url) URL.revokeObjectURL(url);
-    };
-  }, [files, item.id, saved]);
-  useEffect(() => {
-    if (info.provider !== "youtube" || saved || !online) return;
+    if (info.provider !== "youtube" || !online) return;
     const timeout = setTimeout(() => setFailed(true), 16000);
     const message = (e: MessageEvent) => {
       if (
@@ -89,7 +58,7 @@ function Player({ item, stop }: { item: Bookmark; stop: RefObject<(() => void) |
       clearTimeout(timeout);
       window.removeEventListener("message", message);
     };
-  }, [history, item.id, info.provider, saved, online]);
+  }, [history, item.id, info.provider, online]);
   function checkpoint(el: HTMLVideoElement) {
     if (!manual.current && el.currentTime > 0 && Number.isFinite(el.duration)) {
       last.current = Date.now();
@@ -106,8 +75,8 @@ function Player({ item, stop }: { item: Bookmark; stop: RefObject<(() => void) |
       persist();
       window.removeEventListener("pagehide", persist);
     };
-  }, [local, item.id]);
-  if (saved ? fileError : failed || !online)
+  }, [item.id]);
+  if (failed || !online)
     return (
       <div className="watch-error" role="status">
         {!online ? "offline" : "playback unavailable"}
@@ -118,20 +87,17 @@ function Player({ item, stop }: { item: Bookmark; stop: RefObject<(() => void) |
         )}
       </div>
     );
-  if (saved && !local) return <div className="watch-error">opening…</div>;
-  if (local || info.provider === "file")
+  if (info.provider === "file")
     return (
       <video
         ref={media}
         controls
         autoPlay
         playsInline
-        src={local ?? item.url}
-        onError={() => (local ? setFileError(true) : setFailed(true))}
+        src={item.url}
+        onError={() => setFailed(true)}
         onLoadedMetadata={(e) => {
-          const time = local ? history.get(item.id) : null;
-          const from = time?.watched ? 0 : time?.position || start;
-          if (from && from < e.currentTarget.duration) e.currentTarget.currentTime = from;
+          if (start && start < e.currentTarget.duration) e.currentTarget.currentTime = start;
         }}
         onPlay={() => {
           manual.current = false;
@@ -166,7 +132,7 @@ function Player({ item, stop }: { item: Bookmark; stop: RefObject<(() => void) |
 export default function Watch() {
   const { id } = useParams();
   const { initialized, online, syncVersion } = useOffline();
-  const { history, files } = useVideos();
+  const { history } = useVideos();
   const [item, setItem] = useState<Bookmark | null>();
   const stop = useRef<(() => void) | null>(null);
   const navigate = useNavigate();
@@ -176,7 +142,7 @@ export default function Watch() {
     let alive = true;
     void Promise.all([
       getOfflineDb().then((db) => db.get("bookmarks", id)),
-      online && !files.has(id)
+      online
         ? Promise.race([
             history.sync().catch(() => {}),
             new Promise((resolve) => setTimeout(resolve, 1500)),
@@ -192,7 +158,7 @@ export default function Watch() {
     return () => {
       alive = false;
     };
-  }, [initialized, online, history, files, id, syncVersion]);
+  }, [initialized, online, history, id, syncVersion]);
   const state = history.get(id ?? "");
   const action = state.watched ? "mark unwatched" : "mark watched";
   return (
@@ -207,7 +173,6 @@ export default function Watch() {
         </button>
         {item && (
           <div className="nav">
-            <DownloadButton item={item} />
             <button
               className="icon-button"
               title={action}

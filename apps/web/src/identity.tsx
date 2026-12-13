@@ -1,7 +1,6 @@
 import { ApiError, UrlKeepClient } from "@url-keep/api-client";
 import { instanceSchema, userSchema, type Instance, type User } from "@url-keep/shared";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { clearVideos } from "./video/files";
 import { activeScope, bindPrivateStorage, clearDetachedStorage, storageScope } from "./offline/db";
 
 const sessionKey = "url-keep:reader";
@@ -79,10 +78,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       localStorage.setItem(sessionKey, JSON.stringify(identity));
     } catch {}
-    if (old && old !== key) {
-      clearDetachedStorage(old);
-      void clearVideos(old).catch(() => {});
-    }
+    if (old && old !== key) clearDetachedStorage(old);
     const controller = new AbortController();
     const client = browser(controller.signal, user?.id, () => {
       if (controller.signal.aborted) return;

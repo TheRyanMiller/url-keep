@@ -105,18 +105,6 @@ describe("UrlKeepClient request ownership", () => {
   });
 });
 
-it("asks for a video download with only the space left on the device", async () => {
-  const job = { id: "00000000-0000-4000-8000-000000000005", state: "preparing", bytes: 0 };
-  const mock = vi.fn().mockResolvedValue(Response.json(job, { status: 202 }));
-  vi.stubGlobal("fetch", mock);
-  const client = new UrlKeepClient({ baseUrl: "https://keep.example/api" });
-  expect(await client.prepareVideo("bookmark-1", 1_500_000_000)).toEqual(job);
-  expect(mock).toHaveBeenCalledWith(
-    "https://keep.example/api/bookmarks/bookmark-1/download",
-    expect.objectContaining({ method: "POST", body: '{"available":1500000000}' }),
-  );
-});
-
 it("shares the discovery, session and save contract with iPhone", async () => {
   const mock = vi
     .fn()

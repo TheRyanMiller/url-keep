@@ -2,7 +2,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { UrlKeepClient } from "@url-keep/api-client";
 import { bindPrivateStorage } from "../offline/db";
 import { WatchHistory, formatTime } from "./progress";
-import { VideoFiles, availableBytes, GB } from "./files";
 
 beforeEach(() => {
   const storage = new Map();
@@ -17,11 +16,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("respects both the device allowance and browser headroom even when the limit is lowered", () => {
-  expect(availableBytes(2 * GB, GB, { quota: 10 * GB })).toBe(GB);
-  expect(availableBytes(GB, 2 * GB, {})).toBe(0);
-  expect(availableBytes(2 * GB, 0, { quota: GB, usage: 800e6 })).toBe(72e6);
+it("shows hours only for long videos", () => {
   expect(formatTime(7209)).toBe("2:00:09");
+  expect(formatTime(69)).toBe("1:09");
 });
 
 it("replays disconnected checkpoints only in the same library and accepts a newer remote version", async () => {
@@ -76,18 +73,6 @@ it("does not let an in-flight checkpoint erase a later mark watched", async () =
     watched: true,
   });
   expect(history.get("x")).toMatchObject({ sequence: 3, watched: true });
-});
-
-it("keeps another tab's file index when changing the limit", () => {
-  const tab = new VideoFiles({} as UrlKeepClient, vi.fn());
-  localStorage.setItem(
-    "url_keep_video:alice",
-    JSON.stringify({ copies: [{ id: "x", size: GB }], confirmed: true }),
-  );
-  tab.configure({ limit: GB });
-  expect(tab.has("x")).toBe(true);
-  expect(tab.used).toBe(GB);
-  expect(tab.confirmed).toBe(true);
 });
 
 it("drops deleted saves even when a checkpoint is waiting for a connection", async () => {

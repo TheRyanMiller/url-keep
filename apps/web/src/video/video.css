@@ -25,33 +25,10 @@
   font: 600 clamp(20px, 3vw, 28px)/1.25 var(--font);
   overflow-wrap: anywhere;
 }
-.video-percent {
-  position: absolute;
-  margin-top: 44px;
-  font-size: 11px;
-}
 .bookmark-image.video-image {
   aspect-ratio: 16/9;
   width: clamp(86px, 22vw, 116px);
   height: auto;
-}
-.video-file label {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  overflow-wrap: anywhere;
-  min-width: 0;
-  flex: 1;
-}
-.video-file input {
-  flex: none;
-}
-.video-file span {
-  white-space: nowrap;
-  color: var(--muted);
-}
-#custom-limit {
-  width: 6em;
 }
 .video-filter {
   display: flex;

@@ -48,11 +48,6 @@ struct SettingsView: View {
                 Text("Articles you open stay on this iPhone, photos included. Changing the download setting keeps existing files.")
             }
             .listRowBackground(colors.panel)
-            if library.entries.contains(where: { $0.bookmark.downloadable == true }) || !library.videos.copies.isEmpty {
-                Section("Offline video") {
-                    NavigationLink("Video downloads") { VideoSettings(library: library) }
-                }.listRowBackground(colors.panel)
-            }
             Section("Save from other apps") {
                 Label("Tap Share, then URL Keep.", systemImage: "square.and.arrow.up")
                 Text("For one-tap access, swipe to More in the app row, tap Edit, and move URL Keep to the top of Favorites.")

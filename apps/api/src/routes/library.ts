@@ -75,11 +75,7 @@ function bookmarkMutationItem(
   content: ArticleContentRecord | null,
 ) {
   return {
-    bookmark: {
-      ...bookmarkToApi(bookmark, shareOrigin(c)),
-      ...(bookmark.bucket === "videos" && c.env.DOWNLOADS?.eligible(bookmark.url)
-        ? { downloadable: true } : {}),
-    },
+    bookmark: bookmarkToApi(bookmark, shareOrigin(c)),
     article: articleMetadataToApi(content),
   };
 }
@@ -252,9 +248,8 @@ library.post("/bookmarks/:id/extract", (c) => {
   return c.json({ item: bookmarkMutationItem(c, current, existing) }, 202);
 });
 
-library.delete("/bookmarks/:id", async (c) => {
+library.delete("/bookmarks/:id", (c) => {
   if (!c.get("store").deleteBookmark(c.get("auth").user.id, c.req.param("id")))
     return errorResponse("not_found", "Bookmark not found", 404);
-  await c.env.DOWNLOADS?.discard(c.get("auth").user.id, c.req.param("id"));
   return c.body(null, 204);
 });

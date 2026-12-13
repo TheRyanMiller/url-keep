@@ -6,7 +6,6 @@ import { accounts } from "./routes/accounts";
 import { narration } from "./routes/narration";
 import { shares } from "./routes/shares";
 import { transfer } from "./routes/transfer";
-import { downloads } from "./routes/downloads";
 import { watch } from "./routes/watch";
 import { library } from "./routes/library";
 
@@ -53,7 +52,6 @@ export function createApp() {
   app.route("/", transfer);
   app.route("/", shares);
   app.route("/", narration);
-  app.route("/", downloads);
   app.route("/", watch);
   app.route("/", library);
   return app;

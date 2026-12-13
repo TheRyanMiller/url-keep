@@ -64,7 +64,6 @@ export const bookmarkSchema = z.object({
   url: z.string().url(),
   normalized_url: z.string().url(),
   bucket: bookmarkBucketSchema,
-  downloadable: z.boolean().optional(),
   video: z.object({
     provider: z.enum(["youtube", "vimeo", "loom", "file"]),
     id: z.string(),
@@ -322,16 +321,3 @@ export type CreateBookmarkRequest = z.infer<typeof createBookmarkRequestSchema>;
 export type UpdateBookmarkTitleRequest = z.infer<typeof updateBookmarkTitleRequestSchema>;
 export type ContentSource = z.infer<typeof contentSourceSchema>;
 export type ChangePasswordRequest = z.infer<typeof changePasswordRequestSchema>;
-
-// The space left on the device that asks. The server never prepares a larger file.
-export const downloadRequestSchema = z.object({ available: z.number().int().positive() });
-export const downloadStatusSchema = z.object({
-  id: z.uuid(),
-  state: z.enum(["preparing", "ready", "failed"]),
-  bytes: z.number().int().nonnegative(),
-  total: z.number().int().positive().optional(),
-  sha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-  mime: z.string().optional(),
-  error: z.enum(["device_full", "server_full", "unavailable"]).optional(),
-});
-export type DownloadStatus = z.infer<typeof downloadStatusSchema>;

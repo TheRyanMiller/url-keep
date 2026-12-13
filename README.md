@@ -34,13 +34,7 @@ If the new page has at least 30% less readable text, URL Keep keeps your origina
 
 ## Videos
 
-Saving a video adds a link and looks up public metadata. Open it to play, or choose **Download** from the video menu to keep a copy on this device. YouTube and direct video playback sync your place privately. Other embeds support marking watched manually. Use **Open original** when a provider blocks playback.
-
-Direct HTTPS MP4, M4V and WebM files can be downloaded on any server. iPhone downloads require MP4 or M4V.
-
-For YouTube, Vimeo and Loom, set `YT_DLP_PATH` and `FFMPEG_PATH` to the absolute paths of [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [FFmpeg](https://ffmpeg.org) and restart the server. YouTube also needs [Deno](https://deno.com) 2.3 or newer on the server’s `PATH`, which yt-dlp uses to read YouTube’s player. The server will not start with only one of the two set or with a path that is not an executable, and `url-keep doctor` runs both. It downloads H.264 video and AAC audio up to 720p and merges them into one MP4. Some sources have no compatible stream.
-
-The server prepares one video at a time. It deletes the temporary file after transfer, after 30 minutes without progress, or after two hours. Defaults are `VIDEO_TEMP_GB=5` total and `VIDEO_FILE_GB=2` per file; a merge briefly needs twice the file’s size. Under **Settings → Offline video**, choose a device limit (5 GB on iPhone, 2 GB per browser) and remove old downloads without losing bookmarks. iPhone starts with Wi-Fi only. Browser storage may be reclaimed.
+Saving a video adds a link and looks up public metadata. Open it to play. Videos stream from their source and need a connection. YouTube and direct video playback sync your place privately. Other embeds support marking watched manually. Use **Open original** when a provider blocks playback.
 
 ## Manage access
 
