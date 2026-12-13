@@ -2,6 +2,7 @@ import DOMPurify from "dompurify";
 import {
   ARTICLE_ALLOWED_ATTRIBUTES,
   ARTICLE_SANITIZER_POLICY,
+  removeLinkHint,
 } from "@url-keep/shared";
 
 export function sanitizeArticleHtml(contentHtml: string, apiOrigin: string) {
@@ -31,6 +32,7 @@ export function sanitizeArticleHtml(contentHtml: string, apiOrigin: string) {
   }
 
   for (const link of template.content.querySelectorAll("a")) {
+    removeLinkHint(link);
     const href = link.getAttribute("href");
     if (href && !hasAllowedScheme(href, apiOrigin)) {
       link.removeAttribute("href");

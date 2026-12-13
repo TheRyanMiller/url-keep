@@ -122,7 +122,7 @@ function narrationContext(db: Database, userId: string, bookmarkId: string): Nar
       FROM bookmarks b
       LEFT JOIN article_content ac
         ON ac.bookmark_id = b.id AND ac.user_id = b.user_id
-      LEFT JOIN narrations n ON n.article_id = ac.id
+      LEFT JOIN narrations n ON n.article_id = ac.id AND n.stale = 0
       WHERE b.id = ? AND b.user_id = ?
       LIMIT 1
     `,
@@ -381,21 +381,25 @@ export async function requestNarration(
     const now = nowIso();
     const id = makeId();
     const serviceJobId = makeId();
-    const result = env.DB.run(
-      `
+    // The existing delete trigger schedules provider cleanup only on replacement.
+    const [, result] = env.DB.batch([
+      ["DELETE FROM narrations WHERE article_id = ? AND stale = 1", articleId],
+      [
+        `
         INSERT INTO narrations(
           id, article_id, service_job_id, text_sha256, status, retry_count,
           created_at, updated_at
         ) VALUES (?, ?, ?, ?, 'pending', 0, ?, ?)
         ON CONFLICT(article_id) DO NOTHING
       `,
-      id,
-      articleId,
-      serviceJobId,
-      derived.sha256,
-      now,
-      now,
-    );
+        id,
+        articleId,
+        serviceJobId,
+        derived.sha256,
+        now,
+        now,
+      ],
+    ]);
     created = (result.changes ?? 0) === 1;
     const current = narrationContext(env.DB, userId, bookmarkId);
     if (current.article_id !== articleId) {

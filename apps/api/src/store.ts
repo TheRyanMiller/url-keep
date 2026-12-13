@@ -273,7 +273,7 @@ export class Store {
           n.duration_ms AS narration_duration_ms
         FROM bookmarks b
         LEFT JOIN article_content ac ON ac.bookmark_id = b.id AND ac.user_id = b.user_id
-        LEFT JOIN narrations n ON n.article_id = ac.id AND n.status = 'ready'
+        LEFT JOIN narrations n ON n.article_id = ac.id AND n.status = 'ready' AND n.stale = 0
         WHERE ${clauses.join(" AND ")}
         ORDER BY b.created_at DESC, b.id DESC
         LIMIT ?

@@ -1,5 +1,7 @@
 import { hash } from "node:crypto";
+import { removeLinkHint } from "@url-keep/shared";
 import { parseHTML } from "linkedom";
+import type { Database } from "./database";
 
 export const NARRATION_TEXT_MAX_CHARS = 100_000;
 
@@ -30,15 +32,23 @@ function sentence(value: string): string {
   return TERMINAL_PUNCTUATION.test(value) ? value : `${value}.`;
 }
 
-export function deriveNarrationText(input: { title: string; contentHtml: string }): {
-  text: string;
-  sha256: string;
-} {
-  const title = normalizeText(input.title);
+type Source = { title: string; contentHtml: string };
+
+function article(input: Source) {
   const { document } = parseHTML("<html><body></body></html>");
   const container = document.createElement("article");
   container.innerHTML = input.contentHtml;
+  return container;
+}
 
+export function deriveNarrationText(input: Source) {
+  const container = article(input);
+  for (const link of container.querySelectorAll("a[href]")) removeLinkHint(link);
+  return speech(input.title, container);
+}
+
+function speech(rawTitle: string, container: Element) {
+  const title = normalizeText(rawTitle);
   const blocks: string[] = [];
   const seen = new Set<string>();
   if (title) {
@@ -67,4 +77,35 @@ export function deriveNarrationText(input: { title: string; contentHtml: string 
     text,
     sha256: hash("sha256", text),
   };
+}
+
+// Only retire a recording if it actually spoke a hint. Leave the immutable
+// article, public links and reading positions alone. Never submit a job here.
+export function migrateNarrationHints(db: Database) {
+  const candidates = db.all<{ id: string }>(`
+    SELECT n.id FROM narrations n JOIN article_content a ON a.id = n.article_id
+    WHERE n.status IN ('ready', 'pending') AND a.content_html LIKE '%open%'
+  `);
+  // Read one body at a time, even when upgrading a large offline library.
+  for (const { id } of candidates) {
+    const row = db.get<Source & { text_sha256: string }>(
+      `SELECT a.title, a.content_html AS contentHtml, n.text_sha256
+       FROM narrations n JOIN article_content a ON a.id = n.article_id WHERE n.id = ?`,
+      id,
+    )!;
+    const container = article(row);
+    try {
+      if (speech(row.title, container).sha256 !== row.text_sha256) continue;
+      for (const link of container.querySelectorAll("a[href]")) removeLinkHint(link);
+      if (speech(row.title, container).sha256 !== row.text_sha256) {
+        db.run("UPDATE narrations SET stale = 1 WHERE id = ?", id);
+      }
+    } catch (error) {
+      if (!(error instanceof NarrationTextError)) throw error;
+    }
+  }
+  db.run(`UPDATE offline_sync_state SET revision = revision + 1 WHERE user_id IN (
+    SELECT a.user_id FROM narrations n JOIN article_content a ON a.id = n.article_id
+    WHERE n.stale = 1 AND n.status = 'ready'
+  )`);
 }

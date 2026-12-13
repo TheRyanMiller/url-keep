@@ -46,3 +46,54 @@ export const ARTICLE_SANITIZER_POLICY = {
 export const ARTICLE_ALLOWED_ATTRIBUTES = [
   ...new Set(Object.values(ARTICLE_SANITIZER_POLICY.allowedAttributes).flat()),
 ];
+
+// Only a trailing annotation on an already named link. Never strip hidden
+// text globally: it may be the only label for an icon or a footnote.
+const HIDDEN_LABEL =
+  ".sr-only, .visually-hidden, .visuallyhidden, .screen-reader-only, .screen-reader-text";
+const WINDOW_HINT = /[(\[]\s*opens?\s+in\s+(?:a\s+)?new\s+(?:window|tab)\s*[)\]]$/i;
+
+// A publisher may put a zero-width space or word joiner between the label and its icon.
+function trimLinkEnd(value: string) {
+  let end = value.length;
+  while (end && /[\s\u200b\u2060]/u.test(value[end - 1])) end--;
+  return value.slice(0, end);
+}
+
+export function removeLinkHint(link: Element) {
+  if (!link.hasAttribute("href") || link.closest("pre, code")) return;
+  let tail = link.lastChild;
+  while (
+    tail &&
+    (tail.nodeType === 8 || (tail.nodeType === 3 && !trimLinkEnd(tail.textContent ?? "")))
+  ) {
+    tail = tail.previousSibling;
+  }
+  if (!tail) return;
+  const element = tail.nodeType === 1 ? (tail as Element) : null;
+  if (element?.matches("code, pre") || element?.querySelector("code, pre, img")) return;
+
+  // With publisher markup, a hidden aside can be in any language. Saved
+  // HTML loses those classes, so require an explicit window/tab suffix.
+  const text = trimLinkEnd(tail.textContent ?? "");
+  const hiddenHint =
+    element?.matches(HIDDEN_LABEL) &&
+    text.length <= 100 &&
+    (link.getAttribute("target") === "_blank" ||
+      /^(?:\(.*\)|\[.*\]|（.*）|opens? in (?:a )?new (?:window|tab))$/i.test(text.trimStart()));
+  const hint = hiddenHint ? text : WINDOW_HINT.exec(text)?.[0];
+  if (!hint) return;
+  const label = trimLinkEnd(link.textContent ?? "").slice(0, -hint.length);
+  if (!trimLinkEnd(label)) return;
+
+  const rest = trimLinkEnd(text.slice(0, -hint.length));
+  if (rest && element) return; // Never flatten formatted content to edit a label.
+  while (link.lastChild !== tail) link.lastChild!.remove();
+  if (rest) {
+    tail.textContent = rest;
+  } else {
+    const previous = tail.previousSibling;
+    if (previous?.nodeType === 3) previous.textContent = trimLinkEnd(previous.textContent ?? "");
+    tail.remove();
+  }
+}

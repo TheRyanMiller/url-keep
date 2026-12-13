@@ -76,7 +76,11 @@ final class ArticleText {
             let words = raw.split(whereSeparator: { $0.isWhitespace })
             guard !words.isEmpty else { space = space || !raw.isEmpty; return }
             if (space || raw.first?.isWhitespace == true), !text.characters.isEmpty,
-               text.characters.last != "\n" { text += AttributedString(" ") }
+               text.characters.last != "\n" {
+                var gap = AttributedString(" ")
+                if let link = style.link, text.runs.last?.link == link { gap.link = link }
+                text += gap
+            }
             value = words.joined(separator: " ")
             space = raw.last?.isWhitespace == true
         }
@@ -91,6 +95,19 @@ final class ArticleText {
             part.underlineStyle = .single
         }
         text += part
+    }
+
+    // Already downloaded copies have lost the publisher's hidden-label classes.
+    // Trim only an explicit suffix of a named link, retaining its styled runs.
+    private func trimLinkHint(_ url: URL) {
+        guard let (link, range) = text.runs[\.link].last, link == url,
+              text.runs.last?.inlinePresentationIntent?.contains(.code) != true,
+              let suffix = text[range].range(
+                of: #"[\s\u200b\u2060\ufeff]*[\(\[]\s*opens?\s+in\s+(?:a\s+)?new\s+(?:window|tab)\s*[\)\]]$"#,
+                options: [.regularExpression, .caseInsensitive]),
+              suffix.lowerBound != range.lowerBound else { return }
+        text.removeSubrange(suffix)
+        space = false
     }
 
     private func walk(_ first: xmlNodePtr?, _ parent: Style) throws {
@@ -144,6 +161,7 @@ final class ArticleText {
             }
             if block { flush(parent.kind) }
             try walk(node.pointee.children, style)
+            if tag == "a", let url = style.link, style.kind != .code { trimLinkHint(url) }
             if block || tag == "li" { flush(style.kind) }
             if tag == "li" { marker = nil }
             if tag == "ul" || tag == "ol" { lists.removeLast() }

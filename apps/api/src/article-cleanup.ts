@@ -1,4 +1,5 @@
 import { parseHTML } from "linkedom";
+import { removeLinkHint } from "@url-keep/shared";
 import { endsWithCutOffPrompt } from "./completeness";
 
 // Runs around Readability. Before it, on the whole page, while class names still say what
@@ -190,6 +191,7 @@ function isJunkImage(image: Element, src: string) {
 }
 
 export function preparePage(document: Document) {
+  for (const link of document.querySelectorAll("a[href]")) removeLinkHint(link);
   const pageProse = proseWords(document.body ?? document.documentElement);
   for (const box of [...document.querySelectorAll(JUNK_BOXES)]) {
     if (box.isConnected && !holdsStory(box, pageProse)) remove(box);

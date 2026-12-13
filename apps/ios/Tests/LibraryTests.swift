@@ -457,6 +457,23 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(ReadingPlace(block: -1, count: 2, atEnd: true).fraction, 1)
     }
 
+    func testLinkHintsInDownloadedArticles() throws {
+        let html = """
+            <p>See <a href="/docs"><code>mode</code>\u{2060}<span>(opens in a new window)</span></a>,
+            then <a href="/more">the notes <span>[opens in new tab]</span></a>.</p>
+            <p>Keep (opens in a new window), <a href="/only">(opens in a new tab)</a>
+            and <a href="/code"><code>example (opens in a new window)</code></a>.</p>
+            """
+        let blocks = try ArticleText.parse(Data(html.utf8), base: origin)
+        XCTAssertEqual(blocks.map { String($0.text.characters) }, [
+            "See mode, then the notes.",
+            "Keep (opens in a new window), (opens in a new tab) and example (opens in a new window)."
+        ])
+        XCTAssertTrue(blocks[0].text.runs.contains {
+            $0.link == origin.appending(path: "docs") && $0.inlinePresentationIntent == .code
+        })
+    }
+
     func testNativeTextAndSafeLinks() throws {
         let html = """
             <h2>Notes &amp; news</h2><p>Keep <strong>this</strong> <a href="/news">story</a><br>é🗞</p>

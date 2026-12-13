@@ -1,4 +1,5 @@
 import { migrateVideos } from "./video-metadata";
+import { migrateNarrationHints } from "./narration-text";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { migrations, sql } from "./node/assets";
 
@@ -41,6 +42,7 @@ export class Database {
         for (const name of pendingMigrations(db)) {
           db.exec(sql("migrations/" + name));
           if (name === "0004_video.sql") migrateVideos(this);
+          if (name === "0007_narration_link_hints.sql") migrateNarrationHints(this);
           db.prepare("INSERT INTO migrations VALUES (?)").run(name);
         }
         if (db.prepare("PRAGMA foreign_key_check").get())
