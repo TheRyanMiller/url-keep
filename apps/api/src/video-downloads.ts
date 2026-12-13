@@ -19,6 +19,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { videoInfo, videoIdentity, type DownloadStatus } from "@url-keep/shared";
+import { publicHost } from "./network";
 import { fetchPage } from "./node/fetch";
 import type { Database } from "./database";
 import type { BookmarkRecord } from "./types";
@@ -260,7 +261,8 @@ export class VideoDownloads {
   // A direct file needs only this server. Any other video needs the tools.
   eligible(url: string) {
     const info = videoInfo(url);
-    return !!info && (info.provider === "file" || !!this.config.tools);
+    if (!info) return false;
+    return info.provider === "file" ? publicHost(new URL(url).hostname) : !!this.config.tools;
   }
 
   get(id: string, user: string, token: string) {

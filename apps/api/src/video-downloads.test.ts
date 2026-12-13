@@ -87,6 +87,21 @@ it("prepares only on request and releases after verified range transfer", async 
   expect(manager.eligible("https://media.example.com/page")).toBe(false);
   expect(manager.eligible("https://www.youtube.com/watch?v=AbCdEfGhI02")).toBe(false);
 });
+it("never offers or starts a server download from a private destination", async () => {
+  const { source, store, manager, request, bookmark } = fixture();
+  const local = "https://127.0.0.1/clip.mp4";
+  for (const host of ["localhost", "[::1]", "intranet", "printer.local", "10.0.0.1"]) {
+    expect(manager.eligible(`https://${host}/clip.mp4`)).toBe(false);
+  }
+  saveBookmark(store, bookmark.userId, { url: local, saved_via: "web" });
+  const id = store.getBookmarkByNormalizedUrl(bookmark.userId, local)!.id;
+  const { items } = await (await request("sync/manifest")).json();
+  expect(items.find((row: { bookmark: { id: string } }) => row.bookmark.id === id).bookmark.downloadable)
+    .toBeUndefined();
+  expect((await request("bookmarks/" + id + "/download", "POST", { available: 1024 })).status).toBe(404);
+  expect(source).not.toHaveBeenCalled();
+});
+
 it("limits unknown lengths during transfer and rejects simultaneous work", async () => {
   const { manager, bookmark, folder } = fixture();
   const status = manager.start(bookmark, "a", 12);
