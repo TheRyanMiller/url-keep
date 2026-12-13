@@ -19,7 +19,8 @@
     "package": "node scripts/package.mjs",
     "package:chrome": "node scripts/package.mjs --chrome",
     "package:iphone": "bash scripts/archive-iphone.sh",
-    "package:brew": "node scripts/homebrew.mjs"
+    "package:brew": "node scripts/homebrew.mjs",
+    "cleanup-report": "tsx scripts/cleanup-report.ts"
   },
   "devDependencies": {
     "@types/node": "^26.0.0",

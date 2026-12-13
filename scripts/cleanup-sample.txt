@@ -1,0 +1,39 @@
+# Pages for the cleanup report: many kinds of site, in many languages. Feeds give the newest
+# articles, so the sample changes over time. Add sites freely. Never tune a rule to one.
+
+# English news
+feed https://feeds.bbci.co.uk/news/world/rss.xml
+feed https://www.theguardian.com/world/rss
+feed https://feeds.npr.org/1001/rss.xml
+feed https://www.aljazeera.com/xml/rss/all.xml
+
+# English technology, science and blogs
+feed https://feeds.arstechnica.com/arstechnica/index
+feed https://www.theverge.com/rss/index.xml
+feed https://www.nature.com/nature.rss
+feed https://www.noahpinion.blog/feed
+feed https://simonwillison.net/atom/everything/
+
+# German
+feed https://www.tagesschau.de/xml/rss2/
+feed https://www.spiegel.de/schlagzeilen/index.rss
+
+# French
+feed https://www.lemonde.fr/rss/une.xml
+feed https://www.france24.com/fr/rss
+
+# Spanish
+feed https://feeds.bbci.co.uk/mundo/rss.xml
+feed https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/portada
+
+# Italian
+feed https://www.ansa.it/sito/ansait_rss.xml
+
+# Portuguese
+feed https://feeds.folha.uol.com.br/emcimadahora/rss091.xml
+
+# Dutch
+feed https://feeds.nos.nl/nosnieuwsalgemeen
+
+# Japanese
+feed https://www3.nhk.or.jp/rss/news/cat0.xml

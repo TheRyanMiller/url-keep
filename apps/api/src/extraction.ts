@@ -249,7 +249,7 @@ function normalizeDocumentForReadability(document: Document) {
   }
 }
 
-function parseReadableDocument(html: string): {
+function parseReadableDocument(html: string, cleanup: boolean): {
   metadata: ExtractionMetadata;
   readable: ReturnType<Readability["parse"]>;
 } {
@@ -263,7 +263,7 @@ function parseReadableDocument(html: string): {
   }
 
   const metadata = readExtractionMetadata(document);
-  preparePage(document);
+  if (cleanup) preparePage(document);
   scopeDocumentToSingleArticle(document);
 
   try {
@@ -345,9 +345,12 @@ function resolveHttpsImageUrl(values: string[], baseUrl: URL): string | null {
 export function extractReadableSnapshot(input: {
   documentHtml: string;
   baseUrl: string;
+  // Off only for the cleanup report, which compares the article with and without it.
+  cleanup?: boolean;
 }): ExtractedSnapshot {
   const baseUrl = validateBaseUrl(input.baseUrl);
-  const { metadata, readable } = parseReadableDocument(input.documentHtml);
+  const cleanup = input.cleanup ?? true;
+  const { metadata, readable } = parseReadableDocument(input.documentHtml, cleanup);
   const textContent = cleanOptionalText(readable?.textContent) ?? "";
 
   if (!readable?.content || textContent.length < 100) {
@@ -358,8 +361,9 @@ export function extractReadableSnapshot(input: {
   const author =
     cleanOptionalText(readable.byline, ARTICLE_AUTHOR_MAX_CHARS) ??
     cleanOptionalText(metadata.author, ARTICLE_AUTHOR_MAX_CHARS);
+  const resolved = resolveArticleUrls(readable.content, baseUrl);
   const contentHtml = sanitizeClientHtml(
-    cleanArticleHtml(resolveArticleUrls(readable.content, baseUrl), { title, author }),
+    cleanup ? cleanArticleHtml(resolved, { title, author }) : resolved,
   );
   const sanitizedText = stripHtml(contentHtml).trim();
   if (sanitizedText.length < 100) {
