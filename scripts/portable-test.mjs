@@ -102,14 +102,20 @@ try {
   if (swiftClient) {
     // A deterministic provider fixture. No external credentials, media, or runtime.
     env.YT_DLP_PATH = join(dir, "test provider");
+    env.FFMPEG_PATH = join(dir, "test merger");
     env.VIDEO_DOWNLOAD_IDS = "youtube:Abc12345xyz";
+    // Stands in for yt-dlp: prints the size, then leaves the merged file in the folder it is given.
     writeFileSync(env.YT_DLP_PATH, `#!/bin/sh
-for last do :; done
-[ "$last" = "https://www.youtube.com/watch?v=Abc12345xyz" ] || exit 1
-printf '0000ftypisomfixture'
+case "$1" in --version) echo fixture; exit 0;; esac
+while [ $# -gt 1 ]; do [ "$1" = "-P" ] && folder=$2; shift; done
+[ "$1" = "https://www.youtube.com/watch?v=Abc12345xyz" ] || exit 1
+echo 19
+printf '0000ftypisomfixture' > "$folder/media.mp4"
 `, { mode: 0o700 });
+    writeFileSync(env.FFMPEG_PATH, "#!/bin/sh\necho fixture\n", { mode: 0o700 });
     execFileSync("swiftc", [
       "apps/ios/Shared/KeepClient.swift",
+      "apps/ios/Shared/Outbox.swift",
       "apps/ios/App/LibraryAPI.swift",
       "apps/ios/App/LibraryFiles.swift",
       "apps/ios/App/VideoLibrary.swift",
@@ -205,6 +211,7 @@ printf '0000ftypisomfixture'
       updated_at: "2026-01-02T00:00:00.000Z",
       author: null,
       published_date: null,
+      preview: false,
       html: "<p>Test snapshot</p><script>test</script>",
     },
   };
