@@ -26,7 +26,7 @@ export function start(interactive: boolean) {
     c.header(
       "Content-Security-Policy",
       player
-        ? "sandbox allow-scripts allow-popups; default-src 'none'; script-src 'self' https://www.youtube.com https://s.ytimg.com; style-src 'unsafe-inline'; frame-src https://www.youtube.com https://www.youtube-nocookie.com; frame-ancestors 'self'; base-uri 'none'"
+        ? "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; frame-src https://www.youtube-nocookie.com; frame-ancestors 'self'; base-uri 'none'"
         : "default-src 'self'; script-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; media-src 'self' blob: https:; frame-src 'self' https://player.vimeo.com https://www.loom.com; frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
     );
     await next();

@@ -62,7 +62,7 @@ function Player({ item, stop }: { item: Bookmark; stop: RefObject<(() => void) |
       if (
         !frame.current ||
         e.source !== frame.current.contentWindow ||
-        (e.origin !== "null" && e.origin !== location.origin)
+        e.origin !== location.origin
       )
         return;
       const data = e.data;
@@ -148,10 +148,8 @@ function Player({ item, stop }: { item: Bookmark; stop: RefObject<(() => void) |
     <iframe
       title={item.title}
       ref={frame}
-      sandbox={info.provider === "youtube" ? "allow-scripts allow-popups" : undefined}
       src={src}
       allow="autoplay; fullscreen; picture-in-picture"
-      allowFullScreen
     />
   );
 }
