@@ -1,29 +1,27 @@
 {
   "name": "@url-keep/api",
-  "version": "0.0.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev --local",
-    "build": "tsc --noEmit",
+    "dev": "DATA_DIR=./data PUBLIC_ORIGIN=http://localhost:5173 tsx watch src/node/cli.ts",
+    "build": "node build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
-    "@hono/zod-validator": "^0.4.3",
+    "@hono/node-server": "^2.1.11",
     "@mozilla/readability": "^0.6.0",
-    "@noble/hashes": "^1.7.1",
-    "@url-keep/shared": "0.0.0",
+    "@url-keep/shared": "*",
     "hono": "^4.7.4",
+    "ipaddr.js": "^2.5.0",
     "linkedom": "^0.18.12",
     "marked": "^17.0.5",
-    "sanitize-html": "^2.17.1"
+    "sanitize-html": "^2.17.1",
+    "undici": "^7.30.2"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20250303.0",
     "@types/sanitize-html": "^2.16.1",
-    "miniflare": "^5.20260828.0-alpha",
-    "vitest": "^3.0.9",
-    "wrangler": "^4.3.0"
+    "esbuild": "^0.25.12",
+    "vitest": "^5.1.2"
   }
 }

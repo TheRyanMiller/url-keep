@@ -1,151 +1,81 @@
-# url-keep
+# URL Keep
 
-url-keep is a private, single-user reading list with immutable article snapshots, a quiet reader, optional narration, and verified offline media.
+Save a link or the page you’re reading. Each account has a private library. The reader, server and SQLite migrations ship in one executable.
 
-The repository contains:
+## Start
 
-- `apps/api`: Hono Worker, D1 state, bounded extraction, narration orchestration, and authenticated media streaming;
-- `apps/web`: React PWA, IndexedDB snapshot sync, reader, and offline audio;
-- `apps/extension`: Chrome/Brave MV3 live-page capture;
-- `packages/api-client`: the typed API client;
-- `packages/shared`: schemas, limits, URL classification, and sanitization policy;
-- `shortcuts`: the iPhone Shortcut capture source and setup.
-
-Speech synthesis and canonical narration storage live in an independently deployed private service. URL Keep sends that service only bounded plaintext and owns product state, authorization, cleanup delivery, offline policy, and playback URLs.
-
-See [ARCHITECTURE.md](./ARCHITECTURE.md) for the data flow and [STYLEGUIDE.md](./STYLEGUIDE.md) for the visual constraints.
-
-## Requirements
-
-- Node.js 22+
-- npm 10+
-- Cloudflare Workers, D1, and the existing article-image R2 bucket
-- a static host for the PWA
-- an HTTPS narration-service origin and URL Keep tenant token
-
-The runtime is compatible with Workers Free: it has no cron trigger or explicit paid CPU limit, and every request performs bounded work.
+Download the archive for your OS and processor with its matching `.sha256` file. Verify it with `shasum -a 256 -c <archive>.sha256` on Mac, `sha256sum -c <archive>.sha256` on Linux or compare `Get-FileHash <archive>` on Windows. Unpack it and run the executable in a terminal.
 
 ```sh
-npm install
+./url-keep
 ```
 
-## Local development
+On Windows run `.\url-keep.exe` in PowerShell. Open [localhost:8788](http://localhost:8788) and use the code printed in the terminal to create the owner account. Pick a password of at least 8 characters. `./url-keep setup` replaces an unused code. Setup closes once the first account exists.
 
-Create local configuration and apply the schema migrations:
+The default library lives in `.url-keep` in your home directory. To move it, set `DATA_DIR` to the same absolute path for every command. Keep the directory private and on local disk. Run one server per directory.
+
+## Connect your devices
+
+For phone access, use an HTTPS address reachable from the phone. Forward the entire origin to `127.0.0.1:8788`, preserve the browser’s Origin header and allow requests of at least 5 MiB. Start the server with that address.
 
 ```sh
-cp apps/api/.dev.vars.example apps/api/.dev.vars
-cp apps/web/.env.example apps/web/.env.local
-npm run d1:migrate:local
+PUBLIC_ORIGIN=https://keep.example.com ./url-keep serve
 ```
 
-Set these private Worker values:
+`serve` keeps setup codes out of service logs. Run `./url-keep setup` separately for a new unattended installation. `PORT` changes the local port and `HOST` changes the listen address. Set `TRUST_PROXY=true` only when a trusted proxy controls all incoming traffic and replaces `X-Real-IP`.
 
-- `TOKEN_PEPPER`: a long random access-token pepper;
-- `NARRATION_SERVICE_TOKEN`: the URL Keep tenant credential for the narration service.
+- **iPhone** — Open URL Keep and scan the QR code in web settings or enter the address. The code contains only the server URL. Check the address and sign in. In Safari, wait for the article to load and choose **Share → URL Keep**. Pin it under **More → Edit → Favorites**.
+- **Chrome** — Load the unpacked extension, enter the server address, grant access to that host and sign in. Pin the extension for one-click saves. Turn off **one-click save** in its settings to confirm each save.
+- **Web** — Open the same address. The reader downloads the 20 most recently updated articles and articles you open. Settings shows offline coverage and lets you download the entire library. Remote images can still need a connection.
 
-Public configuration lives in `apps/api/wrangler.toml`: application origins, extension origins, the narration-service origin, D1, the legacy image R2 binding, and the custom domain.
+Saving requires a connection. Safari and Chrome can send the loaded page, including personalized or subscriber text. The server operator can read stored content. Other apps can share a link. URL Keep saves the link first and tries the public page if a loaded copy never arrives.
 
-Bootstrap the account and run both processes:
+If the new page has at least 30% less readable text, URL Keep keeps your original and shows the shorter copy for review. Closing the sheet keeps the original. Replacing it removes its public link and audio. An identical page leaves both intact.
+
+## Manage access
+
+Use **Settings → Manage access** or run an operator command. Deliver codes privately. Invitations expire after 48 hours and recovery codes after one hour.
 
 ```sh
-npm run bootstrap:admin -- you@example.com --local
-npm run dev:api
-npm run dev:web
+./url-keep invite reader@example.com
+./url-keep recover owner@example.com
+./url-keep transfer-owner reader@example.com
 ```
 
-The default API and PWA origins are `http://localhost:8787` and `http://localhost:5173`.
+Each account can hold 25,000 bookmarks and 512 MiB of article HTML. Password changes revoke all sessions and integration tokens. Sign out on shared devices. Offline devices can retain downloaded copies until they reconnect.
 
-## Verification
+Public links and narration are off by default. `PUBLIC_SHARING=true` lets readers publish a specific saved copy. Replacing it revokes its link. Narration requires `NARRATION_SERVICE_ORIGIN` and `NARRATION_SERVICE_TOKEN`. That service receives article text and stores recordings. Keep it configured until queued deletions finish.
+
+## Move, upgrade or recover
+
+**One account** — Use **Settings → Library transfer**. The `.ndjson` export includes URLs, titles, timestamps and sanitized article HTML. Import skips existing URLs. Choose bookmarks HTML for a browser. Credentials, public links, image files and recordings stay out of both exports.
+
+**Whole server** — Back up before updating. The command works while the server is running. Choose a new filename and keep a private copy off the host. It includes all libraries and password hashes. Back up external recordings separately.
 
 ```sh
-npm run typecheck
-npm test
-npm run build
-npm audit --audit-level=low
+./url-keep backup keep.sqlite
 ```
 
-Always validate migrations from an empty D1 state rather than relying only on a previously migrated local database:
+Verify the new archive. Stop the server, replace the executable and restart with the same data directory and settings. Pending migrations run in one transaction. Update the iPhone app and extension together with the server. `./url-keep doctor` checks configuration, migrations and database integrity. `/api/ready` reports live readiness. Keep the previous executable and backup together for rollback.
+
+On a fresh host, put the backup outside the new data directory and restore before starting the server.
 
 ```sh
-npx wrangler d1 migrations apply DB \
-  --local \
-  --persist-to /path/to/empty-directory \
-  --config apps/api/wrangler.toml
+./url-keep restore keep.sqlite
+./url-keep
 ```
 
-The tests cover immutable replacement, content preservation, metadata/body separation, stable manifest reconciliation, the IndexedDB v1→v2 cutover, narration submission races, authenticated streaming, cleanup, and offline media integrity.
+Restore refuses to overwrite a library. It preserves accounts and passwords, invalidates old sessions, codes and public links, and starts a fresh offline cache. Configure the same HTTPS address or enter the new one on each device, then sign in again.
 
-## Capture clients
+## Build from source
 
-Saving a URL creates bookmark metadata only. Article content then comes from one explicit path:
+Use the Node version in `.nvmrc` and run `npm ci`, `npm run build`, then `npm run package`. Find the executable in `apps/api/dist` and the verified archive and SHA-256 checksum in `dist`. Run `npm run typecheck`, `npm test` and `npm run test:portable` to verify the build.
 
-- the extension submits a bounded live DOM for canonical server extraction, falling back once to server URL extraction;
-- the Safari Shortcut posts bookmark metadata, then sends the bounded live DOM as a separate raw `text/html` request, falling back to server extraction when capture is unavailable;
-- the PWA can request bounded server extraction.
+For iPhone, open [URLKeep.xcodeproj](apps/ios/URLKeep.xcodeproj) in Xcode. Choose your signing team for URLKeep and Share, use matching shared Keychain entitlements and run the URLKeep scheme on iOS 17 or later.
 
-Captured DOM and fetched HTML converge on the same API-owned Readability, metadata, URL-resolution, and sanitization pipeline. Capture clients do not select or persist article content themselves.
+## Package a release
 
-Raw DOM is transport-only. Publisher cookies never leave the browser tab.
-
-Build the extension for production:
-
-```sh
-URL_KEEP_API_ORIGIN=https://api.url-keep.com \
-URL_KEEP_APP_ORIGIN=https://www.url-keep.com \
-npm run build:extension
-```
-
-Create Shortcut credentials from `/settings`, then follow [shortcuts/README.md](./shortcuts/README.md).
-
-## Synchronization and offline reading
-
-The PWA treats IndexedDB as its read model. Reconciliation reads a small revision, pages a metadata-only manifest, verifies the ending revision, and atomically replaces the local snapshot only when the revision is stable. It retries one unstable snapshot and preserves the last accepted snapshot if the second attempt is also unstable.
-
-Article bodies are fetched separately by immutable article ID with at most two concurrent requests. A revision-equality exit still reloads IndexedDB into React, so a response arriving out of order cannot leave a tab stale after another tab committed the current snapshot.
-
-The `url-keep` IndexedDB v2 upgrade intentionally clears v1 bookmarks, article bodies, sync metadata, and offline audio while preserving the user's audio setting. The next reconciliation repopulates canonical data.
-
-## Narration and offline audio
-
-A complete private article can request one narration. Create and retry submit synchronously to the private service. While visible, the PWA polls through URL Keep at 5, 10, then 15-second intervals; polling stops while hidden. A missing service job causes at most one idempotent resubmission.
-
-Ready audio streams from the narration service through the authenticated URL Keep API with byte-range support. If offline audio is enabled, the PWA verifies length and SHA-256 before committing an immutable cache response and its matching IndexedDB ledger row. Playback uses a revocable Blob URL, so bearer credentials never appear in media URLs or cache keys.
-
-Deletion uses `narration_cleanup_jobs`. Ordinary sync and mutation traffic attempts at most one due cleanup job; failures remain durable with bounded backoff.
-
-Settings expose offline-audio controls plus account and API-token controls. URL Keep has no Web Push or notification subsystem.
-
-## API shape
-
-The API has one unversioned contract:
-
-- mutation responses return the authoritative bookmark plus bounded article metadata;
-- `GET /sync/revision` and paginated `GET /sync/manifest` drive reconciliation;
-- private and public article bodies use separate raw-HTML endpoints keyed by immutable identity;
-- old bookmark-list, offline-status, offline-bundle, and JSON body-read routes do not exist;
-- public share reads do not write counters or extend TTLs.
-
-There are no compatibility adapters, dual browser-storage paths, or old-route redirects.
-
-## Deployment
-
-Back up D1 before deployment. For an existing installation, first import every ready narration object into the narration service and verify its service job is `ready`.
-
-Release A is a coordinated cutover because migration `0002_service_owned_narration.sql` removes Push tables, share counters, and product-owned narration storage columns:
-
-1. verify the independent narration service and tenant credential;
-2. enter a short maintenance window and take a D1 backup;
-3. apply all pending D1 migrations;
-4. deploy the matching Worker immediately;
-5. verify authentication, sync revision/manifest, narration create/poll/audio, and one cleanup delivery;
-6. deploy the PWA, then rebuild the extension and Shortcut;
-7. allow browsers to perform the IndexedDB v2 upgrade and reconcile.
-
-```sh
-npm run d1:migrate:remote
-npm run deploy:api
-npm run build:web
-```
-
-Do not edit an already-applied migration. Production migration and deployment are deliberate operator actions and are not performed by the test suite.
+- **Mac** — Local builds use an ad hoc signature. For distribution, build the reader, run `node apps/api/build.mjs --sign "Developer ID Application: …"` with your signing identity, then rerun the portable tests and packaging. Submit the matching ZIP under `dist/notary` for [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) before distributing the archive.
+- **Homebrew** — Put the verified Mac and Linux archives and checksums together in `dist`. Run `npm run package:brew -- <HTTPS-release-directory>` to generate `dist/Formula/url-keep.rb` for a tap. Omit the URL for local testing. Only packaged platforms are included.
+- **Chrome** — Load `apps/extension/dist` for development. Run `npm run package:chrome` on Mac or Linux to create and check the store ZIP.
+- **iPhone** — `npm run package:iphone` checks an unsigned device archive. For TestFlight or the App Store, set the build number for both targets and archive with your signing team in Xcode.

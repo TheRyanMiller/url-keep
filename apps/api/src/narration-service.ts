@@ -1,4 +1,4 @@
-import type { Bindings } from "./types";
+import type { ServerContext } from "./types";
 
 export type ServiceJob =
   | { id: string; status: "queued" }
@@ -22,7 +22,7 @@ export class NarrationServiceError extends Error {
   }
 }
 
-function requireConfig(env: Bindings): { origin: string; token: string } {
+function requireConfig(env: ServerContext): { origin: string; token: string } {
   const rawOrigin = env.NARRATION_SERVICE_ORIGIN?.trim().replace(/\/+$/, "");
   const token = env.NARRATION_SERVICE_TOKEN?.trim();
   if (!rawOrigin || !token) {
@@ -32,14 +32,14 @@ function requireConfig(env: Bindings): { origin: string; token: string } {
   let origin: string;
   try {
     const url = new URL(rawOrigin);
-    const localHttp = url.protocol === "http:"
-      && (url.hostname === "localhost" || url.hostname === "127.0.0.1");
+    const localHttp =
+      url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1");
     if (
-      (url.protocol !== "https:" && !localHttp)
-      || url.username
-      || url.password
-      || url.search
-      || url.hash
+      (url.protocol !== "https:" && !localHttp) ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
     ) {
       throw new Error();
     }
@@ -69,21 +69,21 @@ function parseJob(value: unknown, expectedId: string): ServiceJob {
     return { id: expectedId, status: "failed", errorCode: row.error_code };
   }
   if (
-    row.status === "ready"
-    && typeof row.engine_fingerprint === "string"
-    && row.engine_fingerprint.length > 0
-    && row.engine_fingerprint.length <= 200
-    && row.audio
-    && typeof row.audio === "object"
-    && !Array.isArray(row.audio)
+    row.status === "ready" &&
+    typeof row.engine_fingerprint === "string" &&
+    row.engine_fingerprint.length > 0 &&
+    row.engine_fingerprint.length <= 200 &&
+    row.audio &&
+    typeof row.audio === "object" &&
+    !Array.isArray(row.audio)
   ) {
     const audio = row.audio as Record<string, unknown>;
     if (
-      isHexSha256(audio.sha256)
-      && Number.isSafeInteger(audio.byte_size)
-      && (audio.byte_size as number) > 0
-      && Number.isSafeInteger(audio.duration_ms)
-      && (audio.duration_ms as number) > 0
+      isHexSha256(audio.sha256) &&
+      Number.isSafeInteger(audio.byte_size) &&
+      (audio.byte_size as number) > 0 &&
+      Number.isSafeInteger(audio.duration_ms) &&
+      (audio.duration_ms as number) > 0
     ) {
       return {
         id: expectedId,
@@ -101,7 +101,7 @@ function parseJob(value: unknown, expectedId: string): ServiceJob {
 }
 
 async function serviceRequest(
-  env: Bindings,
+  env: ServerContext,
   path: string,
   init: RequestInit = {},
   acceptedStatuses: ReadonlySet<number> = new Set(),
@@ -114,6 +114,7 @@ async function serviceRequest(
   try {
     response = await fetch(`${origin}${path}`, {
       ...init,
+      redirect: "error",
       headers,
       signal: init.signal ?? AbortSignal.timeout(15_000),
     });
@@ -124,7 +125,7 @@ async function serviceRequest(
   if (!response.ok && !acceptedStatuses.has(response.status)) {
     let code = "service_error";
     try {
-      const value = await response.json() as { error?: { code?: unknown } };
+      const value = (await response.json()) as { error?: { code?: unknown } };
       if (typeof value.error?.code === "string") code = value.error.code;
     } catch {
       // The product exposes only its own allowlisted error codes.
@@ -139,7 +140,7 @@ async function serviceRequest(
 }
 
 export async function putServiceJob(
-  env: Bindings,
+  env: ServerContext,
   jobId: string,
   text: string,
   textSha256: string,
@@ -156,7 +157,7 @@ export async function putServiceJob(
   }
 }
 
-export async function getServiceJob(env: Bindings, jobId: string): Promise<ServiceJob> {
+export async function getServiceJob(env: ServerContext, jobId: string): Promise<ServiceJob> {
   const response = await serviceRequest(env, `/jobs/${encodeURIComponent(jobId)}`);
   try {
     return parseJob(await response.json(), jobId);
@@ -167,20 +168,25 @@ export async function getServiceJob(env: Bindings, jobId: string): Promise<Servi
 }
 
 export function getServiceAudio(
-  env: Bindings,
+  env: ServerContext,
   jobId: string,
   options: { method?: "GET" | "HEAD"; headers?: HeadersInit } = {},
 ): Promise<Response> {
   const headers = new Headers(options.headers);
   headers.set("Accept-Encoding", "identity");
-  return serviceRequest(env, `/jobs/${encodeURIComponent(jobId)}/audio`, {
-    method: options.method ?? "GET",
-    headers,
-    signal: AbortSignal.timeout(60_000),
-  }, new Set([304, 416]));
+  return serviceRequest(
+    env,
+    `/jobs/${encodeURIComponent(jobId)}/audio`,
+    {
+      method: options.method ?? "GET",
+      headers,
+      signal: AbortSignal.timeout(60_000),
+    },
+    new Set([304, 416]),
+  );
 }
 
-export async function deleteServiceJob(env: Bindings, jobId: string): Promise<void> {
+export async function deleteServiceJob(env: ServerContext, jobId: string): Promise<void> {
   try {
     await serviceRequest(env, `/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" });
   } catch (caught) {

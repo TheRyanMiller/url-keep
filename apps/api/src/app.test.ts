@@ -1,93 +1,67 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import type { BookmarkMutationResponse, ManifestResponse } from "@url-keep/shared";
+import {
+  captureResponseSchema,
+  type BookmarkMutationResponse,
+  type ManifestResponse,
+} from "@url-keep/shared";
+import { runOneExtraction } from "./jobs";
 import { createApp } from "./app";
-import { MemoryStore } from "./memory-store";
+import { testDatabase } from "./test-database";
 import { hashPassword, makeId, nowIso } from "./utils";
 import type { BookmarkRecord, UserRecord } from "./types";
 
 const TEST_ENV = {
-  DB: {} as D1Database,
-  TOKEN_PEPPER: "pepper",
-  APP_ORIGIN: "http://localhost:5173",
-  ALLOWED_EXTENSION_ORIGINS: "chrome-extension://test",
+  TOKEN_PEPPER: "p".repeat(32),
+  PUBLIC_ORIGIN: "http://localhost:5173",
+  PUBLIC_SHARING: "true",
 };
 
 async function json<T>(response: Response): Promise<T> {
-  return await response.json() as T;
+  return (await response.json()) as T;
 }
 
 describe("api", () => {
-  let store: MemoryStore;
+  let store: ReturnType<typeof testDatabase>;
   let app: ReturnType<typeof createApp>;
   let user: UserRecord;
-  let extractCalls: Array<{ id: string; force: boolean }>;
+  async function processNextArticle(text = "offline article text ") {
+    const result = await runOneExtraction({
+      DB: store.db,
+      FETCH_PAGE: async () =>
+        new Response(
+          `<html><head><title>example.com</title></head><body><article><p>${text.repeat(28)}</p></article></body></html>`,
+          { headers: { "Content-Type": "text/html" } },
+        ),
+    });
+    expect(result).toBe(true);
+  }
 
-  function executionContext() {
-    const promises: Promise<unknown>[] = [];
+  async function request(input: string | Request, init?: RequestInit, env: typeof TEST_ENV = TEST_ENV) {
+    return app.request(input, init, { ...env, DB: store.db });
+  }
+
+  async function web() {
+    const res = await request("http://localhost/auth/session", {
+      method: "POST",
+      headers: { Origin: TEST_ENV.PUBLIC_ORIGIN, "X-URL-Keep": "1" },
+      body: JSON.stringify({ email: user.email, password: "secret", client_name: "browser" }),
+    });
     return {
-      context: {
-        passThroughOnException() {},
-        props: {},
-        waitUntil(promise: Promise<unknown>) {
-          promises.push(promise);
-        },
-      } as unknown as ExecutionContext,
-      promises,
+      Cookie: res.headers.get("Set-Cookie")!.split(";")[0],
+      Origin: TEST_ENV.PUBLIC_ORIGIN,
+      "X-URL-Keep": "1",
     };
   }
-
-  async function request(
-    input: string | Request,
-    init?: RequestInit,
-    env: typeof TEST_ENV = TEST_ENV,
-  ) {
-    const execution = executionContext();
-    const response = input instanceof Request
-      ? await app.request(input, undefined, env, execution.context)
-      : await app.request(input, init, env, execution.context);
-    await Promise.allSettled(execution.promises);
-    return response;
-  }
-
   beforeEach(async () => {
-    store = new MemoryStore();
-    extractCalls = [];
-    app = createApp({
-      store,
-      extractBookmark: async ({ store: targetStore, bookmark, force = false }) => {
-        extractCalls.push({ id: bookmark.id, force });
-        const now = nowIso();
-        const content = {
-          id: makeId(),
-          bookmarkId: bookmark.id,
-          userId: bookmark.userId,
-          title: bookmark.title,
-          contentHtml: `<article><p>${"offline article text ".repeat(8)}</p></article>`,
-          wordCount: 24,
-          author: "Jane Doe",
-          publishedDate: "2026-03-10",
-          extractionStatus: "complete" as const,
-          extractionError: null,
-          extractedAt: now,
-          contentSource: "server" as const,
-          createdAt: now,
-          updatedAt: now,
-        };
-        const existing = await targetStore.getArticleContentByBookmarkId(
-          bookmark.userId,
-          bookmark.id,
-        );
-        await targetStore.putServerArticleContent(content, undefined, existing?.id ?? null);
-        return content;
-      },
-    });
+    store = testDatabase(false);
+    app = createApp();
     user = {
       id: "user-1",
       email: "me@example.com",
       passwordHash: await hashPassword("secret"),
       createdAt: nowIso(),
     };
-    await store.insertUser(user);
+    store.accounts.insertUser(user);
   });
 
   async function login(clientName = "web app") {
@@ -110,7 +84,7 @@ describe("api", () => {
     options: Partial<{
       image_url: string;
       title: string;
-      saved_via: "web" | "extension" | "mobile_web" | "ios_shortcut";
+      saved_via: "web" | "extension" | "mobile_web" | "ios_share";
     }> = {},
   ) {
     const response = await request("http://localhost/bookmarks", {
@@ -138,6 +112,23 @@ describe("api", () => {
     });
   }
 
+  it("coalesces simultaneous phone and browser saves without invalidating sync on repeat", async () => {
+    const { token } = await login();
+    const save = (source: string) =>
+      request("http://localhost/bookmarks", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ url: "https://example.com/race", saved_via: source }),
+      });
+    const results = await Promise.all([save("ios_share"), save("extension")]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 201]);
+    const [first, second] = await Promise.all(results.map((r) => json<BookmarkMutationResponse>(r)));
+    expect(first.item.bookmark.id).toBe(second.item.bookmark.id);
+    const revision = store.getSyncRevision(user.id);
+    expect((await save("ios_share")).status).toBe(200);
+    expect(store.getSyncRevision(user.id)).toBe(revision);
+  });
+
   it("authenticates, exposes the current session, and rejects bad credentials", async () => {
     const { token } = await login();
     expect(token.startsWith("uk_")).toBe(true);
@@ -160,33 +151,28 @@ describe("api", () => {
     expect(failure.status).toBe(401);
   });
 
-  it("returns the configured CORS and narration range capabilities", async () => {
-    const loginPreflight = await request("http://localhost/auth/login", {
-      method: "OPTIONS",
-      headers: {
-        Origin: "http://localhost:5173",
-        "Access-Control-Request-Method": "POST",
-        "Access-Control-Request-Headers": "content-type",
-      },
-    }, { ...TEST_ENV, APP_ORIGIN: '"http://localhost:5173", http://127.0.0.1:5173' });
-    expect(loginPreflight.status).toBe(204);
-    expect(loginPreflight.headers.get("Access-Control-Allow-Origin"))
-      .toBe("http://localhost:5173");
+  it("keeps the session valid when a password confirmation is wrong", async () => {
+    const { token } = await login();
+    const session = await web();
+    const change = await request("http://localhost/auth/password", {
+      method: "PATCH",
+      headers: { ...session, "Content-Type": "application/json" },
+      body: JSON.stringify({ current_password: "wrong", new_password: "a longer new secret" }),
+    });
+    expect(change.status).toBe(400);
+    expect(await json(change)).toMatchObject({ error: { code: "incorrect_password" } });
+    expect((await request("http://localhost/auth/me", { headers: session })).status).toBe(200);
+    expect(
+      (await request("http://localhost/auth/me", { headers: { Authorization: "Bearer " + token } }))
+        .status,
+    ).toBe(200);
+  });
 
-    const audioPreflight = await request(
-      "http://localhost/bookmarks/example/narration/audio",
-      {
-        method: "OPTIONS",
-        headers: {
-          Origin: "http://localhost:5173",
-          "Access-Control-Request-Method": "HEAD",
-          "Access-Control-Request-Headers": "authorization,range,if-range",
-        },
-      },
-    );
-    expect(audioPreflight.headers.get("Access-Control-Allow-Methods")).toContain("HEAD");
-    expect(audioPreflight.headers.get("Access-Control-Allow-Headers")).toContain("Range");
-    expect(audioPreflight.headers.get("Access-Control-Expose-Headers")).toContain("Content-Range");
+  it("does not allow a different browser origin to read the API", async () => {
+    const response = await request("http://localhost/instance", {
+      headers: { Origin: "https://other.example" },
+    });
+    expect(response.headers.get("Access-Control-Allow-Origin")).toBeNull();
   });
 
   it("creates metadata only and returns authoritative mutation patches", async () => {
@@ -198,10 +184,10 @@ describe("api", () => {
       title: "example.com",
       title_source: "fallback",
       bucket: "reading",
-      extraction_status: null,
+      extraction_status: "pending",
     });
     expect(created.item.article).toBeNull();
-    expect(extractCalls).toHaveLength(0);
+    expect(store.db.all("SELECT * FROM extraction_jobs")).toHaveLength(1);
 
     const duplicateResponse = await request("http://localhost/bookmarks", {
       method: "POST",
@@ -253,15 +239,15 @@ describe("api", () => {
     });
     expect((await json<BookmarkMutationResponse>(duplicate)).item.bookmark.title).toBe("My title");
 
-    const hackmd = await createBookmark(
-      token,
-      "https://hackmd.io/@murderteeth/S1A4kz-9bg.md?no-meta",
-      { title: "raw URL", saved_via: "extension" },
-    );
+    const hackmd = await createBookmark(token, "https://hackmd.io/@murderteeth/S1A4kz-9bg.md?no-meta", {
+      title: "raw URL",
+      saved_via: "extension",
+    });
     expect(hackmd.item.bookmark.url).toBe("https://hackmd.io/@murderteeth/S1A4kz-9bg");
     expect(hackmd.item.bookmark.title).toBe("hackmd.io");
 
     const video = await createBookmark(token, "https://youtu.be/abc123");
+    expect(video).toMatchObject({ outcome: "link_saved" });
     expect(video.item.bookmark.bucket).toBe("videos");
     expect(video.item.bookmark.extraction_status).toBeNull();
   });
@@ -269,7 +255,11 @@ describe("api", () => {
   it("accepts bounded raw capture and exposes body only by immutable article id", async () => {
     const { token } = await login();
     const created = await createBookmark(token, "https://example.com/live/article", {
-      saved_via: "ios_shortcut",
+      saved_via: "ios_share",
+    });
+    expect(created).toMatchObject({
+      outcome: "queued",
+      item: { bookmark: { saved_via: "ios_share" } },
     });
     const id = created.item.bookmark.id;
     const capture = await request(`http://localhost/bookmarks/${id}/capture`, {
@@ -294,15 +284,13 @@ describe("api", () => {
     const mutation = await json<BookmarkMutationResponse>(capture);
     expect(mutation.item.bookmark.title).toBe("Captured title");
     expect(mutation.item.bookmark.title_source).toBe("client");
-    expect(mutation.item.bookmark.image_url)
-      .toBe("https://example.com/captured-lead.jpg");
+    expect(mutation.item.bookmark.image_url).toBe("https://example.com/captured-lead.jpg");
     expect(mutation.item.article).toMatchObject({ status: "complete", content_source: "client" });
     expect(mutation.item.article).not.toHaveProperty("content_html");
 
-    const body = await request(
-      `http://localhost/articles/${mutation.item.article!.id}/body`,
-      { headers: { Authorization: `Bearer ${token}` } },
-    );
+    const body = await request(`http://localhost/articles/${mutation.item.article!.id}/body`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
     expect(body.status).toBe(200);
     expect(body.headers.get("Content-Type")).toContain("text/html");
     expect(body.headers.get("Cache-Control")).toBe("private, no-store");
@@ -312,38 +300,72 @@ describe("api", () => {
     expect(html).not.toContain("<script");
     expect(html).not.toContain("<iframe");
 
-    expect((await request(`http://localhost/bookmarks/${id}/content`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })).status).toBe(404);
+    expect(
+      (
+        await request(`http://localhost/bookmarks/${id}/content`, {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+      ).status,
+    ).toBe(404);
   });
 
-  it("preserves a complete generation when a later client capture fails", async () => {
+  it("keeps a full subscriber article, its public link and audio until the reviewed teaser is approved", async () => {
     const { token } = await login();
-    const created = await createBookmark(token, "https://example.com/preserve", {
-      saved_via: "extension",
-    });
-    const id = created.item.bookmark.id;
-    const good = await request(`http://localhost/bookmarks/${id}/capture`, {
-      method: "PUT",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "text/html",
-      },
-      body: `<article><p>${"complete private article content ".repeat(10)}</p></article>`,
-    });
-    const generation = (await json<BookmarkMutationResponse>(good)).item.article!.id;
-
-    const failed = await request(`http://localhost/bookmarks/${id}/capture`, {
-      method: "PUT",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "text/html",
-      },
-      body: "<p>too short</p>",
-    });
-    const result = await json<BookmarkMutationResponse>(failed);
-    expect(result.item.article).toMatchObject({ id: generation, status: "complete" });
-    expect((await store.getArticleContentByBookmarkId(user.id, id))?.id).toBe(generation);
+    const id = (
+      await createBookmark(token, "https://example.com/subscriber", { saved_via: "ios_share" })
+    ).item.bookmark.id;
+    const upload = async (body: string, base?: string, approval?: string) => {
+      const response = await request(`http://localhost/bookmarks/${id}/capture`, {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "text/html",
+          ...(base && { "X-URL-Keep-Base": base }),
+          ...(approval && { "X-URL-Keep-Replace": approval }),
+        },
+        body: `<article><p>${body}</p></article>`,
+      });
+      return captureResponseSchema.parse(await response.json());
+    };
+    const full = "Members can read the whole private story. ".repeat(60);
+    const teaser = "Read the introduction and subscribe for full access. ".repeat(6);
+    expect((await upload("Too short")).outcome).toBe("failed_pending");
+    expect(store.db.get("SELECT 1 FROM extraction_jobs WHERE bookmark_id=?", id)).toBeTruthy();
+    const saved = await upload(full);
+    expect(saved.outcome).toBe("captured");
+    const base = saved.item.article!.id;
+    store.enableBookmarkShare(user.id, id, base, "public", nowIso());
+    store.db.run(
+      `INSERT INTO narrations(id,article_id,service_job_id,text_sha256,status,created_at,updated_at)
+      VALUES('audio',?,'job',?,'pending','now','now')`,
+      base,
+      "0".repeat(64),
+    );
+    expect((await upload(full, base)).outcome).toBe("unchanged");
+    expect((await upload("logged out", base)).outcome).toBe("failed_preserved");
+    const shorter = await upload(teaser, base);
+    if (shorter.outcome !== "review") throw Error(shorter.outcome);
+    expect(shorter.review.text).toContain("subscribe");
+    const proof = shorter.review.approval;
+    expect((await upload(teaser + "changed", base, proof)).outcome).toBe("stale");
+    expect((await upload(full + full, base, proof)).outcome).toBe("stale");
+    expect(store.getArticleContentByBookmarkId(user.id, id)?.id).toBe(base);
+    expect(store.getBookmarkShare(user.id, id)?.shareId).toBe("public");
+    expect(store.db.get("SELECT 1 FROM narrations")).toBeTruthy();
+    const replacement = await upload(teaser, base, proof);
+    expect(replacement.outcome).toBe("captured");
+    expect(store.getBookmarkShare(user.id, id)).toBeNull();
+    expect(store.db.get("SELECT 1 FROM narrations")).toBeFalsy();
+    expect(store.db.get("SELECT 1 FROM narration_cleanup_jobs")).toBeTruthy();
+    const improved = await upload(full, replacement.item.article!.id);
+    expect(improved.outcome).toBe("captured");
+    expect((await upload(teaser, base, proof)).outcome).toBe("stale");
+    expect((await upload(teaser, improved.item.article!.id, proof)).outcome).toBe("stale");
+    const concurrent = await Promise.all(
+      ["One", "Two"].map((x) => upload(full + x, improved.item.article!.id)),
+    );
+    expect(concurrent.map((x) => x.outcome).sort()).toEqual(["captured", "stale"]);
+    expect((await upload(full)).outcome).toBe("stale");
   });
 
   it("enforces raw capture content type and streamed byte limits", async () => {
@@ -362,9 +384,8 @@ describe("api", () => {
     expect(wrongType.status).toBe(415);
 
     const bytes = new TextEncoder().encode("x".repeat(5 * 1024 * 1024 + 1));
-    const oversized = await request(new Request(
-      `http://localhost/bookmarks/${id}/capture`,
-      {
+    const oversized = await request(
+      new Request(`http://localhost/bookmarks/${id}/capture`, {
         method: "PUT",
         headers: {
           Authorization: `Bearer ${token}`,
@@ -378,90 +399,40 @@ describe("api", () => {
           },
         }),
         duplex: "half",
-      } as RequestInit & { duplex: "half" },
-    ));
+      } as RequestInit & { duplex: "half" }),
+    );
     expect(oversized.status).toBe(413);
-    expect((await json<{ error: { code: string } }>(oversized)).error.code)
-      .toBe("payload_too_large");
+    expect((await json<{ error: { code: string } }>(oversized)).error.code).toBe("payload_too_large");
   });
 
-  it("supports client uploads, title precedence, and bounded stored content", async () => {
-    const { token } = await login();
-    const created = await createBookmark(
-      token,
-      "https://hackmd.io/@team/note.md?no-meta",
-      { saved_via: "extension" },
-    );
-    const id = created.item.bookmark.id;
-    const upload = await request(`http://localhost/bookmarks/${id}/content`, {
-      method: "PUT",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        content_html: `# Shared note\n\n${"Readable markdown paragraph with an external [link](https://example.com). ".repeat(5)}`,
-      }),
-    });
-    const mutation = await json<BookmarkMutationResponse>(upload);
-    expect(mutation.item.bookmark).toMatchObject({ title: "Shared note", title_source: "client" });
-    const stored = await store.getArticleContentByBookmarkId(user.id, id);
-    expect(stored?.contentHtml).toContain("<h1>Shared note</h1>");
-    expect(stored?.contentHtml).toContain('href="https://example.com"');
-
-    await request(`http://localhost/bookmarks/${id}`, {
-      method: "PATCH",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ title: "My note" }),
-    });
-    await request(`http://localhost/bookmarks/${id}/content`, {
-      method: "PUT",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        content_html: `<p>${"another readable client capture ".repeat(8)}</p>`,
-        title: "Ignored title",
-      }),
-    });
-    expect((await store.getBookmarkById(user.id, id))?.title).toBe("My note");
-
-    const large = await createBookmark(token, "https://example.com/large");
-    const tooLarge = await request(
-      `http://localhost/bookmarks/${large.item.bookmark.id}/content`,
-      {
-        method: "PUT",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ content_html: `<p>${"readable ".repeat(190_000)}</p>` }),
-      },
-    );
-    expect(tooLarge.status).toBe(422);
-    expect((await json<{ error: { code: string } }>(tooLarge)).error.code)
-      .toBe("stored_content_too_large");
-  });
-
-  it("runs server extraction synchronously, skips complete content, and honors force", async () => {
+  it("coalesces manual retries with queued work and protects complete client copies", async () => {
     const { token } = await login();
     const created = await createBookmark(token, "https://example.com/extract");
     const id = created.item.bookmark.id;
-    expect(extractCalls).toHaveLength(0);
-
     const first = await extractBookmark(token, id);
-    expect(first.status).toBe(200);
-    expect((await json<BookmarkMutationResponse>(first)).item.article?.status).toBe("complete");
-    expect(extractCalls).toEqual([{ id, force: false }]);
-
-    await extractBookmark(token, id);
-    expect(extractCalls).toHaveLength(1);
+    expect(first.status).toBe(202);
+    expect((await json<BookmarkMutationResponse>(first)).item.bookmark.extraction_status).toBe(
+      "pending",
+    );
+    expect(store.db.all("SELECT * FROM extraction_jobs")).toHaveLength(1);
+    await processNextArticle();
+    const done = await extractBookmark(token, id);
+    expect(done.status).toBe(200);
+    expect((await json<BookmarkMutationResponse>(done)).item.article?.status).toBe("complete");
+    expect(store.db.all("SELECT * FROM extraction_jobs")).toHaveLength(0);
+    const original = store.getArticleContentByBookmarkId(user.id, id);
+    expect((await extractBookmark(token, id, true)).status).toBe(202);
+    await processNextArticle();
+    expect(store.getArticleContentByBookmarkId(user.id, id)?.id).toBe(original?.id);
     await extractBookmark(token, id, true);
-    expect(extractCalls).toEqual([{ id, force: false }, { id, force: true }]);
+    await runOneExtraction({
+      DB: store.db,
+      FETCH_PAGE: async () =>
+        new Response("<article><p>" + "Subscribe. ".repeat(12) + "</p></article>", {
+          headers: { "Content-Type": "text/html" },
+        }),
+    });
+    expect(store.getArticleContentByBookmarkId(user.id, id)?.id).toBe(original?.id);
 
     const client = await createBookmark(token, "https://example.com/client");
     const clientId = client.item.bookmark.id;
@@ -472,14 +443,16 @@ describe("api", () => {
     });
     const forceClient = await extractBookmark(token, clientId, true);
     expect(forceClient.status).toBe(409);
-    expect((await json<{ error: { code: string } }>(forceClient)).error.code)
-      .toBe("client_content_exists");
+    expect((await json<{ error: { code: string } }>(forceClient)).error.code).toBe(
+      "client_content_exists",
+    );
 
     const social = await createBookmark(token, "https://x.com/example/status/12345");
     const unavailable = await extractBookmark(token, social.item.bookmark.id);
     expect(unavailable.status).toBe(409);
-    expect((await json<{ error: { code: string } }>(unavailable)).error.code)
-      .toBe("extraction_unavailable");
+    expect((await json<{ error: { code: string } }>(unavailable)).error.code).toBe(
+      "extraction_unavailable",
+    );
   });
 
   it("serves a paginated metadata manifest with a separate monotonic revision", async () => {
@@ -490,10 +463,10 @@ describe("api", () => {
     expect(await json(initialRevision)).toEqual({ revision: 0 });
     expect(initialRevision.headers.get("Cache-Control")).toBe("no-store");
 
-    const first = await createBookmark(token, "https://example.com/one");
+    await createBookmark(token, "https://example.com/one");
     await createBookmark(token, "https://example.com/two");
     await createBookmark(token, "https://example.com/three");
-    await extractBookmark(token, first.item.bookmark.id);
+    await processNextArticle();
 
     const pageOneResponse = await request("http://localhost/sync/manifest?limit=2", {
       headers: { Authorization: `Bearer ${token}` },
@@ -501,27 +474,39 @@ describe("api", () => {
     const pageOne = await json<ManifestResponse>(pageOneResponse);
     expect(pageOne.items).toHaveLength(2);
     expect(pageOne.next_cursor).not.toBeNull();
-    expect(pageOne.items.every((item) => !Object.hasOwn(item.article ?? {}, "content_html")))
-      .toBe(true);
+    expect(pageOne.items.every((item) => !Object.hasOwn(item.article ?? {}, "content_html"))).toBe(
+      true,
+    );
 
-    const pageTwo = await json<ManifestResponse>(await request(
-      `http://localhost/sync/manifest?limit=2&cursor=${encodeURIComponent(pageOne.next_cursor!)}`,
-      { headers: { Authorization: `Bearer ${token}` } },
-    ));
+    const pageTwo = await json<ManifestResponse>(
+      await request(
+        `http://localhost/sync/manifest?limit=2&cursor=${encodeURIComponent(pageOne.next_cursor!)}`,
+        { headers: { Authorization: `Bearer ${token}` } },
+      ),
+    );
     expect(pageTwo.items).toHaveLength(1);
     expect(pageTwo.next_cursor).toBeNull();
 
-    const revision = await json<{ revision: number }>(await request(
-      "http://localhost/sync/revision",
-      { headers: { Authorization: `Bearer ${token}` } },
-    ));
+    const revision = await json<{ revision: number }>(
+      await request("http://localhost/sync/revision", {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    );
     expect(revision.revision).toBeGreaterThan(0);
-    expect((await request("http://localhost/sync/manifest?cursor=invalid", {
-      headers: { Authorization: `Bearer ${token}` },
-    })).status).toBe(400);
-    expect((await request("http://localhost/sync/manifest?limit=101", {
-      headers: { Authorization: `Bearer ${token}` },
-    })).status).toBe(400);
+    expect(
+      (
+        await request("http://localhost/sync/manifest?cursor=invalid", {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await request("http://localhost/sync/manifest?limit=101", {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+      ).status,
+    ).toBe(400);
   });
 
   it("removes the legacy list, status, bundle, and JSON body read routes", async () => {
@@ -530,8 +515,7 @@ describe("api", () => {
     expect((await request("http://localhost/bookmarks", { headers })).status).toBe(404);
     expect((await request("http://localhost/offline/status", { headers })).status).toBe(404);
     expect((await request("http://localhost/offline/bundle", { headers })).status).toBe(404);
-    expect((await request("http://localhost/bookmarks/unknown/content", { headers })).status)
-      .toBe(404);
+    expect((await request("http://localhost/bookmarks/unknown/content", { headers })).status).toBe(404);
   });
 
   it("publishes metadata and HTML separately, idempotently, and revokes on replacement", async () => {
@@ -540,25 +524,28 @@ describe("api", () => {
       image_url: "https://cdn.example.com/shareable.jpg",
     });
     const id = created.item.bookmark.id;
-    await extractBookmark(token, id);
-    const revisionBeforeShare = (await json<{ revision: number }>(await request(
-      "http://localhost/sync/revision",
-      { headers: { Authorization: `Bearer ${token}` } },
-    ))).revision;
+    await processNextArticle();
+    const revisionBeforeShare = (
+      await json<{ revision: number }>(
+        await request("http://localhost/sync/revision", {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      )
+    ).revision;
 
-    const enabledResponse = await request(`http://localhost/bookmarks/${id}/share`, {
-      method: "PUT",
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    const articleId = store.getArticleContentByBookmarkId(user.id, id)!.id;
+    const publish = (article_id: string) =>
+      request(`http://localhost/bookmarks/${id}/share`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ article_id }),
+      });
+    expect((await publish(makeId())).status).toBe(409);
+    const enabledResponse = await publish(articleId);
     expect(enabledResponse.status).toBe(200);
-    const enabled = await json<{
-      item: { enabled: boolean; share_url: string; created_at: string };
-    }>(enabledResponse);
+    const enabled = await json<{ item: { share_url: string } }>(enabledResponse);
     const tokenPart = enabled.item.share_url.split("/s/")[1];
-    const second = await json<typeof enabled>(await request(
-      `http://localhost/bookmarks/${id}/share`,
-      { method: "PUT", headers: { Authorization: `Bearer ${token}` } },
-    ));
+    const second = await json<typeof enabled>(await publish(articleId));
     expect(second.item.share_url).toBe(enabled.item.share_url);
 
     const metadataResponse = await request(`http://localhost/public/shares/${tokenPart}`);
@@ -584,18 +571,31 @@ describe("api", () => {
     expect(await bodyResponse.text()).toContain("offline article text");
     expect(bodyResponse.headers.get("ETag")).toBe(`"${metadata.item.article_id}"`);
 
-    const revisionAfterRead = (await json<{ revision: number }>(await request(
-      "http://localhost/sync/revision",
-      { headers: { Authorization: `Bearer ${token}` } },
-    ))).revision;
+    const revisionAfterRead = (
+      await json<{ revision: number }>(
+        await request("http://localhost/sync/revision", {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      )
+    ).revision;
     expect(revisionAfterRead).toBe(revisionBeforeShare);
 
     await extractBookmark(token, id, true);
+    await processNextArticle();
+    expect((await request(`http://localhost/public/shares/${tokenPart}`)).status).toBe(200);
+    await extractBookmark(token, id, true);
+    await processNextArticle("The expanded and updated article. ");
+    expect((await publish(articleId)).status).toBe(409);
     expect((await request(`http://localhost/public/shares/${tokenPart}`)).status).toBe(404);
-    expect((await json<{ item: { enabled: boolean } }>(await request(
-      `http://localhost/bookmarks/${id}/share`,
-      { headers: { Authorization: `Bearer ${token}` } },
-    ))).item.enabled).toBe(false);
+    expect(
+      (
+        await json<{ item: { enabled: boolean } }>(
+          await request(`http://localhost/bookmarks/${id}/share`, {
+            headers: { Authorization: `Bearer ${token}` },
+          }),
+        )
+      ).item.enabled,
+    ).toBe(false);
   });
 
   it("deletes bookmarks idempotently and creates revocable access tokens", async () => {
@@ -609,37 +609,45 @@ describe("api", () => {
       expect(deleted.status).toBe(204);
     }
 
+    const session = await web();
     const created = await json<{
       item: { id: string; current: boolean };
       token: string;
-    }>(await request("http://localhost/tokens", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ name: "iphone shortcut" }),
-    }));
+    }>(
+      await request("http://localhost/tokens", {
+        method: "POST",
+        headers: {
+          ...session,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ name: "reader integration", kind: "read" }),
+      }),
+    );
     expect(created.item.current).toBe(false);
     expect(created.token.startsWith("uk_")).toBe(true);
-    expect((await request(`http://localhost/tokens/${created.item.id}`, {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${token}` },
-    })).status).toBe(204);
+    expect(
+      (
+        await request(`http://localhost/tokens/${created.item.id}`, {
+          method: "DELETE",
+          headers: { ...session },
+        })
+      ).status,
+    ).toBe(204);
   });
 
   it("rejects unauthorized immutable body reads", async () => {
     const { token } = await login();
     const created = await createBookmark(token, "https://example.com/private");
-    await extractBookmark(token, created.item.bookmark.id);
-    const article = await store.getArticleContentByBookmarkId(
-      user.id,
-      created.item.bookmark.id,
-    );
+    await processNextArticle();
+    const article = store.getArticleContentByBookmarkId(user.id, created.item.bookmark.id);
     expect((await request(`http://localhost/articles/${article!.id}/body`)).status).toBe(401);
-    expect((await request(`http://localhost/articles/${article!.id}/body`, {
-      headers: { Authorization: "Bearer invalid" },
-    })).status).toBe(401);
+    expect(
+      (
+        await request(`http://localhost/articles/${article!.id}/body`, {
+          headers: { Authorization: "Bearer invalid" },
+        })
+      ).status,
+    ).toBe(401);
   });
 
   it("keeps manifest records scoped to their owner", async () => {
@@ -658,13 +666,15 @@ describe("api", () => {
       createdAt: nowIso(),
       updatedAt: nowIso(),
     };
-    await store.insertBookmark(other);
+    store.accounts.insertUser({ ...user, id: other.userId, email: "other@example.com" });
+    store.insertBookmark(other);
     await createBookmark(token, "https://example.com/mine");
 
-    const manifest = await json<ManifestResponse>(await request(
-      "http://localhost/sync/manifest",
-      { headers: { Authorization: `Bearer ${token}` } },
-    ));
+    const manifest = await json<ManifestResponse>(
+      await request("http://localhost/sync/manifest", {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    );
     expect(manifest.items).toHaveLength(1);
     expect(manifest.items[0]?.bookmark.url).toBe("https://example.com/mine");
   });

@@ -1,5 +1,8 @@
+import { createHmac } from "node:crypto";
+import { publicHost } from "./network";
 import { Readability } from "@mozilla/readability";
 import {
+  type ArticleFailureCode,
   ARTICLE_AUTHOR_MAX_CHARS,
   ARTICLE_CONTENT_MAX_BYTES,
   ARTICLE_PUBLISHED_DATE_MAX_CHARS,
@@ -13,11 +16,7 @@ import { extractMarkdownTitle, renderMarkdownToHtml } from "./markdown";
 import { sanitizeClientHtml } from "./sanitize";
 import { makeId, nowIso } from "./utils";
 import type { Store } from "./store";
-import type {
-  ArticleContentRecord,
-  Bindings,
-  BookmarkRecord,
-} from "./types";
+import type { ArticleContentRecord, BookmarkRecord } from "./types";
 
 const ARTICLE_FETCH_TIMEOUT_MS = 10_000;
 const ARTICLE_BODY_LIMIT_BYTES = CAPTURE_REQUEST_MAX_BYTES;
@@ -38,7 +37,6 @@ const NON_BODY_ROOT_TAGS = new Set([
 ]);
 
 type RunBookmarkExtractionOptions = {
-  env: Bindings;
   store: Store;
   bookmark: BookmarkRecord;
   force?: boolean;
@@ -53,14 +51,12 @@ type ExtractionMetadata = {
 };
 
 export class ExtractionFailure extends Error {
-  readonly reason: string;
-  readonly extra: Record<string, unknown>;
-
-  constructor(reason: string, message: string, extra: Record<string, unknown> = {}) {
+  constructor(
+    readonly reason: ArticleFailureCode,
+    message: string,
+  ) {
     super(message);
     this.name = "ExtractionFailure";
-    this.reason = reason;
-    this.extra = extra;
   }
 }
 
@@ -105,10 +101,7 @@ function readPublishedDate(document: Document): string | null {
       'meta[name="pubdate"]',
       'meta[name="publish-date"]',
       'meta[name="date"]',
-    ]) ??
-    cleanOptionalText(
-      document.querySelector("time[datetime]")?.getAttribute("datetime") ?? null,
-    )
+    ]) ?? cleanOptionalText(document.querySelector("time[datetime]")?.getAttribute("datetime") ?? null)
   );
 }
 
@@ -155,13 +148,10 @@ function readJsonLdArticleImage(value: unknown): string | null {
     return null;
   }
 
-  const rawTypes = Array.isArray(value["@type"])
-    ? value["@type"]
-    : [value["@type"]];
-  const isArticle = rawTypes.some((type) => (
-    typeof type === "string"
-    && (type === "BlogPosting" || type.endsWith("Article"))
-  ));
+  const rawTypes = Array.isArray(value["@type"]) ? value["@type"] : [value["@type"]];
+  const isArticle = rawTypes.some(
+    (type) => typeof type === "string" && (type === "BlogPosting" || type.endsWith("Article")),
+  );
 
   if (isArticle) {
     const image = readJsonLdImageValue(value.image ?? value.thumbnailUrl);
@@ -219,10 +209,11 @@ function readExtractionMetadata(document: Document): ExtractionMetadata {
 // Prefer an unambiguous semantic article boundary over scoring the entire page shell.
 // Ambiguous and short documents keep the existing whole-document Readability path.
 export function scopeDocumentToSingleArticle(document: Document): boolean {
-  const candidates = [...document.querySelectorAll("article")].filter((article) => (
-    article.querySelector("h1")
-    && (article.textContent?.trim().length ?? 0) >= SCOPED_ARTICLE_MIN_TEXT_CHARS
-  ));
+  const candidates = [...document.querySelectorAll("article")].filter(
+    (article) =>
+      article.querySelector("h1") &&
+      (article.textContent?.trim().length ?? 0) >= SCOPED_ARTICLE_MIN_TEXT_CHARS,
+  );
 
   if (candidates.length !== 1 || !document.body) {
     return false;
@@ -246,25 +237,12 @@ function shouldMoveTopLevelNodeToBody(node: ChildNode): boolean {
 
 // Some pages parse with content attached directly under <html> instead of <body>.
 // Hoist those stray nodes so Readability sees a sane ancestor chain.
-function normalizeDocumentForReadability(document: Document): number {
-  const html = document.documentElement;
-  const body = document.body;
-  if (!html || !body) {
-    return 0;
+function normalizeDocumentForReadability(document: Document) {
+  const { documentElement, body } = document;
+  if (!documentElement || !body) return;
+  for (const node of [...documentElement.childNodes]) {
+    if (shouldMoveTopLevelNodeToBody(node)) body.appendChild(node);
   }
-
-  const topLevelNodes = [...html.childNodes];
-  let moved = 0;
-  for (const node of topLevelNodes) {
-    if (!shouldMoveTopLevelNodeToBody(node)) {
-      continue;
-    }
-
-    body.appendChild(node);
-    moved += 1;
-  }
-
-  return moved;
 }
 
 function parseReadableDocument(html: string): {
@@ -272,16 +250,12 @@ function parseReadableDocument(html: string): {
   readable: ReturnType<Readability["parse"]>;
 } {
   let document: Document;
-  let hoistedNodes = 0;
 
   try {
     ({ document } = parseHTML(html));
-    hoistedNodes = normalizeDocumentForReadability(document);
+    normalizeDocumentForReadability(document);
   } catch {
-    throw new ExtractionFailure(
-      "parse_error",
-      "HTML parse failed",
-    );
+    throw new ExtractionFailure("parse_error", "HTML parse failed");
   }
 
   const metadata = readExtractionMetadata(document);
@@ -291,13 +265,7 @@ function parseReadableDocument(html: string): {
     const readable = new Readability(document).parse();
     return { metadata, readable };
   } catch {
-    throw new ExtractionFailure(
-      "readability_error",
-      "Readability parse failed",
-      {
-        hoisted_nodes: hoistedNodes,
-      },
-    );
+    throw new ExtractionFailure("readability_error", "Readability parse failed");
   }
 }
 
@@ -376,23 +344,13 @@ export function extractReadableSnapshot(input: {
   const textContent = cleanOptionalText(readable?.textContent) ?? "";
 
   if (!readable?.content || textContent.length < 100) {
-    throw new ExtractionFailure(
-      "no_readable_content",
-      "No readable article content was found",
-      { text_length: textContent.length },
-    );
+    throw new ExtractionFailure("no_readable_content", "No readable article content was found");
   }
 
-  const contentHtml = sanitizeClientHtml(
-    resolveArticleUrls(readable.content, baseUrl),
-  );
+  const contentHtml = sanitizeClientHtml(resolveArticleUrls(readable.content, baseUrl));
   const sanitizedText = stripHtml(contentHtml).trim();
   if (sanitizedText.length < 100) {
-    throw new ExtractionFailure(
-      "no_readable_content",
-      "Sanitized article content was empty",
-      { text_length: sanitizedText.length },
-    );
+    throw new ExtractionFailure("no_readable_content", "Sanitized article content was empty");
   }
 
   const storedBytes = utf8ByteLength(contentHtml);
@@ -400,7 +358,6 @@ export function extractReadableSnapshot(input: {
     throw new ExtractionFailure(
       "stored_content_too_large",
       "Sanitized article exceeds the storage limit",
-      { sanitized_bytes: storedBytes },
     );
   }
 
@@ -409,37 +366,24 @@ export function extractReadableSnapshot(input: {
     textContent: sanitizedText,
     wordCount: countWords(sanitizedText),
     title: cleanOptionalText(readable.title, ARTICLE_TITLE_MAX_CHARS),
-    author: cleanOptionalText(
-      readable.byline,
-      ARTICLE_AUTHOR_MAX_CHARS,
-    ) ?? cleanOptionalText(metadata.author, ARTICLE_AUTHOR_MAX_CHARS),
+    author:
+      cleanOptionalText(readable.byline, ARTICLE_AUTHOR_MAX_CHARS) ??
+      cleanOptionalText(metadata.author, ARTICLE_AUTHOR_MAX_CHARS),
     imageUrl: resolveHttpsImageUrl(metadata.imageUrls, baseUrl),
-    publishedDate: cleanOptionalText(
-      readable.publishedTime,
-      ARTICLE_PUBLISHED_DATE_MAX_CHARS,
-    ) ?? cleanOptionalText(
-      metadata.publishedDate,
-      ARTICLE_PUBLISHED_DATE_MAX_CHARS,
-    ),
-    siteName: cleanOptionalText(
-      readable.siteName,
-      ARTICLE_SITE_NAME_MAX_CHARS,
-    ) ?? cleanOptionalText(metadata.siteName, ARTICLE_SITE_NAME_MAX_CHARS),
+    publishedDate:
+      cleanOptionalText(readable.publishedTime, ARTICLE_PUBLISHED_DATE_MAX_CHARS) ??
+      cleanOptionalText(metadata.publishedDate, ARTICLE_PUBLISHED_DATE_MAX_CHARS),
+    siteName:
+      cleanOptionalText(readable.siteName, ARTICLE_SITE_NAME_MAX_CHARS) ??
+      cleanOptionalText(metadata.siteName, ARTICLE_SITE_NAME_MAX_CHARS),
   };
 }
 
-async function readResponseTextWithLimit(
-  response: Response,
-  maxBytes: number,
-): Promise<string> {
+async function readResponseTextWithLimit(response: Response, maxBytes: number): Promise<string> {
   const lengthHeader = response.headers.get("content-length");
   const declaredLength = lengthHeader ? Number(lengthHeader) : NaN;
   if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-    throw new ExtractionFailure(
-      "transport_overflow",
-      "Source response exceeded the transport limit",
-      { declared_bytes: declaredLength },
-    );
+    throw new ExtractionFailure("transport_overflow", "Source response exceeded the transport limit");
   }
 
   if (!response.body) {
@@ -460,11 +404,7 @@ async function readResponseTextWithLimit(
     totalBytes += value.byteLength;
     if (totalBytes > maxBytes) {
       await reader.cancel();
-      throw new ExtractionFailure(
-        "transport_overflow",
-        "Source response exceeded the transport limit",
-        { streamed_bytes: totalBytes },
-      );
+      throw new ExtractionFailure("transport_overflow", "Source response exceeded the transport limit");
     }
 
     text += decoder.decode(value, { stream: true });
@@ -475,6 +415,7 @@ async function readResponseTextWithLimit(
 }
 
 class FetchBudget {
+  private deadline = AbortSignal.timeout(ARTICLE_FETCH_TIMEOUT_MS);
   requests = 0;
   redirects = 0;
 
@@ -488,11 +429,12 @@ class FetchBudget {
       const response = await fetchImpl(url.toString(), {
         headers: { "User-Agent": USER_AGENT },
         redirect: "manual",
-        signal: AbortSignal.timeout(ARTICLE_FETCH_TIMEOUT_MS),
+        signal: this.deadline,
       });
       if (response.status < 300 || response.status > 399) {
         return { response, url: response.url || url.toString() };
       }
+      await response.body?.cancel();
       const location = response.headers.get("location");
       if (!location || this.redirects >= MAX_REDIRECTS) {
         throw new ExtractionFailure("fetch_error", "Source redirect limit exceeded");
@@ -506,9 +448,11 @@ class FetchBudget {
 function validateFetchUrl(input: string): URL {
   const url = new URL(input);
   if (
-    (url.protocol !== "http:" && url.protocol !== "https:")
-    || url.username
-    || url.password
+    (url.protocol !== "http:" && url.protocol !== "https:") ||
+    url.username ||
+    url.password ||
+    !publicHost(url.hostname) ||
+    !!url.port
   ) {
     throw new ExtractionFailure("fetch_error", "Source URL is not allowed");
   }
@@ -556,7 +500,6 @@ async function tryExtractHackmdContent(
     throw new ExtractionFailure(
       "stored_content_too_large",
       "Sanitized article exceeds the storage limit",
-      { sanitized_bytes: utf8ByteLength(renderedHtml) },
     );
   }
 
@@ -571,16 +514,12 @@ async function tryExtractHackmdContent(
   };
 }
 
-function makeExtractionError(reason: string, extra?: Record<string, unknown>): string {
-  return JSON.stringify({ reason, ...extra });
-}
-
 function failureArticleContent(
   bookmark: BookmarkRecord,
   existing: ArticleContentRecord | null,
   generationId: string,
   status: "failed" | "skipped",
-  error: string,
+  error: ArticleFailureCode,
 ): ArticleContentRecord {
   const now = nowIso();
   return {
@@ -593,7 +532,7 @@ function failureArticleContent(
     author: null,
     publishedDate: null,
     extractionStatus: status,
-    extractionError: error,
+    failureCode: error,
     extractedAt: now,
     contentSource: "server",
     createdAt: existing?.createdAt ?? now,
@@ -636,95 +575,114 @@ function bookmarkMetadataForSnapshot(
   return next;
 }
 
-async function currentContentAfterLostWrite(
+function currentContentAfterLostWrite(
   options: RunBookmarkExtractionOptions,
   fallback: ArticleContentRecord,
-): Promise<ArticleContentRecord> {
-  return await options.store.getArticleContentByBookmarkId(
-    options.bookmark.userId,
-    options.bookmark.id,
-  ) ?? fallback;
+): ArticleContentRecord {
+  return (
+    options.store.getArticleContentByBookmarkId(options.bookmark.userId, options.bookmark.id) ??
+    fallback
+  );
 }
 
-async function persistServerFailure(
+function persistServerFailure(
   options: RunBookmarkExtractionOptions,
   existing: ArticleContentRecord | null,
   generationId: string,
   status: "failed" | "skipped",
-  error: string,
-): Promise<ArticleContentRecord> {
+  error: ArticleFailureCode,
+): ArticleContentRecord {
   if (existing?.extractionStatus === "complete") {
     return existing;
   }
 
-  const failed = failureArticleContent(
-    options.bookmark,
-    existing,
-    generationId,
-    status,
-    error,
-  );
-  const result = await options.store.recordServerArticleFailure(
-    failed,
-    existing?.id ?? null,
-  );
-  return result.written
-    ? failed
-    : currentContentAfterLostWrite(options, existing ?? failed);
+  const failed = failureArticleContent(options.bookmark, existing, generationId, status, error);
+  const result = options.store.recordServerArticleFailure(failed, existing?.id ?? null);
+  return result.written ? failed : currentContentAfterLostWrite(options, existing ?? failed);
 }
 
-export async function runCapturedPageExtraction(options: {
-  store: Store;
-  bookmark: BookmarkRecord;
-  documentHtml: string;
-  baseUrl: string;
-}): Promise<{
-  article: ArticleContentRecord;
-  replacedServerContent: boolean;
-}> {
-  const existing = await options.store.getArticleContentByBookmarkId(
-    options.bookmark.userId,
-    options.bookmark.id,
-  );
-  const snapshot = extractReadableSnapshot({
-    documentHtml: options.documentHtml,
-    baseUrl: options.baseUrl,
-  });
+function reviewText(html: string) {
+  return parseHTML("<html><body>" + html + "</body></html>")
+    .document.body.innerText.replace(/\s+/g, " ")
+    .trim();
+}
+
+// Compare visible text independent of markup and word boundaries.
+function shorterCopy(existing: ArticleContentRecord, snapshot: ExtractedSnapshot) {
+  if (!existing.contentHtml) return null;
+  const saved_chars = reviewText(existing.contentHtml).length;
+  const text = reviewText(snapshot.contentHtml);
+  return saved_chars > 0 && text.length <= saved_chars * 0.7 ? { saved_chars, text } : null;
+}
+
+function completeArticle(
+  bookmark: BookmarkRecord,
+  snapshot: ExtractedSnapshot,
+  source: "client" | "server",
+  id: string,
+): ArticleContentRecord {
   const now = nowIso();
-  const complete: ArticleContentRecord = {
-    id: makeId(),
-    bookmarkId: options.bookmark.id,
-    userId: options.bookmark.userId,
-    title: snapshot.title ?? options.bookmark.title,
+  return {
+    id,
+    bookmarkId: bookmark.id,
+    userId: bookmark.userId,
+    title: snapshot.title ?? bookmark.title,
     contentHtml: snapshot.contentHtml,
     wordCount: snapshot.wordCount,
     author: snapshot.author,
     publishedDate: snapshot.publishedDate,
     extractionStatus: "complete",
-    extractionError: null,
+    failureCode: null,
     extractedAt: now,
-    contentSource: "client",
+    contentSource: source,
     createdAt: now,
     updatedAt: now,
   };
-  const bookmark = bookmarkMetadataForSnapshot(
-    options.bookmark,
-    snapshot,
-    "client",
-    now,
-  );
-  const result = await options.store.putClientArticleContent(complete, bookmark);
-  return {
-    article: complete,
-    replacedServerContent: result.replacedServerContent,
-  };
+}
+
+export function runCapturedPageExtraction(options: {
+  store: Store;
+  bookmark: BookmarkRecord;
+  documentHtml: string;
+  base?: string;
+  approval?: string;
+  secret: string;
+}) {
+  const { store, bookmark: saved, base, approval } = options;
+  const existing = store.getArticleContentByBookmarkId(saved.userId, saved.id);
+  const current = existing?.extractionStatus === "complete" ? existing : null;
+  if (base !== current?.id || (approval && !current)) return { outcome: "stale" } as const;
+  let snapshot: ExtractedSnapshot;
+  try {
+    snapshot = extractReadableSnapshot({ documentHtml: options.documentHtml, baseUrl: saved.url });
+  } catch (error) {
+    if (!(error instanceof ExtractionFailure)) throw error;
+    if (current) return { outcome: "failed_preserved" } as const;
+    store.ensureJob(saved);
+    return { outcome: "failed_pending" } as const;
+  }
+  if (current) {
+    // Only the exact reviewed snapshot can replace this particular generation.
+    const proof = () =>
+      createHmac("sha256", options.secret)
+        .update(JSON.stringify(["replace", saved.userId, saved.id, current.id, snapshot]))
+        .digest("hex");
+    if (approval && approval !== proof()) return { outcome: "stale" } as const;
+    if (current.contentHtml === snapshot.contentHtml) return { outcome: "unchanged" } as const;
+    const shorter = !approval && shorterCopy(current, snapshot);
+    if (shorter) return { outcome: "review", review: { ...shorter, approval: proof() } } as const;
+  }
+  const complete = completeArticle(saved, snapshot, "client", makeId());
+  const bookmark = bookmarkMetadataForSnapshot(saved, snapshot, "client", complete.updatedAt);
+  const result = store.putClientArticleContent(complete, bookmark, existing?.id ?? null);
+  return { outcome: result.written ? "captured" : "stale" } as const;
 }
 
 export async function runBookmarkExtraction(
   options: RunBookmarkExtractionOptions,
 ): Promise<ArticleContentRecord> {
   const fetchImpl = options.fetchImpl ?? fetch;
-  const existing = await options.store.getArticleContentByBookmarkId(
+  const existing = options.store.getArticleContentByBookmarkId(
     options.bookmark.userId,
     options.bookmark.id,
   );
@@ -751,22 +709,12 @@ export async function runBookmarkExtraction(
     }
 
     if (!snapshot) {
-      const { response, url: responseUrl } = await budget.fetch(
-        fetchImpl,
-        options.bookmark.url,
-      );
+      const { response, url: responseUrl } = await budget.fetch(fetchImpl, options.bookmark.url);
 
       if (!response.ok) {
-        const reason = response.status === 401 || response.status === 403
-          ? "access_denied"
-          : "fetch_error";
-        return persistServerFailure(
-          options,
-          existing,
-          generationId,
-          "failed",
-          makeExtractionError(reason, { http_status: response.status }),
-        );
+        const reason =
+          response.status === 401 || response.status === 403 ? "access_denied" : "fetch_error";
+        return persistServerFailure(options, existing, generationId, "failed", reason);
       }
 
       const contentType = response.headers.get("content-type") ?? "";
@@ -776,9 +724,7 @@ export async function runBookmarkExtraction(
           existing,
           generationId,
           "skipped",
-          makeExtractionError("unsupported_content_type", {
-            content_type: contentType,
-          }),
+          "unsupported_content_type",
         );
       }
 
@@ -789,53 +735,30 @@ export async function runBookmarkExtraction(
       });
     }
 
-    const now = nowIso();
-    const complete: ArticleContentRecord = {
-      id: generationId,
-      bookmarkId: options.bookmark.id,
-      userId: options.bookmark.userId,
-      title: snapshot.title ?? options.bookmark.title,
-      contentHtml: snapshot.contentHtml,
-      wordCount: snapshot.wordCount,
-      author: snapshot.author,
-      publishedDate: snapshot.publishedDate,
-      extractionStatus: "complete",
-      extractionError: null,
-      extractedAt: now,
-      contentSource: "server",
-      createdAt: now,
-      updatedAt: now,
-    };
+    if (
+      existing?.extractionStatus === "complete" &&
+      (existing.contentHtml === snapshot.contentHtml || shorterCopy(existing, snapshot))
+    )
+      return existing;
+    const complete = completeArticle(options.bookmark, snapshot, "server", generationId);
     const bookmark = bookmarkMetadataForSnapshot(
       options.bookmark,
       snapshot,
       "server",
-      now,
+      complete.updatedAt,
     );
-    const result = await options.store.putServerArticleContent(
-      complete,
-      bookmark,
-      existing?.id ?? null,
-    );
+    const result = options.store.putServerArticleContent(complete, bookmark, existing?.id ?? null);
     if (!result.written) {
       return currentContentAfterLostWrite(options, existing ?? complete);
     }
     return complete;
   } catch (error) {
-    const reason = error instanceof ExtractionFailure
-      ? error.reason
-      : error instanceof Error && error.message.includes("timeout")
-        ? "timeout"
-        : "fetch_error";
-    return persistServerFailure(
-      options,
-      existing,
-      generationId,
-      "failed",
-      makeExtractionError(
-        reason,
-        error instanceof ExtractionFailure ? error.extra : {},
-      ),
-    );
+    const reason =
+      error instanceof ExtractionFailure
+        ? error.reason
+        : error instanceof Error && error.message.includes("timeout")
+          ? "timeout"
+          : "fetch_error";
+    return persistServerFailure(options, existing, generationId, "failed", reason);
   }
 }

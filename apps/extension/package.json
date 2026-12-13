@@ -1,6 +1,5 @@
 {
   "name": "@url-keep/extension",
-  "version": "0.0.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,13 +8,13 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@url-keep/api-client": "0.0.0",
-    "@url-keep/shared": "0.0.0"
+    "@url-keep/api-client": "*",
+    "@url-keep/shared": "*"
   },
   "devDependencies": {
     "@types/chrome": "^0.0.312",
     "esbuild": "^0.25.0",
     "jsdom": "^26.1.0",
-    "vitest": "^3.0.9"
+    "vitest": "^5.1.2"
   }
 }

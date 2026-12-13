@@ -1,0 +1,82 @@
+{
+  "instance": {
+    "id": "1234567890abcdef1234567890abcdef",
+    "epoch": "11111111111111111111111111111111",
+    "protocol": 1,
+    "setup_required": false,
+    "capabilities": {
+      "public_sharing": false,
+      "narration": false
+    },
+    "limits": {
+      "capture_bytes": 5242880
+    }
+  },
+  "login": {
+    "token": "fixture",
+    "user": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "email": "reader@example.com",
+      "owner": false
+    },
+    "token_info": {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "name": "phone",
+      "created_at": "2026-12-12T12:00:00.000Z",
+      "expires_at": "2027-03-12T12:00:00.000Z",
+      "kind": "device",
+      "current": true,
+      "last_used_at": null
+    }
+  },
+  "saved": {
+    "item": {
+      "bookmark": {
+        "id": "00000000-0000-4000-8000-000000000003",
+        "url": "https://example.com/story",
+        "normalized_url": "https://example.com/story",
+        "bucket": "reading",
+        "title": "Story",
+        "title_source": "client",
+        "saved_via": "ios_share",
+        "created_at": "2026-12-12T12:00:00.000Z",
+        "updated_at": "2026-12-12T12:00:00.000Z",
+        "extraction_status": "pending",
+        "image_url": null,
+        "site_name": null
+      },
+      "article": null
+    },
+    "outcome": "queued"
+  },
+  "captured": {
+    "outcome": "captured",
+    "item": {
+      "bookmark": {
+        "id": "00000000-0000-4000-8000-000000000003",
+        "url": "https://example.com/story",
+        "normalized_url": "https://example.com/story",
+        "bucket": "reading",
+        "title": "Story",
+        "title_source": "client",
+        "saved_via": "ios_share",
+        "created_at": "2026-12-12T12:00:00.000Z",
+        "updated_at": "2026-12-12T12:00:00.000Z",
+        "extraction_status": "complete",
+        "image_url": null,
+        "site_name": null
+      },
+      "article": {
+        "id": "00000000-0000-4000-8000-000000000004",
+        "status": "complete",
+        "failure_code": null,
+        "title": "Story",
+        "word_count": 200,
+        "author": null,
+        "published_date": null,
+        "content_source": "client",
+        "updated_at": "2026-12-12T12:01:00.000Z"
+      }
+    }
+  }
+}

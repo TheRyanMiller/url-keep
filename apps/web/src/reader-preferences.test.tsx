@@ -2,7 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ReaderDocument } from "./App";
+import { ReaderDocument } from "./Reader";
 
 function renderReader() {
   return render(

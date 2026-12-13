@@ -1,6 +1,5 @@
 {
   "name": "@url-keep/api-client",
-  "version": "0.0.0",
   "private": true,
   "type": "module",
   "main": "./src/index.ts",
@@ -11,9 +10,9 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@url-keep/shared": "0.0.0"
+    "@url-keep/shared": "*"
   },
   "devDependencies": {
-    "vitest": "^3.0.9"
+    "vitest": "^5.1.2"
   }
 }

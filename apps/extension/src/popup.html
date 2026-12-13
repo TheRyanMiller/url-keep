@@ -2,97 +2,57 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="icon" type="image/png" href="./url-keep-icon-32.png" />
     <title>url-keep</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <main class="shell">
-      <header class="header row-between">
-        <div class="brand">
-          <img class="brand-logo" src="./url-keep-logo.png" alt="url-keep" />
+    <header>
+      <a class="home" id="home" target="_blank" rel="noopener noreferrer">
+        <img src="./url-keep-logo.svg" alt="URL Keep" width="444" height="100" />
+      </a>
+      <button class="text" id="settings-toggle" aria-expanded="false">settings</button>
+    </header>
+    <main>
+      <form hidden id="connect">
+        <label
+          >server URL<input type="url" required id="server" placeholder="https://keep.example.com"
+        /></label>
+        <button>connect</button>
+      </form>
+      <form hidden id="login">
+        <strong id="destination"></strong>
+        <p>Saving sends the loaded page, including personalized text, to this server.</p>
+        <button type="button" class="text" id="change">change server</button>
+        <label>email<input required id="email" type="email" autocomplete="email" /></label>
+        <label
+          >password<input required id="password" type="password" autocomplete="current-password"
+        /></label>
+        <button type="submit" id="sign-in">sign in</button>
+      </form>
+      <section id="page">
+        <div id="domain"></div>
+        <button disabled id="save">checking…</button>
+        <div class="row">
+          <a id="open-app" target="_blank" rel="noopener noreferrer">reading list ↗</a>
+          <button class="text" hidden id="remove">remove</button>
         </div>
-        <button class="text-button" id="settings-toggle" type="button">settings</button>
-      </header>
-
-      <form class="stack" id="login-form">
-        <label class="field">
-          <span>email</span>
-          <input id="email" type="email" autocomplete="email" />
-        </label>
-        <label class="field">
-          <span>password</span>
-          <input id="password" type="password" autocomplete="current-password" />
-        </label>
-        <button class="button" type="submit">log in</button>
-      </form>
-
-      <section class="stack hidden" id="bookmark-view">
-        <p class="muted" id="domain"></p>
-        <button class="button" id="action-button" type="button">save</button>
-        <p class="muted state-row">
-          <span id="state-note"></span>
-          <button class="text-link hidden" id="delete-link" type="button">remove</button>
-        </p>
-        <a
-          class="text-action link-with-icon"
-          id="open-app-link"
-          rel="noreferrer noopener"
-          target="_blank"
-        >
-          <span>open app</span>
-          <span aria-hidden="true" class="link-icon">↗</span>
-        </a>
       </section>
-
-      <section class="success-view hidden" id="success-view">
-        <svg aria-hidden="true" class="success-icon" viewBox="0 0 52 52">
-          <circle class="success-circle" cx="26" cy="26" r="25" />
-          <path class="success-check" d="M14.1 27.2l7.1 7.2 16.7-16.8" />
-        </svg>
-        <p class="success-label">saved</p>
-        <a
-          class="text-link"
-          id="success-open-app"
-          rel="noreferrer noopener"
-          target="_blank"
-        >open reading list</a>
-        <p class="muted" id="success-domain"></p>
-        <button class="text-link" id="success-remove" type="button">remove</button>
+      <section hidden id="review">
+        <strong>new copy is shorter</strong>
+        <p id="length"></p>
+        <div id="preview" tabindex="0"></div>
+        <p>Replacing removes any public link and audio.</p>
+        <button id="keep">keep original</button>
+        <button class="text" id="replace">replace saved copy</button>
       </section>
-
-      <form class="stack hidden" id="settings-form">
-        <label class="field">
-          <span>api origin</span>
-          <input
-            id="settings-api-origin"
-            type="url"
-            inputmode="url"
-            placeholder="https://api.example.com"
-          />
-        </label>
-        <label class="field">
-          <span>app origin</span>
-          <input
-            id="settings-app-origin"
-            type="url"
-            inputmode="url"
-            placeholder="https://app.example.com"
-          />
-        </label>
-        <label class="field-row">
-          <input id="settings-quick-save" type="checkbox" />
-          <span>single click save</span>
-        </label>
-        <button class="button" type="submit">save settings</button>
-        <button class="text-button left" id="reset-settings" type="button">use defaults</button>
-        <p class="muted">changing servers signs you out</p>
-      </form>
-
-      <p class="error" id="error"></p>
+      <section hidden id="settings">
+        <strong id="account"></strong>
+        <label class="row">one-click save<input id="quick-save" type="checkbox" /></label>
+        <p>Save the current page as soon as you open URL Keep.</p>
+        <button class="text" id="sign-out">sign out</button>
+      </section>
+      <div role="alert" id="error"></div>
     </main>
-
     <script type="module" src="./popup.js"></script>
   </body>
-  </html>
+</html>

@@ -1,6 +1,5 @@
 {
   "name": "@url-keep/web",
-  "version": "0.0.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,11 +9,12 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@url-keep/api-client": "0.0.0",
-    "@url-keep/shared": "0.0.0",
+    "@url-keep/api-client": "*",
+    "@url-keep/shared": "*",
     "dompurify": "^3.2.7",
     "idb": "^8.0.3",
     "lucide-react": "^0.577.0",
+    "qrcode.react": "^4.2.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-router-dom": "^7.2.0"
@@ -26,7 +26,6 @@
     "fake-indexeddb": "^6.2.2",
     "jsdom": "^26.1.0",
     "vite": "^6.2.1",
-    "vite-plugin-pwa": "^1.1.0",
-    "vitest": "^3.0.9"
+    "vitest": "^5.1.2"
   }
 }

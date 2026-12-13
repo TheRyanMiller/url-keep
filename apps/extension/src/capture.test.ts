@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CAPTURE_PREFLIGHT_MAX_BYTES } from "@url-keep/shared";
-import { capture } from "./capture";
+
+const source = readFileSync(resolve(import.meta.dirname, "../../../packages/shared/Capture.js"), "utf8");
+const script = new Function(source + "\nreturn ExtensionPreprocessingJS;")();
 
 beforeEach(() => {
   document.documentElement.innerHTML = `
@@ -10,15 +14,34 @@ beforeEach(() => {
   `;
 });
 
-describe("extension page capture", () => {
-  it("returns the live DOM without performing article extraction", () => {
-    const html = capture();
-    expect(html).toContain("<title>Live article</title>");
-    expect(html).toContain("<article>");
+describe("Safari and Chrome page capture", () => {
+  it("returns the live, signed-in article without touching the original page", () => {
+    document.body.insertAdjacentHTML("beforeend", `
+      <article>Subscriber text</article><input value="secret">
+      <script>secret</script><textarea>secret</textarea><div contenteditable>secret</div>
+      <script type="application/ld+json">{"author":"A"}</script>
+    `);
+    const done = vi.fn();
+    script.run({ completionFunction: done });
+    expect(done).toHaveBeenCalledTimes(1);
+    const [page] = done.mock.calls[0];
+    expect(page).toMatchObject({ url: location.href, title: "Live article" });
+    expect(page.html).toContain("Subscriber text");
+    expect(page.html).toContain('{"author":"A"}');
+    expect(page.html).not.toContain("secret");
+    expect(document.body.innerHTML).toContain("secret");
+    expect(script.capture()).toEqual(page);
   });
 
-  it("leaves oversized pages for bounded server URL extraction", () => {
-    document.body.textContent = "x".repeat(CAPTURE_PREFLIGHT_MAX_BYTES);
-    expect(capture()).toBeNull();
+  it("leaves oversized UTF-8 pages for URL extraction", () => {
+    document.body.textContent = "é".repeat(CAPTURE_PREFLIGHT_MAX_BYTES / 2);
+    expect(script.capture()).toEqual({ url: location.href, title: "Live article" });
+  });
+
+  it("completes even when serialization fails", () => {
+    vi.spyOn(document.implementation, "createHTMLDocument").mockImplementationOnce(() => { throw Error(); });
+    const done = vi.fn();
+    script.run({ completionFunction: done });
+    expect(done).toHaveBeenCalledWith({ url: location.href, title: "Live article" });
   });
 });

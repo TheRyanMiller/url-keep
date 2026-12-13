@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MemoryStore } from "./memory-store";
+import { testDatabase } from "./test-database";
 import { nowIso } from "./utils";
 import type { ArticleContentRecord, BookmarkRecord } from "./types";
 
@@ -34,7 +34,7 @@ function article(id: string, source: "client" | "server"): ArticleContentRecord 
     author: null,
     publishedDate: null,
     extractionStatus: "complete",
-    extractionError: null,
+    failureCode: null,
     extractedAt: now,
     contentSource: source,
     createdAt: now,
@@ -43,17 +43,17 @@ function article(id: string, source: "client" | "server"): ArticleContentRecord 
 }
 
 describe("article write precedence", () => {
-  it("allows only one server generation to win a compare-and-swap race", async () => {
-    const store = new MemoryStore();
-    await store.insertBookmark(bookmark());
-    await store.putServerArticleContent(article("pending", "server"), undefined, null);
+  it("allows only one server generation to win a compare-and-swap race", () => {
+    const store = testDatabase();
+    store.insertBookmark(bookmark());
+    store.putServerArticleContent(article("pending", "server"), undefined, null);
 
-    const first = await store.putServerArticleContent(
+    const first = store.putServerArticleContent(
       article("generation-a", "server"),
       undefined,
       "pending",
     );
-    const stale = await store.putServerArticleContent(
+    const stale = store.putServerArticleContent(
       article("generation-b", "server"),
       undefined,
       "pending",
@@ -61,45 +61,52 @@ describe("article write precedence", () => {
 
     expect(first.written).toBe(true);
     expect(stale.written).toBe(false);
-    expect((await store.getArticleContentByBookmarkId("user-1", "bookmark-1"))?.id)
-      .toBe("generation-a");
+    expect(store.getArticleContentByBookmarkId("user-1", "bookmark-1")?.id).toBe("generation-a");
   });
 
-  it("never lets a server result overwrite complete client content", async () => {
-    const store = new MemoryStore();
-    await store.insertBookmark(bookmark());
-    await store.putServerArticleContent(article("pending", "server"), undefined, null);
-    await store.putClientArticleContent(article("client", "client"));
+  it("never lets a server result overwrite complete client content", () => {
+    const store = testDatabase();
+    store.insertBookmark(bookmark());
+    store.putServerArticleContent(article("pending", "server"), undefined, null);
+    store.putClientArticleContent(article("client", "client"), undefined, "pending");
 
-    const stale = await store.putServerArticleContent(
-      article("server", "server"),
-      undefined,
-      "pending",
-    );
+    const stale = store.putServerArticleContent(article("server", "server"), undefined, "pending");
 
     expect(stale.written).toBe(false);
-    expect((await store.getArticleContentByBookmarkId("user-1", "bookmark-1"))?.contentSource)
-      .toBe("client");
+    expect(store.getArticleContentByBookmarkId("user-1", "bookmark-1")?.contentSource).toBe("client");
   });
 
-  it("advances revisions only for offline-visible material changes", async () => {
-    const store = new MemoryStore();
+  it("advances revisions only for offline-visible material changes", () => {
+    const store = testDatabase();
     const item = bookmark();
-    await store.insertBookmark(item);
-    const afterBookmark = await store.getSyncRevision(item.userId);
+    store.insertBookmark(item);
+    const afterBookmark = store.getSyncRevision(item.userId);
 
-    await store.updateBookmark(item);
-    expect(await store.getSyncRevision(item.userId)).toBe(afterBookmark);
+    store.mergeBookmark(item);
+    expect(store.getSyncRevision(item.userId)).toBe(afterBookmark);
 
     const content = article("client", "client");
-    await store.putClientArticleContent(content);
-    const afterArticle = await store.getSyncRevision(item.userId);
+    store.putClientArticleContent(content, undefined, null);
+    const afterArticle = store.getSyncRevision(item.userId);
     expect(afterArticle).toBeGreaterThan(afterBookmark);
 
-    await store.putClientArticleContent(content);
-    expect(await store.getSyncRevision(item.userId)).toBe(afterArticle);
+    store.putClientArticleContent(content, undefined, null);
+    expect(store.getSyncRevision(item.userId)).toBe(afterArticle);
 
-    await store.enableBookmarkShare(item.userId, item.id, "share", nowIso());
-    expect(await store.getSyncRevision(item.userId)).toBe(afterArticle);
+    store.enableBookmarkShare(item.userId, item.id, content.id, "share", nowIso());
+    expect(store.getSyncRevision(item.userId)).toBe(afterArticle);
   });
+});
+
+it("rejects articles attached to a different library even on a direct write", () => {
+  const store = testDatabase();
+  store.insertBookmark(bookmark());
+  store.db.run(
+    "INSERT INTO users(id,email,password_hash,created_at) VALUES ('other','other@example.org','unused','now')",
+  );
+  expect(() =>
+    store.putClientArticleContent({ ...article("copy", "client"), userId: "other" }, undefined, null),
+  ).toThrow(/FOREIGN KEY/);
+  expect(store.getArticleContentByBookmarkId("user-1", "bookmark-1")).toBeNull();
+  expect(store.getBookmarkShare("user-1", "bookmark-1")).toBeNull();
 });

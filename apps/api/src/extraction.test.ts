@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { parseHTML } from "linkedom";
-import { MemoryStore } from "./memory-store";
+import { testDatabase } from "./test-database";
 import {
   extractReadableSnapshot,
   runBookmarkExtraction,
   scopeDocumentToSingleArticle,
 } from "./extraction";
 import { nowIso } from "./utils";
-import type { Bindings, BookmarkRecord } from "./types";
+import type { BookmarkRecord } from "./types";
 
 function makeBookmark(): BookmarkRecord {
   const now = nowIso();
@@ -138,12 +138,12 @@ describe("runBookmarkExtraction", () => {
   });
 
   it("preserves sanitized HTTPS images without fetching or mirroring them", async () => {
-    const store = new MemoryStore();
+    const store = testDatabase();
     const bookmark = {
       ...makeBookmark(),
       imageUrl: "https://cdn.example.com/stale-client-image.jpg",
     };
-    await store.insertBookmark(bookmark);
+    store.insertBookmark(bookmark);
 
     const fetchedUrls: string[] = [];
 
@@ -190,9 +190,6 @@ describe("runBookmarkExtraction", () => {
     };
 
     const result = await runBookmarkExtraction({
-      env: {
-        DB: {} as D1Database,
-      } satisfies Bindings,
       store,
       bookmark,
       fetchImpl,
@@ -203,35 +200,39 @@ describe("runBookmarkExtraction", () => {
     expect(result.contentHtml).toContain('src="https://cdn.example.com/image.jpg"');
     expect(fetchedUrls).toEqual([bookmark.url]);
     expect(result.wordCount).toBeGreaterThan(20);
-    expect((await store.getBookmarkById(bookmark.userId, bookmark.id))?.imageUrl)
-      .toBe("https://example.com/lead.jpg");
+    expect(store.getBookmarkById(bookmark.userId, bookmark.id)?.imageUrl).toBe(
+      "https://example.com/lead.jpg",
+    );
   });
 
   it("returns an existing complete generation without fetching unless forced", async () => {
-    const store = new MemoryStore();
+    const store = testDatabase();
     const bookmark = makeBookmark();
-    await store.insertBookmark(bookmark);
+    store.insertBookmark(bookmark);
     const now = nowIso();
-    await store.putServerArticleContent({
-      id: "server-generation",
-      bookmarkId: bookmark.id,
-      userId: bookmark.userId,
-      title: bookmark.title,
-      contentHtml: `<p>${"existing complete article ".repeat(8)}</p>`,
-      wordCount: 24,
-      author: null,
-      publishedDate: null,
-      extractionStatus: "complete",
-      extractionError: null,
-      extractedAt: now,
-      contentSource: "server",
-      createdAt: now,
-      updatedAt: now,
-    }, undefined, null);
+    store.putServerArticleContent(
+      {
+        id: "server-generation",
+        bookmarkId: bookmark.id,
+        userId: bookmark.userId,
+        title: bookmark.title,
+        contentHtml: `<p>${"existing complete article ".repeat(8)}</p>`,
+        wordCount: 24,
+        author: null,
+        publishedDate: null,
+        extractionStatus: "complete",
+        failureCode: null,
+        extractedAt: now,
+        contentSource: "server",
+        createdAt: now,
+        updatedAt: now,
+      },
+      undefined,
+      null,
+    );
     let fetches = 0;
 
     const result = await runBookmarkExtraction({
-      env: { DB: {} as D1Database } satisfies Bindings,
       store,
       bookmark,
       fetchImpl: async () => {
@@ -245,17 +246,16 @@ describe("runBookmarkExtraction", () => {
   });
 
   it("uses one global budget of four manual fetches including HackMD fallback", async () => {
-    const store = new MemoryStore();
+    const store = testDatabase();
     const bookmark = {
       ...makeBookmark(),
       url: "https://hackmd.io/@team/note",
       normalizedUrl: "https://hackmd.io/@team/note",
     };
-    await store.insertBookmark(bookmark);
+    store.insertBookmark(bookmark);
     const calls: Array<{ url: string; redirect: RequestRedirect | undefined }> = [];
 
     const result = await runBookmarkExtraction({
-      env: { DB: {} as D1Database } satisfies Bindings,
       store,
       bookmark,
       fetchImpl: async (input, init) => {
@@ -268,11 +268,14 @@ describe("runBookmarkExtraction", () => {
         if (url.endsWith("/step-1")) {
           return new Response(null, { status: 302, headers: { Location: "/step-2" } });
         }
-        return new Response(`
+        return new Response(
+          `
           <html><head><title>Budgeted article</title></head><body><article>
             <p>${"A readable paragraph stays within the bounded extraction fetch budget. ".repeat(12)}</p>
           </article></body></html>
-        `, { headers: { "Content-Type": "text/html" } });
+        `,
+          { headers: { "Content-Type": "text/html" } },
+        );
       },
     });
 
@@ -282,13 +285,12 @@ describe("runBookmarkExtraction", () => {
   });
 
   it("refuses to follow more than two redirects", async () => {
-    const store = new MemoryStore();
+    const store = testDatabase();
     const bookmark = makeBookmark();
-    await store.insertBookmark(bookmark);
+    store.insertBookmark(bookmark);
     const calls: string[] = [];
 
     const result = await runBookmarkExtraction({
-      env: { DB: {} as D1Database } satisfies Bindings,
       store,
       bookmark,
       fetchImpl: async (input, init) => {
@@ -304,33 +306,36 @@ describe("runBookmarkExtraction", () => {
 
     expect(calls).toHaveLength(3);
     expect(result.extractionStatus).toBe("failed");
-    expect(result.extractionError).toContain('"reason":"fetch_error"');
+    expect(result.failureCode).toBe("fetch_error");
   });
 
   it("preserves complete content when a forced server recapture fails", async () => {
-    const store = new MemoryStore();
+    const store = testDatabase();
     const bookmark = makeBookmark();
-    await store.insertBookmark(bookmark);
+    store.insertBookmark(bookmark);
     const now = nowIso();
-    await store.putClientArticleContent({
-      id: "client-generation",
-      bookmarkId: bookmark.id,
-      userId: bookmark.userId,
-      title: bookmark.title,
-      contentHtml: `<p>${"private captured article ".repeat(8)}</p>`,
-      wordCount: 24,
-      author: null,
-      publishedDate: null,
-      extractionStatus: "complete",
-      extractionError: null,
-      extractedAt: now,
-      contentSource: "client",
-      createdAt: now,
-      updatedAt: now,
-    });
+    store.putClientArticleContent(
+      {
+        id: "client-generation",
+        bookmarkId: bookmark.id,
+        userId: bookmark.userId,
+        title: bookmark.title,
+        contentHtml: `<p>${"private captured article ".repeat(8)}</p>`,
+        wordCount: 24,
+        author: null,
+        publishedDate: null,
+        extractionStatus: "complete",
+        failureCode: null,
+        extractedAt: now,
+        contentSource: "client",
+        createdAt: now,
+        updatedAt: now,
+      },
+      undefined,
+      null,
+    );
 
     const result = await runBookmarkExtraction({
-      env: { DB: {} as D1Database } satisfies Bindings,
       store,
       bookmark,
       force: true,
@@ -343,14 +348,14 @@ describe("runBookmarkExtraction", () => {
   });
 
   it("renders HackMD markdown as HTML instead of saving raw markdown markup", async () => {
-    const store = new MemoryStore();
+    const store = testDatabase();
     const bookmark = {
       ...makeBookmark(),
       url: "https://hackmd.io/@murderteeth/S1A4kz-9bg",
       normalizedUrl: "https://hackmd.io/@murderteeth/S1A4kz-9bg",
       title: "hackmd.io",
     };
-    await store.insertBookmark(bookmark);
+    store.insertBookmark(bookmark);
 
     const fetchImpl: typeof fetch = async (input) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -379,9 +384,6 @@ this second paragraph makes the sample comfortably longer than the readability t
     };
 
     const result = await runBookmarkExtraction({
-      env: {
-        DB: {} as D1Database,
-      } satisfies Bindings,
       store,
       bookmark,
       fetchImpl,
@@ -390,25 +392,25 @@ this second paragraph makes the sample comfortably longer than the readability t
     expect(result.extractionStatus).toBe("complete");
     expect(result.contentHtml).toContain("<h1>Uptime Kuma x Yearn User Guide</h1>");
     expect(result.contentHtml).toContain(
-      "<a href=\"https://github.com/louislam/uptime-kuma\" target=\"_blank\" rel=\"noopener noreferrer\">uptime kuma</a>",
+      '<a href="https://github.com/louislam/uptime-kuma" target="_blank" rel="noopener noreferrer">uptime kuma</a>',
     );
     expect(result.contentHtml).not.toContain("[uptime kuma](");
     expect(result.wordCount).toBeGreaterThan(20);
 
-    const updatedBookmark = await store.getBookmarkById(bookmark.userId, bookmark.id);
+    const updatedBookmark = store.getBookmarkById(bookmark.userId, bookmark.id);
     expect(updatedBookmark?.title).toBe("Uptime Kuma x Yearn User Guide");
     expect(updatedBookmark?.titleSource).toBe("fallback");
     expect(updatedBookmark?.siteName).toBe("HackMD");
   });
 
   it("normalizes malformed html roots before running readability", async () => {
-    const store = new MemoryStore();
+    const store = testDatabase();
     const bookmark = {
       ...makeBookmark(),
       url: "https://vitalik.eth.limo/general/2026/04/02/secure_llms.html",
       normalizedUrl: "https://vitalik.eth.limo/general/2026/04/02/secure_llms.html",
     };
-    await store.insertBookmark(bookmark);
+    store.insertBookmark(bookmark);
 
     const fetchImpl: typeof fetch = async (input) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -450,20 +452,17 @@ this second paragraph makes the sample comfortably longer than the readability t
     };
 
     const result = await runBookmarkExtraction({
-      env: {
-        DB: {} as D1Database,
-      } satisfies Bindings,
       store,
       bookmark,
       fetchImpl,
     });
 
     expect(result.extractionStatus).toBe("complete");
-    expect(result.extractionError).toBeNull();
+    expect(result.failureCode).toBeNull();
     expect(result.contentHtml).toContain("This first paragraph is intentionally long enough");
     expect(result.wordCount).toBeGreaterThan(20);
 
-    const updatedBookmark = await store.getBookmarkById(bookmark.userId, bookmark.id);
+    const updatedBookmark = store.getBookmarkById(bookmark.userId, bookmark.id);
     expect(updatedBookmark?.title).toBe("Secure LLM Setup");
     expect(updatedBookmark?.titleSource).toBe("fallback");
   });

@@ -1,5 +1,13 @@
 import {
+  instanceSchema,
+  codeSchema,
+  importResponseSchema,
+  type Instance,
+  type TransferRecord,
   bookmarkMutationResponseSchema,
+  bookmarkSaveResponseSchema,
+  captureResponseSchema,
+  type CaptureResponse,
   bookmarkShareResponseSchema,
   bookmarkResponseSchema,
   changePasswordRequestSchema,
@@ -17,6 +25,7 @@ import {
   tokenListResponseSchema,
   updateBookmarkTitleRequestSchema,
   type BookmarkMutationResponse,
+  type BookmarkSaveResponse,
   type BookmarkShareResponse,
   type BookmarkResponse,
   type ChangePasswordRequest,
@@ -63,14 +72,15 @@ function describeSchemaError(caught: unknown, fallback: string): string {
     "issues" in caught &&
     Array.isArray((caught as { issues: unknown[] }).issues)
   ) {
-    const issues = (caught as {
-      issues: Array<{ path?: Array<string | number>; message?: string }>;
-    }).issues;
+    const issues = (
+      caught as {
+        issues: Array<{ path?: Array<string | number>; message?: string }>;
+      }
+    ).issues;
     const first = issues[0];
     if (first) {
-      const path = Array.isArray(first.path) && first.path.length > 0
-        ? `${first.path.join(".")}: `
-        : "";
+      const path =
+        Array.isArray(first.path) && first.path.length > 0 ? `${first.path.join(".")}: ` : "";
       return `${fallback}: ${path}${first.message ?? "invalid payload"}`;
     }
   }
@@ -80,6 +90,9 @@ function describeSchemaError(caught: unknown, fallback: string): string {
 
 type ClientOptions = {
   baseUrl: string;
+  browser?: boolean;
+  userId?: string;
+  signal?: AbortSignal;
   getToken?: () => string | null;
   onUnauthorized?: () => void;
 };
@@ -100,12 +113,52 @@ export class UrlKeepClient {
   private readonly getToken?: () => string | null;
   private readonly onUnauthorized?: () => void;
 
-  constructor(options: ClientOptions) {
+  constructor(private readonly options: ClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     this.getToken = options.getToken;
     this.onUnauthorized = options.onUnauthorized;
   }
 
+  async instance(): Promise<Instance> {
+    try {
+      return await this.request("/instance", {
+        token: null,
+        cache: "no-store",
+        schema: instanceSchema,
+      });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 0) throw error;
+      throw new ApiError(400, "incompatible", "This server does not support URL Keep protocol 1.");
+    }
+  }
+  async webLogin(input: LoginRequest) {
+    return this.request("/auth/session", {
+      body: loginRequestSchema.parse(input),
+      method: "POST",
+      token: null,
+      schema: meResponseSchema,
+    });
+  }
+  async redeem(email: string, password: string, code: string) {
+    await this.request("/auth/redeem", {
+      body: { email, password, code },
+      method: "POST",
+      token: null,
+    });
+  }
+  async issueCode(email: string, kind: "invite" | "recover") {
+    return this.request("/admin/codes", { body: { email, kind }, method: "POST", schema: codeSchema });
+  }
+  async deleteAccount(password: string) {
+    await this.request("/account", { body: { password }, method: "DELETE" });
+  }
+  async importRecord(record: TransferRecord) {
+    return this.request("/account/import", {
+      body: record,
+      method: "POST",
+      schema: importResponseSchema,
+    });
+  }
   async health(signal?: AbortSignal): Promise<{ ok: boolean }> {
     return this.request("/health", undefined, signal);
   }
@@ -154,12 +207,12 @@ export class UrlKeepClient {
     });
   }
 
-  async saveBookmark(input: CreateBookmarkRequest): Promise<BookmarkMutationResponse> {
+  async saveBookmark(input: CreateBookmarkRequest): Promise<BookmarkSaveResponse> {
     const body = createBookmarkRequestSchema.parse(input);
     return this.request("/bookmarks", {
       method: "POST",
       body,
-      schema: bookmarkMutationResponseSchema,
+      schema: bookmarkSaveResponseSchema,
     });
   }
 
@@ -175,10 +228,7 @@ export class UrlKeepClient {
     });
   }
 
-  async extractBookmark(
-    id: string,
-    force = false,
-  ): Promise<BookmarkMutationResponse> {
+  async extractBookmark(id: string, force = false): Promise<BookmarkMutationResponse> {
     const search = new URLSearchParams();
     if (force) {
       search.set("force", "true");
@@ -197,9 +247,10 @@ export class UrlKeepClient {
     });
   }
 
-  async enableBookmarkShare(id: string): Promise<BookmarkShareResponse> {
+  async enableBookmarkShare(id: string, articleId: string): Promise<BookmarkShareResponse> {
     return this.request(`/bookmarks/${encodeURIComponent(id)}/share`, {
       method: "PUT",
+      body: { article_id: articleId },
       schema: bookmarkShareResponseSchema,
     });
   }
@@ -236,29 +287,39 @@ export class UrlKeepClient {
   }
 
   async getArticleBody(articleId: string, signal?: AbortSignal): Promise<string> {
-    const response = await this.fetchResponse(
-      `/articles/${encodeURIComponent(articleId)}/body`,
-      { cache: "no-store", signal },
-    );
+    const response = await this.fetchResponse(`/articles/${encodeURIComponent(articleId)}/body`, {
+      cache: "no-store",
+      signal,
+    });
     if (!response.ok) await this.throwResponseError(response, true);
     return response.text();
   }
 
   async getPublicShareBody(token: string, signal?: AbortSignal): Promise<string> {
-    const response = await this.fetchResponse(
-      `/public/shares/${encodeURIComponent(token)}/body`,
-      { cache: "no-store", signal, token: null },
-    );
+    const response = await this.fetchResponse(`/public/shares/${encodeURIComponent(token)}/body`, {
+      cache: "no-store",
+      signal,
+      token: null,
+    });
     if (!response.ok) await this.throwResponseError(response, false);
     return response.text();
   }
 
-  async captureBookmark(id: string, html: string): Promise<BookmarkMutationResponse> {
+  async captureBookmark(
+    id: string,
+    html: string,
+    base?: string,
+    approval?: string,
+  ): Promise<CaptureResponse> {
     return this.request(`/bookmarks/${encodeURIComponent(id)}/capture`, {
       method: "PUT",
       rawBody: html,
-      headers: { "Content-Type": "text/html; charset=utf-8" },
-      schema: bookmarkMutationResponseSchema,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        ...(base && { "X-URL-Keep-Base": base }),
+        ...(approval && { "X-URL-Keep-Replace": approval }),
+      },
+      schema: captureResponseSchema,
     });
   }
 
@@ -287,10 +348,10 @@ export class UrlKeepClient {
   }
 
   async getNarrationAudio(id: string, signal?: AbortSignal): Promise<Response> {
-    const response = await this.fetchResponse(
-      `/bookmarks/${encodeURIComponent(id)}/narration/audio`,
-      { cache: "no-store", signal },
-    );
+    const response = await this.fetchResponse(`/bookmarks/${encodeURIComponent(id)}/narration/audio`, {
+      cache: "no-store",
+      signal,
+    });
     if (!response.ok) await this.throwResponseError(response, true);
     return response;
   }
@@ -316,7 +377,7 @@ export class UrlKeepClient {
     signal?: AbortSignal,
   ): Promise<T> {
     const response = await this.fetchResponse(path, options, signal);
-    const token = options.token !== undefined ? options.token : this.getToken?.() ?? null;
+    const token = options.token !== undefined ? options.token : (this.getToken?.() ?? null);
 
     if (response.status === 204) {
       return undefined as T;
@@ -334,7 +395,7 @@ export class UrlKeepClient {
     }
 
     if (!response.ok) {
-      if (response.status === 401 && token) this.onUnauthorized?.();
+      if (response.status === 401 && (token || this.options.userId)) this.onUnauthorized?.();
       const parsedError = errorResponseSchema.safeParse(data);
       if (parsedError.success) {
         throw new ApiError(
@@ -364,21 +425,27 @@ export class UrlKeepClient {
     options: RequestOptions = {},
     signal?: AbortSignal,
   ): Promise<Response> {
-    const token = options.token !== undefined ? options.token : this.getToken?.() ?? null;
+    const token = options.token !== undefined ? options.token : (this.getToken?.() ?? null);
     try {
       const headers = new Headers(options.headers);
       if (options.body !== undefined && !headers.has("Content-Type")) {
         headers.set("Content-Type", "application/json");
       }
+      if (this.options.browser) headers.set("X-URL-Keep", "1");
+      if (this.options.userId) headers.set("X-URL-Keep-User", this.options.userId);
+      const signals = [this.options.signal, options.signal ?? signal].filter(
+        (s): s is AbortSignal => !!s,
+      );
       if (token) headers.set("Authorization", `Bearer ${token}`);
       return await fetch(`${this.baseUrl}${path}`, {
         method: options.method ?? "GET",
         headers,
-        body: options.rawBody ?? (options.body !== undefined
-          ? JSON.stringify(options.body)
-          : undefined),
+        body:
+          options.rawBody ?? (options.body !== undefined ? JSON.stringify(options.body) : undefined),
         cache: options.cache,
-        signal: options.signal ?? signal,
+        signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
+        credentials: this.options.browser ? "same-origin" : "omit",
+        redirect: "error",
       });
     } catch (caught) {
       throw new ApiError(

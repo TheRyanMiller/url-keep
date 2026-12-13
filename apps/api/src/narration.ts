@@ -1,3 +1,5 @@
+import { narrationEnabled } from "./instance";
+import type { Database } from "./database";
 import { deriveNarrationText, NarrationTextError } from "./narration-text";
 import {
   getServiceAudio,
@@ -6,7 +8,7 @@ import {
   putServiceJob,
   type ServiceJob,
 } from "./narration-service";
-import type { Bindings, NarrationRecord } from "./types";
+import type { ServerContext, NarrationRecord } from "./types";
 import { makeId, nowIso } from "./utils";
 
 const SERVICE_FAILURES = new Set([
@@ -95,12 +97,8 @@ function contextNarration(row: NarrationContextRow): NarrationRecord | null {
   return mapNarration(row as NarrationRow);
 }
 
-async function narrationContext(
-  db: D1Database,
-  userId: string,
-  bookmarkId: string,
-): Promise<NarrationContextRow> {
-  const row = await db.prepare(
+function narrationContext(db: Database, userId: string, bookmarkId: string): NarrationContextRow {
+  const row = db.get<NarrationContextRow>(
     `
       SELECT
         b.id AS bookmark_id,
@@ -128,17 +126,19 @@ async function narrationContext(
       WHERE b.id = ? AND b.user_id = ?
       LIMIT 1
     `,
-  ).bind(bookmarkId, userId).first<NarrationContextRow>();
+    bookmarkId,
+    userId,
+  );
   if (!row) throw new NarrationDomainError("not_found", 404, "Bookmark not found");
   return row;
 }
 
 function requireNarratableContext(row: NarrationContextRow): { articleId: string } {
   if (
-    row.bucket !== "reading"
-    || !row.article_id
-    || row.extraction_status !== "complete"
-    || !row.article_title
+    row.bucket !== "reading" ||
+    !row.article_id ||
+    row.extraction_status !== "complete" ||
+    !row.article_title
   ) {
     throw new NarrationDomainError(
       "narration_unavailable",
@@ -149,13 +149,18 @@ function requireNarratableContext(row: NarrationContextRow): { articleId: string
   return { articleId: row.article_id };
 }
 
-async function narratableSource(
-  db: D1Database,
+function narratableSource(
+  db: Database,
   userId: string,
   bookmarkId: string,
   articleId: string,
-): Promise<NarratableSource> {
-  const row = await db.prepare(
+): NarratableSource {
+  const row = db.get<{
+    bookmark_id: string;
+    article_id: string;
+    title: string;
+    content_html: string;
+  }>(
     `
       SELECT b.id AS bookmark_id, ac.id AS article_id, ac.title, ac.content_html
       FROM bookmarks b
@@ -166,12 +171,10 @@ async function narratableSource(
         AND ac.content_html IS NOT NULL
       LIMIT 1
     `,
-  ).bind(bookmarkId, userId, articleId).first<{
-    bookmark_id: string;
-    article_id: string;
-    title: string;
-    content_html: string;
-  }>();
+    bookmarkId,
+    userId,
+    articleId,
+  );
   if (!row) {
     throw new NarrationDomainError(
       "article_changed",
@@ -199,16 +202,14 @@ function deriveSourceText(source: NarratableSource) {
   }
 }
 
-async function narrationById(db: D1Database, id: string): Promise<NarrationRecord | null> {
-  const row = await db.prepare("SELECT * FROM narrations WHERE id = ? LIMIT 1")
-    .bind(id)
-    .first<NarrationRow>();
+function narrationById(db: Database, id: string): NarrationRecord | null {
+  const row = db.get<NarrationRow>("SELECT * FROM narrations WHERE id = ? LIMIT 1", id);
   return row ? mapNarration(row) : null;
 }
 
-async function upsertCleanupJob(db: D1Database, serviceJobId: string): Promise<void> {
+function upsertCleanupJob(db: Database, serviceJobId: string): void {
   const now = nowIso();
-  await db.prepare(
+  db.run(
     `
       INSERT INTO narration_cleanup_jobs(
         service_job_id, attempt_count, next_attempt_at, created_at
@@ -217,16 +218,19 @@ async function upsertCleanupJob(db: D1Database, serviceJobId: string): Promise<v
         attempt_count = 0,
         next_attempt_at = excluded.next_attempt_at
     `,
-  ).bind(serviceJobId, now, now).run();
+    serviceJobId,
+    now,
+    now,
+  );
 }
 
-async function submissionIsCurrent(
-  db: D1Database,
+function submissionIsCurrent(
+  db: Database,
   userId: string,
   bookmarkId: string,
   narration: NarrationRecord,
-): Promise<boolean> {
-  const row = await db.prepare(
+): boolean {
+  const row = db.get<{ present: number }>(
     `
       SELECT 1 AS present
       FROM bookmarks b
@@ -237,13 +241,12 @@ async function submissionIsCurrent(
         AND n.id = ? AND n.service_job_id = ?
       LIMIT 1
     `,
-  ).bind(
     bookmarkId,
     userId,
     narration.articleId,
     narration.id,
     narration.serviceJobId,
-  ).first<{ present: number }>();
+  );
   return Boolean(row?.present);
 }
 
@@ -251,13 +254,13 @@ function serviceFailureCode(job: Extract<ServiceJob, { status: "failed" }>): str
   return SERVICE_FAILURES.has(job.errorCode) ? job.errorCode : "invalid_service_output";
 }
 
-async function markFailed(
-  env: Bindings,
+function markFailed(
+  env: ServerContext,
   narration: NarrationRecord,
   errorCode: string,
-): Promise<NarrationRecord | null> {
+): NarrationRecord | null {
   const now = nowIso();
-  await env.DB.prepare(
+  env.DB.run(
     `
       UPDATE narrations
       SET status = 'failed', engine_fingerprint = NULL,
@@ -265,22 +268,21 @@ async function markFailed(
           updated_at = ?, finished_at = ?
       WHERE id = ? AND article_id = ? AND service_job_id = ? AND status = 'pending'
     `,
-  ).bind(
     errorCode,
     now,
     now,
     narration.id,
     narration.articleId,
     narration.serviceJobId,
-  ).run();
+  );
   return narrationById(env.DB, narration.id);
 }
 
-async function applyServiceJob(
-  env: Bindings,
+function applyServiceJob(
+  env: ServerContext,
   narration: NarrationRecord,
   job: ServiceJob,
-): Promise<NarrationRecord | null> {
+): NarrationRecord | null {
   if (job.status === "queued" || job.status === "running") {
     return narrationById(env.DB, narration.id);
   }
@@ -289,7 +291,7 @@ async function applyServiceJob(
   }
 
   const now = nowIso();
-  await env.DB.prepare(
+  env.DB.run(
     `
       UPDATE narrations
       SET status = 'ready', engine_fingerprint = ?,
@@ -297,7 +299,6 @@ async function applyServiceJob(
           updated_at = ?, finished_at = ?
       WHERE id = ? AND article_id = ? AND service_job_id = ? AND status = 'pending'
     `,
-  ).bind(
     job.engineFingerprint,
     job.audio.sha256,
     job.audio.byteSize,
@@ -307,15 +308,12 @@ async function applyServiceJob(
     narration.id,
     narration.articleId,
     narration.serviceJobId,
-  ).run();
+  );
   return narrationById(env.DB, narration.id);
 }
 
-async function articleChangedAfterSubmission(
-  env: Bindings,
-  narration: NarrationRecord,
-): Promise<never> {
-  await upsertCleanupJob(env.DB, narration.serviceJobId);
+function articleChangedAfterSubmission(env: ServerContext, narration: NarrationRecord): never {
+  upsertCleanupJob(env.DB, narration.serviceJobId);
   throw new NarrationDomainError(
     "article_changed",
     409,
@@ -325,7 +323,7 @@ async function articleChangedAfterSubmission(
 }
 
 async function submitNarration(
-  env: Bindings,
+  env: ServerContext,
   userId: string,
   bookmarkId: string,
   narration: NarrationRecord,
@@ -339,13 +337,13 @@ async function submitNarration(
     submissionError = caught;
   }
 
-  if (!await submissionIsCurrent(env.DB, userId, bookmarkId, narration)) {
+  if (!submissionIsCurrent(env.DB, userId, bookmarkId, narration)) {
     return articleChangedAfterSubmission(env, narration);
   }
 
   if (submissionError) {
     if (submissionError instanceof NarrationServiceError && !submissionError.transient) {
-      const failed = await markFailed(env, narration, "invalid_service_output");
+      const failed = markFailed(env, narration, "invalid_service_output");
       if (!failed) return articleChangedAfterSubmission(env, narration);
       return failed;
     }
@@ -357,24 +355,25 @@ async function submitNarration(
     );
   }
 
-  const result = await applyServiceJob(env, narration, job!);
+  const result = applyServiceJob(env, narration, job!);
   if (!result) return articleChangedAfterSubmission(env, narration);
   return result;
 }
 
 export async function requestNarration(
-  env: Bindings,
+  env: ServerContext,
   userId: string,
   bookmarkId: string,
 ): Promise<{ narration: NarrationRecord; created: boolean }> {
-  const initial = await narrationContext(env.DB, userId, bookmarkId);
+  if (!narrationEnabled(env)) throw new NarrationDomainError("disabled", 404, "Narration is disabled");
+  const initial = narrationContext(env.DB, userId, bookmarkId);
   const { articleId } = requireNarratableContext(initial);
   const existing = contextNarration(initial);
   if (existing && existing.status !== "pending") {
     return { narration: existing, created: false };
   }
 
-  const source = await narratableSource(env.DB, userId, bookmarkId, articleId);
+  const source = narratableSource(env.DB, userId, bookmarkId, articleId);
   const derived = deriveSourceText(source);
   let created = false;
   let narration = existing;
@@ -382,7 +381,7 @@ export async function requestNarration(
     const now = nowIso();
     const id = makeId();
     const serviceJobId = makeId();
-    const result = await env.DB.prepare(
+    const result = env.DB.run(
       `
         INSERT INTO narrations(
           id, article_id, service_job_id, text_sha256, status, retry_count,
@@ -390,12 +389,18 @@ export async function requestNarration(
         ) VALUES (?, ?, ?, ?, 'pending', 0, ?, ?)
         ON CONFLICT(article_id) DO NOTHING
       `,
-    ).bind(id, articleId, serviceJobId, derived.sha256, now, now).run();
-    created = (result.meta.changes ?? 0) === 1;
-    const current = await narrationContext(env.DB, userId, bookmarkId);
+      id,
+      articleId,
+      serviceJobId,
+      derived.sha256,
+      now,
+      now,
+    );
+    created = (result.changes ?? 0) === 1;
+    const current = narrationContext(env.DB, userId, bookmarkId);
     if (current.article_id !== articleId) {
-      const inserted = await narrationById(env.DB, id);
-      if (inserted) await upsertCleanupJob(env.DB, inserted.serviceJobId);
+      const inserted = narrationById(env.DB, id);
+      if (inserted) upsertCleanupJob(env.DB, inserted.serviceJobId);
       throw new NarrationDomainError(
         "article_changed",
         409,
@@ -408,7 +413,7 @@ export async function requestNarration(
   if (!narration) throw new Error("narration insert did not produce a row");
   if (narration.status !== "pending") return { narration, created: false };
   if (narration.textSha256 !== derived.sha256) {
-    const failed = await markFailed(env, narration, "source_mismatch");
+    const failed = markFailed(env, narration, "source_mismatch");
     if (!failed) return articleChangedAfterSubmission(env, narration);
     return { narration: failed, created };
   }
@@ -418,20 +423,20 @@ export async function requestNarration(
   };
 }
 
-export async function getBookmarkNarration(
-  env: Bindings,
+export function getBookmarkNarration(
+  env: ServerContext,
   userId: string,
   bookmarkId: string,
-): Promise<NarrationRecord | null> {
-  return contextNarration(await narrationContext(env.DB, userId, bookmarkId));
+): NarrationRecord | null {
+  return contextNarration(narrationContext(env.DB, userId, bookmarkId));
 }
 
 export async function pollBookmarkNarration(
-  env: Bindings,
+  env: ServerContext,
   userId: string,
   bookmarkId: string,
 ): Promise<NarrationRecord> {
-  const narration = await getBookmarkNarration(env, userId, bookmarkId);
+  const narration = getBookmarkNarration(env, userId, bookmarkId);
   if (!narration) throw new NarrationDomainError("not_found", 404, "Narration not found");
   if (narration.status !== "pending") return narration;
 
@@ -448,7 +453,7 @@ export async function pollBookmarkNarration(
       );
     }
     if (caught instanceof NarrationServiceError && !caught.transient) {
-      const failed = await markFailed(env, narration, "invalid_service_output");
+      const failed = markFailed(env, narration, "invalid_service_output");
       if (failed) return failed;
     }
     throw new NarrationDomainError(
@@ -459,7 +464,7 @@ export async function pollBookmarkNarration(
     );
   }
 
-  const result = await applyServiceJob(env, narration, job);
+  const result = applyServiceJob(env, narration, job);
   if (!result) {
     throw new NarrationDomainError(
       "article_changed",
@@ -472,41 +477,41 @@ export async function pollBookmarkNarration(
 }
 
 export async function retryNarration(
-  env: Bindings,
+  env: ServerContext,
   userId: string,
   bookmarkId: string,
 ): Promise<NarrationRecord> {
-  const initial = await narrationContext(env.DB, userId, bookmarkId);
+  if (!narrationEnabled(env)) throw new NarrationDomainError("disabled", 404, "Narration is disabled");
+  const initial = narrationContext(env.DB, userId, bookmarkId);
   const { articleId } = requireNarratableContext(initial);
   const existing = contextNarration(initial);
   if (
-    !existing
-    || existing.status !== "failed"
-    || existing.retryCount !== 0
-    || !existing.errorCode
-    || !RETRYABLE_FAILURES.has(existing.errorCode)
+    !existing ||
+    existing.status !== "failed" ||
+    existing.retryCount !== 0 ||
+    !existing.errorCode ||
+    !RETRYABLE_FAILURES.has(existing.errorCode)
   ) {
-    throw new NarrationDomainError(
-      "retry_unavailable",
-      409,
-      "Narration cannot be retried.",
-    );
+    throw new NarrationDomainError("retry_unavailable", 409, "Narration cannot be retried.");
   }
 
-  const source = await narratableSource(env.DB, userId, bookmarkId, articleId);
+  const source = narratableSource(env.DB, userId, bookmarkId, articleId);
   const derived = deriveSourceText(source);
   const now = nowIso();
   const serviceJobId = makeId();
-  const results = await env.DB.batch([
-    env.DB.prepare(
+  const results = env.DB.batch([
+    [
       `
         INSERT INTO narration_cleanup_jobs(
           service_job_id, attempt_count, next_attempt_at, created_at
         ) VALUES (?, 0, ?, ?)
         ON CONFLICT(service_job_id) DO NOTHING
       `,
-    ).bind(existing.serviceJobId, now, now),
-    env.DB.prepare(
+      existing.serviceJobId,
+      now,
+      now,
+    ],
+    [
       `
         UPDATE narrations
         SET service_job_id = ?, text_sha256 = ?, status = 'pending', retry_count = 1,
@@ -515,18 +520,19 @@ export async function retryNarration(
             updated_at = ?, finished_at = NULL
         WHERE id = ? AND article_id = ? AND status = 'failed' AND retry_count = 0
       `,
-    ).bind(serviceJobId, derived.sha256, now, existing.id, articleId),
+      serviceJobId,
+      derived.sha256,
+      now,
+      existing.id,
+      articleId,
+    ],
   ]);
-  if ((results[1]?.meta.changes ?? 0) !== 1) {
-    throw new NarrationDomainError(
-      "retry_unavailable",
-      409,
-      "Narration cannot be retried.",
-    );
+  if ((results[1]?.changes ?? 0) !== 1) {
+    throw new NarrationDomainError("retry_unavailable", 409, "Narration cannot be retried.");
   }
-  const narration = await narrationById(env.DB, existing.id);
+  const narration = narrationById(env.DB, existing.id);
   if (!narration) {
-    await upsertCleanupJob(env.DB, serviceJobId);
+    upsertCleanupJob(env.DB, serviceJobId);
     throw new NarrationDomainError(
       "article_changed",
       409,
@@ -542,14 +548,13 @@ export function narrationToApi(narration: NarrationRecord) {
   return {
     id: narration.id,
     status,
-    retryable: status === "failed"
-      && narration.retryCount === 0
-      && Boolean(narration.errorCode && RETRYABLE_FAILURES.has(narration.errorCode)),
+    retryable:
+      status === "failed" &&
+      narration.retryCount === 0 &&
+      Boolean(narration.errorCode && RETRYABLE_FAILURES.has(narration.errorCode)),
     error_code: status === "failed" ? narration.errorCode : null,
-    audio: status === "ready"
-      && narration.audioSha256
-      && narration.byteSize
-      && narration.durationMs
+    audio:
+      status === "ready" && narration.audioSha256 && narration.byteSize && narration.durationMs
         ? {
             sha256: narration.audioSha256,
             byte_size: narration.byteSize,
@@ -591,9 +596,9 @@ function verifiedAudioResponse(
   });
 }
 
-async function failReadyAudio(env: Bindings, narration: NarrationRecord): Promise<void> {
+function failReadyAudio(env: ServerContext, narration: NarrationRecord): void {
   const now = nowIso();
-  await env.DB.prepare(
+  env.DB.run(
     `
       UPDATE narrations
       SET status = 'failed', engine_fingerprint = NULL, error_code = 'audio_missing',
@@ -601,13 +606,12 @@ async function failReadyAudio(env: Bindings, narration: NarrationRecord): Promis
           updated_at = ?, finished_at = ?
       WHERE id = ? AND article_id = ? AND service_job_id = ? AND status = 'ready'
     `,
-  ).bind(
     now,
     now,
     narration.id,
     narration.articleId,
     narration.serviceJobId,
-  ).run();
+  );
 }
 
 function audioMissingError(): NarrationDomainError {
@@ -620,19 +624,14 @@ function audioMissingError(): NarrationDomainError {
 }
 
 export async function authorizedNarrationAudio(
-  env: Bindings,
+  env: ServerContext,
   userId: string,
   bookmarkId: string,
   requestHeaders: Headers,
   method: "GET" | "HEAD",
 ): Promise<Response> {
-  const narration = await getBookmarkNarration(env, userId, bookmarkId);
-  if (
-    !narration
-    || narration.status !== "ready"
-    || !narration.audioSha256
-    || !narration.byteSize
-  ) {
+  const narration = getBookmarkNarration(env, userId, bookmarkId);
+  if (!narration || narration.status !== "ready" || !narration.audioSha256 || !narration.byteSize) {
     throw new NarrationDomainError("not_found", 404, "Narration audio not found");
   }
 
@@ -644,7 +643,7 @@ export async function authorizedNarrationAudio(
     });
   } catch (caught) {
     if (caught instanceof NarrationServiceError && caught.status === 404) {
-      await failReadyAudio(env, narration);
+      failReadyAudio(env, narration);
       throw audioMissingError();
     }
     throw new NarrationDomainError(
@@ -658,23 +657,20 @@ export async function authorizedNarrationAudio(
     return verifiedAudioResponse(narration, upstream, method);
   }
 
-  const contentType = upstream.headers.get("content-type")
-    ?.split(";", 1)[0]
-    .trim()
-    .toLowerCase();
+  const contentType = upstream.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
   const checksum = upstream.headers.get("x-content-sha256");
   const fingerprint = upstream.headers.get("x-engine-fingerprint");
   const durationMs = Number(upstream.headers.get("x-audio-duration-ms"));
-  const valid = (upstream.status === 200 || upstream.status === 206)
-    && contentType === "audio/mpeg"
-    && checksum === narration.audioSha256
-    && fingerprint === narration.engineFingerprint
-    && durationMs === narration.durationMs
-    && (upstream.status !== 200
-      || Number(upstream.headers.get("content-length")) === narration.byteSize);
+  const valid =
+    (upstream.status === 200 || upstream.status === 206) &&
+    contentType === "audio/mpeg" &&
+    checksum === narration.audioSha256 &&
+    fingerprint === narration.engineFingerprint &&
+    durationMs === narration.durationMs &&
+    (upstream.status !== 200 || Number(upstream.headers.get("content-length")) === narration.byteSize);
   if (!valid) {
     await upstream.body?.cancel();
-    await failReadyAudio(env, narration);
+    failReadyAudio(env, narration);
     throw audioMissingError();
   }
   return verifiedAudioResponse(narration, upstream, method);

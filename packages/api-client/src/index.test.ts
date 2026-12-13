@@ -1,3 +1,4 @@
+import fixtures from "../../shared/test/protocol.json";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, UrlKeepClient } from "./index";
 
@@ -7,7 +8,8 @@ afterEach(() => {
 
 describe("UrlKeepClient request ownership", () => {
   it("uses no-store for private synchronization and content reads", async () => {
-    const fetchMock = vi.fn()
+    const fetchMock = vi
+      .fn()
       .mockResolvedValueOnce(Response.json({ revision: 0 }))
       .mockResolvedValueOnce(new Response("<p>article</p>"));
     vi.stubGlobal("fetch", fetchMock);
@@ -24,10 +26,17 @@ describe("UrlKeepClient request ownership", () => {
   });
 
   it("preserves the server retryable classification", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(
-      { error: { code: "service_unavailable", message: "try later", retryable: true } },
-      { status: 503 },
-    )));
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          Response.json(
+            { error: { code: "service_unavailable", message: "try later", retryable: true } },
+            { status: 503 },
+          ),
+        ),
+    );
     const client = new UrlKeepClient({ baseUrl: "https://api.example.com" });
 
     await expect(client.getSyncRevision()).rejects.toMatchObject({
@@ -38,10 +47,14 @@ describe("UrlKeepClient request ownership", () => {
 
   it("invalidates auth only for authenticated 401 responses", async () => {
     const onUnauthorized = vi.fn();
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(
-      { error: { code: "unauthorized", message: "expired" } },
-      { status: 401 },
-    )));
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          Response.json({ error: { code: "unauthorized", message: "expired" } }, { status: 401 }),
+        ),
+    );
     const client = new UrlKeepClient({
       baseUrl: "https://api.example.com",
       getToken: () => "token",
@@ -62,10 +75,14 @@ describe("UrlKeepClient request ownership", () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValueOnce(new Error("offline")));
     await expect(client.me()).rejects.toMatchObject({ code: "network_error" });
 
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(
-      { error: { code: "server_error", message: "failed" } },
-      { status: 500 },
-    )));
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          Response.json({ error: { code: "server_error", message: "failed" } }, { status: 500 }),
+        ),
+    );
     await expect(client.me()).rejects.toMatchObject({ status: 500 });
     expect(onUnauthorized).not.toHaveBeenCalled();
   });
@@ -86,4 +103,28 @@ describe("UrlKeepClient request ownership", () => {
       expect.objectContaining({ signal: controller.signal }),
     );
   });
+});
+
+it("shares the discovery, session and save contract with iPhone", async () => {
+  const mock = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json(fixtures.instance))
+    .mockResolvedValueOnce(Response.json(fixtures.login))
+    .mockResolvedValueOnce(Response.json(fixtures.saved))
+    .mockResolvedValueOnce(Response.json(fixtures.captured));
+  vi.stubGlobal("fetch", mock);
+  const client = new UrlKeepClient({ baseUrl: "https://keep.example/api" });
+  expect(await client.instance()).toEqual(fixtures.instance);
+  expect(
+    await client.login({ email: "reader@example.com", password: "fixture", client_name: "phone" }),
+  ).toMatchObject(fixtures.login);
+  expect(
+    await client.saveBookmark({ url: "https://example.com/story", saved_via: "ios_share" }),
+  ).toMatchObject(fixtures.saved);
+  expect(
+    await client.captureBookmark(fixtures.saved.item.bookmark.id, "<article/>", "base", "approval"),
+  ).toEqual(fixtures.captured);
+  expect(new Headers(mock.mock.calls[3][1].headers).get("X-URL-Keep-Base")).toBe("base");
+  expect(new Headers(mock.mock.calls[3][1].headers).get("X-URL-Keep-Replace")).toBe("approval");
+  expect(mock.mock.calls[0][1]).toMatchObject({ credentials: "omit", redirect: "error" });
 });

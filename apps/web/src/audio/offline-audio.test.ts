@@ -4,6 +4,7 @@ import type { UrlKeepClient } from "@url-keep/api-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearOfflineData,
+  bindPrivateStorage,
   getOfflineDb,
   getPrivateStorageGeneration,
 } from "../offline/db";
@@ -60,17 +61,19 @@ function audioFixture(value = "verified audio bytes") {
     byte_size: bytes.byteLength,
     duration_ms: 1000,
   };
-  const response = () => new Response(bytes, {
-    headers: {
-      "Content-Type": "audio/mpeg",
-      "Content-Length": String(bytes.byteLength),
-      "X-Content-SHA256": sha256,
-    },
-  });
+  const response = () =>
+    new Response(bytes, {
+      headers: {
+        "Content-Type": "audio/mpeg",
+        "Content-Length": String(bytes.byteLength),
+        "X-Content-SHA256": sha256,
+      },
+    });
   return { bytes, response, sha256, summary };
 }
 
 beforeEach(async () => {
+  bindPrivateStorage("test");
   stores.clear();
   cachePutBarrier = null;
   vi.stubGlobal("location", { origin: "https://url-keep.test" });
@@ -97,53 +100,57 @@ describe("offline narration audio", () => {
     } as unknown as UrlKeepClient;
     const controller = new AbortController();
 
-    const bytes = await downloadVerifiedAudio(
-      client,
-      "bookmark-1",
-      fixture.summary,
-      controller.signal,
-    );
+    const bytes = await downloadVerifiedAudio(client, "bookmark-1", fixture.summary, controller.signal);
     expect(client.getNarrationAudio).toHaveBeenCalledTimes(1);
     expect(new TextDecoder().decode(bytes)).toBe("verified audio bytes");
 
     expect((await getAudioSettings()).enabled).toBe(true);
     await updateAudioSettings({ enabled: false });
-    expect(await persistVerifiedAudio(
-      fixture.summary,
-      bytes,
-      controller.signal,
-      getPrivateStorageGeneration(),
-    )).toBe(false);
+    expect(
+      await persistVerifiedAudio(
+        fixture.summary,
+        bytes,
+        controller.signal,
+        getPrivateStorageGeneration(),
+      ),
+    ).toBe(false);
     await updateAudioSettings({ enabled: true });
-    expect(await persistVerifiedAudio(
-      fixture.summary,
-      bytes,
-      controller.signal,
-      getPrivateStorageGeneration(),
-    )).toBe(true);
+    expect(
+      await persistVerifiedAudio(
+        fixture.summary,
+        bytes,
+        controller.signal,
+        getPrivateStorageGeneration(),
+      ),
+    ).toBe(true);
     expect(client.getNarrationAudio).toHaveBeenCalledTimes(1);
     expect(await getOfflineAudioUsage()).toEqual({ bytes: fixture.bytes.byteLength, count: 1 });
-    expect(new TextDecoder().decode(
-      (await readVerifiedCachedAudio(fixture.summary))!,
-    )).toBe("verified audio bytes");
+    expect(new TextDecoder().decode((await readVerifiedCachedAudio(fixture.summary))!)).toBe(
+      "verified audio bytes",
+    );
   });
 
   it("rejects a response whose declared integrity does not match its body", async () => {
     const fixture = audioFixture("wrong audio");
     const client = {
-      getNarrationAudio: vi.fn(async () => new Response(fixture.bytes, {
-        headers: {
-          "Content-Type": "audio/mpeg",
-          "Content-Length": String(fixture.bytes.byteLength),
-          "X-Content-SHA256": "0".repeat(64),
-        },
-      })),
+      getNarrationAudio: vi.fn(
+        async () =>
+          new Response(fixture.bytes, {
+            headers: {
+              "Content-Type": "audio/mpeg",
+              "Content-Length": String(fixture.bytes.byteLength),
+              "X-Content-SHA256": "0".repeat(64),
+            },
+          }),
+      ),
     } as unknown as UrlKeepClient;
 
-    await expect(downloadVerifiedAudio(client, "bookmark-1", {
-      ...fixture.summary,
-      sha256: "0".repeat(64),
-    })).rejects.toThrow("invalid audio response");
+    await expect(
+      downloadVerifiedAudio(client, "bookmark-1", {
+        ...fixture.summary,
+        sha256: "0".repeat(64),
+      }),
+    ).rejects.toThrow("invalid audio response");
     expect(await getOfflineAudioUsage()).toEqual({ bytes: 0, count: 0 });
   });
 
@@ -163,13 +170,16 @@ describe("offline narration audio", () => {
     expect(await readVerifiedCachedAudio(fixture.summary)).not.toBeNull();
 
     const key = `https://url-keep.test/__audio/${narrationId}/${fixture.sha256}.mp3`;
-    await stores.get("url-keep-audio")!.put(key, new Response("corrupt", {
-      headers: {
-        "Content-Type": "audio/mpeg",
-        "Content-Length": "7",
-        "X-Content-SHA256": fixture.sha256,
-      },
-    }));
+    await stores.get("url-keep-audio:test")!.put(
+      key,
+      new Response("corrupt", {
+        headers: {
+          "Content-Type": "audio/mpeg",
+          "Content-Length": "7",
+          "X-Content-SHA256": fixture.sha256,
+        },
+      }),
+    );
     expect(await readVerifiedCachedAudio(fixture.summary)).toBeNull();
     expect(await getOfflineAudioUsage()).toEqual({ bytes: 0, count: 0 });
   });
@@ -181,13 +191,15 @@ describe("offline narration audio", () => {
     const db = await getOfflineDb();
     vi.spyOn(db, "put").mockRejectedValueOnce(new Error("ledger failed"));
 
-    expect(await persistVerifiedAudio(
-      fixture.summary,
-      fixture.bytes.buffer as ArrayBuffer,
-      controller.signal,
-      getPrivateStorageGeneration(),
-    )).toBe(false);
-    expect(await stores.get("url-keep-audio")?.keys()).toEqual([]);
+    expect(
+      await persistVerifiedAudio(
+        fixture.summary,
+        fixture.bytes.buffer as ArrayBuffer,
+        controller.signal,
+        getPrivateStorageGeneration(),
+      ),
+    ).toBe(false);
+    expect(await stores.get("url-keep-audio:test")?.keys()).toEqual([]);
     expect(await getOfflineAudioUsage()).toEqual({ bytes: 0, count: 0 });
   });
 
@@ -198,12 +210,14 @@ describe("offline narration audio", () => {
     const oldGeneration = getPrivateStorageGeneration();
     await clearOfflineData();
 
-    expect(await persistVerifiedAudio(
-      fixture.summary,
-      fixture.bytes.buffer as ArrayBuffer,
-      controller.signal,
-      oldGeneration,
-    )).toBe(false);
+    expect(
+      await persistVerifiedAudio(
+        fixture.summary,
+        fixture.bytes.buffer as ArrayBuffer,
+        controller.signal,
+        oldGeneration,
+      ),
+    ).toBe(false);
     expect(await getOfflineAudioUsage()).toEqual({ bytes: 0, count: 0 });
   });
 
@@ -229,7 +243,7 @@ describe("offline narration audio", () => {
       oldGeneration,
     );
     await putStarted;
-    const staleCache = stores.get("url-keep-audio")!;
+    const staleCache = stores.get("url-keep-audio:test")!;
     await clearOfflineData();
     releasePut();
 

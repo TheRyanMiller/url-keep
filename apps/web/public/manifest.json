@@ -1,12 +1,12 @@
 {
   "name": "url-keep",
   "short_name": "url-keep",
-  "description": "personal bookmark keeper",
+  "description": "Your private reading list",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "background_color": "#ffffff",
-  "theme_color": "#111111",
+  "theme_color": "#ffffff",
   "icons": [
     {
       "src": "/icons/icon-192.png",
@@ -16,13 +16,8 @@
     {
       "src": "/icons/icon-512.png",
       "sizes": "512x512",
+      "purpose": "any maskable",
       "type": "image/png"
-    },
-    {
-      "src": "/icons/icon-512-maskable.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "maskable"
     }
   ],
   "share_target": {

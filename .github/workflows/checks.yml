@@ -1,0 +1,58 @@
+name: checks
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  executable:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm run test:portable
+      - run: npm run package
+      - name: Check the local formula
+        if: runner.os == 'macOS'
+        run: npm run package:brew && ruby -c dist/Formula/url-keep.rb
+      - uses: actions/upload-artifact@v6
+        with:
+          name: url-keep-${{ matrix.runner }}
+          path: dist/url-keep-*
+          compression-level: 0
+          if-no-files-found: error
+      - run: npm run package:chrome
+        if: matrix.runner == 'ubuntu-24.04'
+      - uses: actions/upload-artifact@v6
+        if: matrix.runner == 'ubuntu-24.04'
+        with:
+          name: url-keep-chrome
+          path: dist/*-chrome.zip*
+          if-no-files-found: error
+
+  image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - run: bash scripts/test-image.sh
+
+  iphone:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test the app, extension and shared API fixture
+        run: |
+          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for group in json.load(sys.stdin)["devices"].values() for d in group if d["name"].startswith("iPhone")))')
+          xcodebuild -project apps/ios/URLKeep.xcodeproj -scheme URLKeep -destination "platform=iOS Simulator,id=$device" test
+      - name: Check the unsigned device archive
+        run: bash scripts/archive-iphone.sh

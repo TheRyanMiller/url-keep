@@ -1,40 +1,30 @@
 import { UrlKeepClient } from "@url-keep/api-client";
+import { serverOrigin } from "@url-keep/shared";
 
-declare const __API_ORIGIN__: string;
-
-export const TOKEN_KEY = "url_keep_token";
-export const API_ORIGIN_KEY = "url_keep_api_origin";
-export const APP_ORIGIN_KEY = "url_keep_app_origin";
+export const SESSION_KEY = "session";
 export const QUICK_SAVE_KEY = "url_keep_quick_save";
-export const DEFAULT_API_ORIGIN = __API_ORIGIN__;
 
-export function createClient(baseUrl: string, getToken: () => string | null): UrlKeepClient {
-  return new UrlKeepClient({ baseUrl, getToken });
+export type Connection = {
+  id: string;
+  origin: string;
+  token: string;
+  email: string;
+  captureBytes: number;
+};
+
+export function permission(origin: string) {
+  const url = new URL(serverOrigin(origin));
+  return { origins: [`${url.protocol}//${url.hostname}/*`] };
 }
 
-export async function getStoredToken(): Promise<string | null> {
-  const result = await chrome.storage.local.get(TOKEN_KEY);
-  return (result[TOKEN_KEY] as string | undefined) ?? null;
+export async function connection(expected?: string): Promise<Connection> {
+  const stored = await chrome.storage.local.get(SESSION_KEY);
+  const session = stored[SESSION_KEY] as Connection | undefined;
+  if (!session || (expected && session.id !== expected))
+    throw new Error("Account changed. Open URL Keep again.");
+  return session;
 }
 
-export async function getStoredApiOrigin(): Promise<string> {
-  const result = await chrome.storage.local.get(API_ORIGIN_KEY);
-  const value = result[API_ORIGIN_KEY] as string | undefined;
-  if (value) {
-    try {
-      return new URL(value.trim()).origin;
-    } catch { /* fall through */ }
-  }
-  return DEFAULT_API_ORIGIN;
-}
-
-export async function createStoredClient(): Promise<UrlKeepClient> {
-  const [token, apiOrigin] = await Promise.all([
-    getStoredToken(),
-    getStoredApiOrigin(),
-  ]);
-  return new UrlKeepClient({
-    baseUrl: apiOrigin,
-    getToken: () => token,
-  });
+export function createClient(origin: string, token?: string) {
+  return new UrlKeepClient({ baseUrl: serverOrigin(origin) + "/api", getToken: () => token ?? null });
 }

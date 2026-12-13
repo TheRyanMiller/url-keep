@@ -1,5 +1,6 @@
+import { narrationEnabled } from "./instance";
 import { deleteServiceJob } from "./narration-service";
-import type { Bindings } from "./types";
+import type { ServerContext } from "./types";
 import { nowIso } from "./utils";
 
 type CleanupRow = {
@@ -7,8 +8,9 @@ type CleanupRow = {
   attempt_count: number;
 };
 
-export async function runOneNarrationCleanup(env: Bindings): Promise<boolean> {
-  const row = await env.DB.prepare(
+export async function runOneNarrationCleanup(env: ServerContext): Promise<boolean> {
+  if (!narrationEnabled(env)) return false;
+  const row = env.DB.get<CleanupRow>(
     `
       SELECT service_job_id, attempt_count
       FROM narration_cleanup_jobs
@@ -16,26 +18,24 @@ export async function runOneNarrationCleanup(env: Bindings): Promise<boolean> {
       ORDER BY next_attempt_at, service_job_id
       LIMIT 1
     `,
-  ).bind(nowIso()).first<CleanupRow>();
+    nowIso(),
+  );
   if (!row) return false;
 
   try {
     await deleteServiceJob(env, row.service_job_id);
-    await env.DB.prepare(
-      "DELETE FROM narration_cleanup_jobs WHERE service_job_id = ?",
-    ).bind(row.service_job_id).run();
+    env.DB.run("DELETE FROM narration_cleanup_jobs WHERE service_job_id = ?", row.service_job_id);
   } catch {
     const delaySeconds = Math.min(60 * 60, 30 * 2 ** Math.min(row.attempt_count, 7));
-    await env.DB.prepare(
+    env.DB.run(
       `
         UPDATE narration_cleanup_jobs
         SET attempt_count = attempt_count + 1, next_attempt_at = ?
         WHERE service_job_id = ?
       `,
-    ).bind(
       new Date(Date.now() + delaySeconds * 1000).toISOString(),
       row.service_job_id,
-    ).run();
+    );
   }
   return true;
 }

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { UrlKeepClient } from "@url-keep/api-client";
 import type { ManifestItem } from "@url-keep/shared";
 import {
+  bindPrivateStorage,
   clearOfflineData,
   getOfflineDb,
   getOfflineSyncState,
@@ -64,7 +65,10 @@ function client(options: {
   };
 }
 
-beforeEach(clearOfflineData);
+beforeEach(async () => {
+  bindPrivateStorage("test");
+  await clearOfflineData();
+});
 
 describe("SyncManager", () => {
   it("atomically commits a stable manifest and hydrates bodies separately", async () => {
@@ -84,8 +88,68 @@ describe("SyncManager", () => {
     expect((await manager.getBookmarks()).map((bookmark) => bookmark.title)).toEqual(["Current"]);
     expect(await getOfflineSyncState()).toMatchObject({ accepted_revision: 7 });
     await manager.waitForHydrationForTests();
-    expect((await manager.getArticle(current.bookmark.id))?.content_html).toContain(current.article!.id);
+    expect((await manager.getArticle(current.bookmark.id))?.content_html).toContain(
+      current.article!.id,
+    );
     expect(remote.getManifest).toHaveBeenCalledWith(undefined, 100);
+  });
+
+  it("checks a fresh revision when a save completes during foreground sync", async () => {
+    await replaceOfflineManifest([], 1);
+    const remote = client({
+      revisions: [1, 2, 2],
+      pages: [{ items: [item("From iPhone")], next_cursor: null }],
+    });
+    const manager = new SyncManager(remote.api);
+    await Promise.all([manager.syncOnce(), manager.syncAfterMutation()]);
+    await manager.waitForHydrationForTests();
+    expect((await manager.getBookmarks())[0]?.title).toBe("From iPhone");
+  });
+
+  it("rejects repeated article IDs without replacing the previous list", async () => {
+    await replaceOfflineManifest([item("Original")], 1);
+    const first = item("New");
+    const remote = client({
+      revisions: [2],
+      pages: [{ items: [first, { ...item("Other", 2), article: first.article }], next_cursor: null }],
+    });
+    const manager = new SyncManager(remote.api);
+    await expect(manager.syncOnce()).rejects.toThrow("duplicate article");
+    expect((await manager.getBookmarks())[0]?.title).toBe("Original");
+  });
+
+  it("discards a late manifest after sign-out", async () => {
+    const remote = client({ revisions: [3, 3], pages: [] });
+    let release!: () => void;
+    remote.getManifest.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ items: [item("Private")], next_cursor: null });
+        }),
+    );
+    const manager = new SyncManager(remote.api);
+    const sync = manager.syncOnce();
+    await vi.waitFor(() => expect(remote.getManifest).toHaveBeenCalled());
+    await clearOfflineData();
+    release();
+    await sync;
+    expect(await manager.getBookmarks()).toEqual([]);
+    expect(remote.getArticleBody).not.toHaveBeenCalled();
+  });
+
+  it("shares in-flight downloads and drops late bodies after sign-out", async () => {
+    let release!: (html: string) => void;
+    const body = new Promise<string>((resolve) => {
+      release = resolve;
+    });
+    const remote = client({ revisions: [], pages: [], body: () => body });
+    const manager = new SyncManager(remote.api);
+    const downloads = Promise.all([manager.hydrateArticle("one"), manager.hydrateArticle("one")]);
+    await clearOfflineData();
+    release("<p>private</p>");
+    await downloads;
+    expect(remote.getArticleBody).toHaveBeenCalledTimes(1);
+    expect(await (await getOfflineDb()).count("article_bodies")).toBe(0);
   });
 
   it("restarts once when the revision changes during pagination", async () => {
@@ -126,7 +190,8 @@ describe("SyncManager", () => {
       revisions: [4],
       pages: [{ items: [item("Single flight")], next_cursor: null }],
     });
-    remote.getSyncRevision.mockReset()
+    remote.getSyncRevision
+      .mockReset()
       .mockReturnValueOnce(firstRevision)
       .mockResolvedValueOnce({ revision: 4 });
     const manager = new SyncManager(remote.api);
@@ -165,3 +230,53 @@ describe("SyncManager", () => {
     expect(remote.getManifest).toHaveBeenNthCalledWith(2, "page-2", 100);
   });
 });
+
+it("keeps equal revisions, old bodies and late responses separate across accounts and restores", async () => {
+  const first = item("A");
+  const a = client({
+    revisions: [2, 2],
+    pages: [{ items: [first], next_cursor: null }],
+    body: async () => "<p>A only</p>",
+  });
+  const firstManager = new SyncManager(a.api);
+  await firstManager.syncOnce();
+  await firstManager.waitForHydrationForTests();
+  bindPrivateStorage("second");
+  const b = client({
+    revisions: [2, 2],
+    pages: [{ items: [item("B")], next_cursor: null }],
+    body: async () => "<p>B only</p>",
+  });
+  const second = new SyncManager(b.api);
+  expect(await second.getBookmarks()).toEqual([]);
+  await second.syncOnce();
+  await second.waitForHydrationForTests();
+  expect(b.getManifest).toHaveBeenCalledTimes(1);
+  expect((await second.getArticle(first.bookmark.id))?.content_html).toBe("<p>B only</p>");
+  bindPrivateStorage("restored");
+  expect(await getOfflineSyncState()).toBeNull();
+  bindPrivateStorage("test");
+  expect((await new SyncManager(a.api).getArticle(first.bookmark.id))?.content_html).toBe(
+    "<p>A only</p>",
+  );
+});
+
+it("limits automatic downloads to 20 across refreshes, fetches open articles and supports full coverage", async () => {
+  const items = Array.from({ length: 1000 }, (_, i) => item("Article", i + 1));
+  const pages = Array.from({ length: 10 }, (_, i) => ({
+    items: items.slice(i * 100, i * 100 + 100),
+    next_cursor: i < 9 ? String(i + 1) : null,
+  }));
+  const remote = client({ revisions: [7, 7, 7], pages });
+  const manager = new SyncManager(remote.api);
+  await manager.syncOnce();
+  await manager.waitForHydrationForTests();
+  await manager.syncOnce();
+  await manager.waitForHydrationForTests();
+  expect(remote.getArticleBody).toHaveBeenCalledTimes(20);
+  await manager.hydrateArticle(items[999].article!.id);
+  expect(remote.getArticleBody).toHaveBeenCalledTimes(21);
+  manager.setFullLibrary(true);
+  await manager.waitForHydrationForTests();
+  expect(remote.getArticleBody).toHaveBeenCalledTimes(1000);
+}, 20000);

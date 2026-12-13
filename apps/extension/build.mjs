@@ -1,12 +1,11 @@
 import { build } from "esbuild";
-import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import pkg from "../../package.json" with { type: "json" };
+import { cpSync, readFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const root = resolve(import.meta.dirname);
 const outdir = resolve(root, "dist");
-const assetsDir = resolve(root, "assets");
-const apiOrigin = process.env.URL_KEEP_API_ORIGIN ?? "http://localhost:8787";
-const appOrigin = process.env.URL_KEEP_APP_ORIGIN ?? "http://localhost:5173";
+const assetsDir = resolve(root, "../web/public");
 
 rmSync(outdir, { recursive: true, force: true });
 mkdirSync(outdir, { recursive: true });
@@ -18,68 +17,54 @@ await Promise.all([
     bundle: true,
     format: "esm",
     outfile: resolve(outdir, "popup.js"),
-    define: {
-      __API_ORIGIN__: JSON.stringify(apiOrigin),
-      __APP_ORIGIN__: JSON.stringify(appOrigin),
-    },
   }),
   build({
     entryPoints: [resolve(root, "src/background.ts")],
     bundle: true,
     format: "esm",
     outfile: resolve(outdir, "background.js"),
-    define: {
-      __API_ORIGIN__: JSON.stringify(apiOrigin),
-    },
-  }),
-  build({
-    entryPoints: [resolve(root, "src/capture.ts")],
-    bundle: true,
-    format: "iife",
-    globalName: "__urlKeepCapture",
-    footer: { js: "__urlKeepCapture.capture();" },
-    outfile: resolve(outdir, "capture.js"),
   }),
 ]);
 
+const capture = readFileSync(resolve(root, "../../packages/shared/Capture.js"), "utf8");
+writeFileSync(
+  resolve(outdir, "capture.js"),
+  `(() => {
+${capture}
+return ExtensionPreprocessingJS.capture();
+})();`,
+);
+
 cpSync(resolve(root, "src/popup.html"), resolve(outdir, "popup.html"));
 cpSync(resolve(root, "src/styles.css"), resolve(outdir, "styles.css"));
-cpSync(resolve(assetsDir, "url-keep-logo.png"), resolve(outdir, "url-keep-logo.png"));
-cpSync(resolve(assetsDir, "url-keep-icon-16.png"), resolve(outdir, "url-keep-icon-16.png"));
-cpSync(resolve(assetsDir, "url-keep-icon-32.png"), resolve(outdir, "url-keep-icon-32.png"));
-cpSync(resolve(assetsDir, "url-keep-icon-48.png"), resolve(outdir, "url-keep-icon-48.png"));
-cpSync(resolve(assetsDir, "url-keep-icon-128.png"), resolve(outdir, "url-keep-icon-128.png"));
+cpSync(resolve(assetsDir, "url-keep-logo.svg"), resolve(outdir, "url-keep-logo.svg"));
+const icons = {};
+for (const size of [16, 32, 48, 128]) {
+  const file = `icon-${size}.png`;
+  cpSync(resolve(assetsDir, "icons", file), resolve(outdir, file));
+  icons[size] = file;
+}
 
 writeFileSync(
   resolve(outdir, "manifest.json"),
   JSON.stringify(
     {
       manifest_version: 3,
-      key: "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuwKeLiYcJjHbiYhOWefXGy4fMhSt7oyL9D5yGymb48WzuF9lSvYImtvcsjCeqs574QFACY0qHkaKRnuoDeqEf/A5BTKvgmfvFwFZU2fppVmVyOtnZtmxodVM745bL9m1S3iFUYYQCsGBkMPD7aPT0F6pNZWVC1c+CQvUJ2yzlImODdVj+lXf3WU6aICaUJiJIYqp4HaT99tsna5FVQVfLtr8N47yIMSW8wzttEvp8Xaj3Yp3vUIluoXOIsIlDTvlYeU9B6w8nr7AyjxabTE3EjhkQSa3NlFY/sT3cfxKm31quHzNOBpDovNV27DyKXmR4udnFEI2FMDRh3kG07wixQIDAQAB",
-      name: "url-keep",
-      version: "0.0.1",
-      description: "Save or un-save the current URL in url-keep.",
+      name: "URL Keep",
+      version: pkg.version,
+      description: "Save links and loaded pages to your URL Keep server.",
       permissions: ["activeTab", "scripting", "storage"],
-      host_permissions: [`${new URL(apiOrigin).origin}/*`],
+      optional_host_permissions: ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
       background: {
         service_worker: "background.js",
         type: "module",
       },
       action: {
-        default_title: "url-keep",
+        default_title: "URL Keep",
         default_popup: "popup.html",
-        default_icon: {
-          16: "url-keep-icon-16.png",
-          32: "url-keep-icon-32.png",
-        },
+        default_icon: icons,
       },
-      icons: {
-        16: "url-keep-icon-16.png",
-        32: "url-keep-icon-32.png",
-        48: "url-keep-icon-48.png",
-        128: "url-keep-icon-128.png",
-      },
-      homepage_url: appOrigin,
+      icons,
     },
     null,
     2,

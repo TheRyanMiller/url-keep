@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { ARTICLE_SANITIZER_HOSTILE_FIXTURES } from "@url-keep/shared";
+import { ARTICLE_SANITIZER_HOSTILE_FIXTURES } from "../../../packages/shared/src/hostile.fixture";
 import { sanitizeArticleHtml } from "./article-sanitize";
 
 describe("reader sanitizer", () => {

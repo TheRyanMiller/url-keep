@@ -11,3 +11,10 @@ coverage
 .dev.vars.*
 !.dev.vars.example
 .vercel
+.claude/
+xcuserdata/
+DerivedData/
+*.xcuserstate
+
+/data/
+/apps/api/data/

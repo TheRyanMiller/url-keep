@@ -2,11 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  AudioPlayer,
-  formatPlaybackRate,
-  formatPlaybackTime,
-} from "./AudioPlayer";
+import { AudioPlayer, formatPlaybackRate, formatPlaybackTime } from "./AudioPlayer";
 
 let paused = true;
 
@@ -70,11 +66,7 @@ describe("AudioPlayer", () => {
 
   it("seeks, persists position, and remembers playback speed", () => {
     const { container } = render(
-      <AudioPlayer
-        audioUrl="blob:example"
-        identity="narration-2:sha"
-        title="Example Article"
-      />,
+      <AudioPlayer audioUrl="blob:example" identity="narration-2:sha" title="Example Article" />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Play article audio" }));
 
@@ -85,9 +77,11 @@ describe("AudioPlayer", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Skip forward 10 seconds" }));
     expect(audio?.currentTime).toBe(10);
-    expect(JSON.parse(
-      window.localStorage.getItem("url_keep_audio_position:narration-2:sha") ?? "null",
-    )).toEqual({ position: 10 });
+    expect(
+      JSON.parse(
+        window.localStorage.getItem("url_keep_audio_position:anonymous:narration-2:sha") ?? "null",
+      ),
+    ).toEqual({ position: 10 });
 
     fireEvent.click(screen.getByRole("button", { name: "Playback speed 1×" }));
     fireEvent.click(screen.getByRole("button", { name: "1.5×" }));

@@ -1,33 +1,27 @@
 import type { UrlKeepClient } from "@url-keep/api-client";
-import type { ArticleMetadata } from "@url-keep/shared";
+import type { CaptureResponse } from "@url-keep/shared";
 
-export type CaptureWorkflowDependencies = {
-  client: UrlKeepClient;
-  injectCapture: () => Promise<string | null>;
+export type CaptureRequest = {
+  sessionId: string;
+  tabId: number;
+  bookmarkId: string;
+  url: string;
+  base?: string;
+  approval?: string;
 };
 
+export type CaptureResult = CaptureResponse | { outcome: "unavailable" | "unconfirmed" };
+
 export async function runCaptureWorkflow(
-  bookmarkId: string,
-  existingArticle: ArticleMetadata | null,
-  dependencies: CaptureWorkflowDependencies,
-): Promise<"captured" | "preserved" | "fallback"> {
-  const captured = await dependencies.injectCapture().catch(() => null);
-  if (captured) {
-    try {
-      await dependencies.client.captureBookmark(bookmarkId, captured);
-      return "captured";
-    } catch {
-      // Check whether an earlier complete client capture is still canonical.
-    }
+  { bookmarkId, base, approval }: Pick<CaptureRequest, "bookmarkId" | "base" | "approval">,
+  client: Pick<UrlKeepClient, "captureBookmark">,
+  injectCapture: () => Promise<string | null>,
+): Promise<CaptureResult> {
+  const html = await injectCapture().catch(() => null);
+  if (!html) return { outcome: "unavailable" };
+  try {
+    return await client.captureBookmark(bookmarkId, html, base, approval);
+  } catch {
+    return { outcome: "unconfirmed" };
   }
-
-  if (
-    existingArticle?.status === "complete"
-    && existingArticle.content_source === "client"
-  ) {
-    return "preserved";
-  }
-
-  await dependencies.client.extractBookmark(bookmarkId);
-  return "fallback";
 }

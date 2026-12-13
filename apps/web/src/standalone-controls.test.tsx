@@ -2,7 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { StandaloneControls } from "./App";
+import { StandaloneControls } from "./ui";
 
 function setDisplayMode(matches: boolean) {
   Object.defineProperty(window, "matchMedia", {
@@ -39,16 +39,5 @@ describe("StandaloneControls", () => {
     expect(screen.queryByRole("button", { name: "share" })).not.toBeInTheDocument();
     fireEvent.click(refresh);
     expect(reload).toHaveBeenCalledTimes(1);
-  });
-
-  it("adds Share only when a reader supplies an explicit safe URL", () => {
-    setDisplayMode(true);
-    render(
-      <StandaloneControls
-        share={{ title: "Article", url: "https://publisher.example/article" }}
-      />,
-    );
-    expect(screen.getByRole("button", { name: "share" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "refresh" })).toBeInTheDocument();
   });
 });

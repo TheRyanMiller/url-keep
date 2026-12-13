@@ -1,59 +1,11 @@
-import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
-import { sha256 } from "@noble/hashes/sha2";
-import { canonicalizeBookmarkUrl, classifyBookmarkUrl } from "@url-keep/shared";
+import { hash, pbkdf2, randomBytes, timingSafeEqual } from "node:crypto";
+import { promisify } from "node:util";
+import { canonicalizeBookmarkUrl } from "@url-keep/shared";
 import type { BookmarkRecord } from "./types";
 
-const textEncoder = new TextEncoder();
-
-const PASSWORD_HASH_ALGO = "pbkdf2_sha256";
-const PBKDF2_ITERATIONS = 25_000;
-const PASSWORD_SALT_BYTES = 16;
-const PASSWORD_DKLEN = 32;
-
-type VerifiedPassword = {
-  valid: boolean;
-};
-
-async function derivePbkdf2(
-  password: string,
-  salt: Uint8Array,
-  iterations: number,
-  dkLen: number,
-): Promise<Uint8Array> {
-  const passwordBytes = Uint8Array.from(textEncoder.encode(password));
-  const normalizedSalt = Uint8Array.from(salt);
-  const key = await crypto.subtle.importKey(
-    "raw",
-    passwordBytes,
-    "PBKDF2",
-    false,
-    ["deriveBits"],
-  );
-  const bits = await crypto.subtle.deriveBits(
-    {
-      name: "PBKDF2",
-      salt: normalizedSalt,
-      iterations,
-      hash: "SHA-256",
-    },
-    key,
-    dkLen * 8,
-  );
-  return new Uint8Array(bits);
-}
-
-function timingSafeEqual(left: Uint8Array, right: Uint8Array): boolean {
-  if (left.length !== right.length) {
-    return false;
-  }
-
-  let mismatch = 0;
-  for (let index = 0; index < left.length; index += 1) {
-    mismatch |= left[index] ^ right[index];
-  }
-
-  return mismatch === 0;
-}
+const derive = promisify(pbkdf2);
+const passwordRounds = 600_000;
+const passwordFormat = "pbkdf2_sha256$" + passwordRounds + "$";
 
 export function nowIso(): string {
   return new Date().toISOString();
@@ -64,70 +16,31 @@ export function makeId(): string {
 }
 
 export function makeOpaqueToken(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
-  return `uk_${bytesToHex(bytes)}`;
+  return "uk_" + randomBytes(32).toString("hex");
 }
 
-export function makeShareToken(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  return bytesToHex(bytes);
+export function makeShareToken() {
+  return randomBytes(16).toString("hex");
 }
 
-export function hashToken(token: string, pepper: string): string {
-  const tokenBytes = textEncoder.encode(`${token}${pepper}`);
-  return bytesToHex(sha256(tokenBytes));
+export function hashToken(token: string, pepper: string) {
+  return hash("sha256", token + pepper);
 }
 
-export async function hashPassword(password: string): Promise<string> {
-  const salt = crypto.getRandomValues(new Uint8Array(PASSWORD_SALT_BYTES));
-  const derived = await derivePbkdf2(
-    password,
-    salt,
-    PBKDF2_ITERATIONS,
-    PASSWORD_DKLEN,
-  );
-
-  return [
-    PASSWORD_HASH_ALGO,
-    String(PBKDF2_ITERATIONS),
-    bytesToHex(salt),
-    bytesToHex(derived),
-  ].join("$");
+export async function hashPassword(password: string) {
+  const salt = randomBytes(16);
+  const key = await derive(password, salt, passwordRounds, 32, "sha256");
+  return passwordFormat + salt.toString("hex") + "$" + key.toString("hex");
 }
 
-async function verifyPbkdf2Password(
-  password: string,
-  storedHash: string,
-): Promise<boolean> {
-  const parts = storedHash.split("$");
-  if (parts.length !== 4 || parts[0] !== PASSWORD_HASH_ALGO) {
-    return false;
-  }
-
-  const [, iterationsString, saltHex, hashHex] = parts;
-  const iterations = Number(iterationsString);
-  if (!Number.isInteger(iterations) || iterations < 1) {
-    return false;
-  }
-
-  const expected = hexToBytes(hashHex);
-  const derived = await derivePbkdf2(
-    password,
-    hexToBytes(saltHex),
-    iterations,
-    expected.length,
-  );
-  return timingSafeEqual(derived, expected);
-}
-
-export async function verifyPassword(
-  password: string,
-  storedHash: string,
-): Promise<VerifiedPassword> {
-  return {
-    valid: storedHash.startsWith(`${PASSWORD_HASH_ALGO}$`)
-      && await verifyPbkdf2Password(password, storedHash),
-  };
+export async function verifyPassword(password: string, stored?: string) {
+  const parts =
+    stored?.startsWith(passwordFormat) &&
+    /^([a-f0-9]{32})\$([a-f0-9]{64})$/.exec(stored.slice(passwordFormat.length));
+  // Do the same password work for unknown accounts.
+  const salt = parts ? Buffer.from(parts[1], "hex") : Buffer.alloc(16);
+  const key = await derive(password, salt, passwordRounds, 32, "sha256");
+  return !!parts && timingSafeEqual(key, Buffer.from(parts[2], "hex"));
 }
 
 export function normalizeUrl(input: string): string {
@@ -137,6 +50,8 @@ export function normalizeUrl(input: string): string {
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new Error("URL must use http or https");
   }
+
+  if (url.username || url.password) throw new Error("Remove credentials from the URL");
 
   url.protocol = url.protocol.toLowerCase();
   url.hostname = url.hostname.toLowerCase();
@@ -179,12 +94,11 @@ export function validateHttpsImageUrl(input: string | undefined): string | null 
 }
 
 export function bookmarkToApi(bookmark: BookmarkRecord) {
-  const classification = classifyBookmarkUrl(bookmark.normalizedUrl);
   return {
     id: bookmark.id,
     url: bookmark.url,
     normalized_url: bookmark.normalizedUrl,
-    bucket: bookmark.bucket ?? classification.bucket,
+    bucket: bookmark.bucket,
     title: bookmark.title,
     title_source: bookmark.titleSource,
     image_url: bookmark.imageUrl,
@@ -192,7 +106,7 @@ export function bookmarkToApi(bookmark: BookmarkRecord) {
     saved_via: bookmark.savedVia,
     created_at: bookmark.createdAt,
     updated_at: bookmark.updatedAt,
-    extraction_status: classification.autoExtract ? bookmark.extractionStatus ?? null : null,
+    extraction_status: bookmark.extractionStatus ?? null,
   };
 }
 
@@ -201,18 +115,14 @@ export function encodeCursor(bookmark: Pick<BookmarkRecord, "createdAt" | "id">)
   return btoa(value).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
-export function decodeCursor(
-  cursor: string | undefined,
-): { createdAt: string; id: string } | null {
+export function decodeCursor(cursor: string | undefined): { createdAt: string; id: string } | null {
   if (!cursor) {
     return null;
   }
 
   try {
     const padded = cursor.replace(/-/g, "+").replace(/_/g, "/");
-    const decoded = atob(
-      `${padded}${"=".repeat((4 - (padded.length % 4)) % 4)}`,
-    );
+    const decoded = atob(`${padded}${"=".repeat((4 - (padded.length % 4)) % 4)}`);
     const [createdAt, id] = decoded.split("|");
     if (!createdAt || !id) {
       return null;
@@ -231,7 +141,5 @@ export function shouldRefreshLastUsed(lastUsedAt: string | null, now: string): b
 
   const thenMs = Date.parse(lastUsedAt);
   const nowMs = Date.parse(now);
-  return Number.isFinite(thenMs) && Number.isFinite(nowMs)
-    ? nowMs - thenMs >= 60 * 60 * 1000
-    : true;
+  return Number.isFinite(thenMs) && Number.isFinite(nowMs) ? nowMs - thenMs >= 60 * 60 * 1000 : true;
 }

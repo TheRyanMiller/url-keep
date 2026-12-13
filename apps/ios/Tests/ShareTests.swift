@@ -1,0 +1,165 @@
+import WebKit
+import XCTest
+import UniformTypeIdentifiers
+
+final class ShareTests: XCTestCase {
+    let url = URL(string: "https://example.com/story")!
+
+
+    @MainActor
+    func testSafariSendsRenderedSubscriberTextWithoutFormValues() async throws {
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let article = URL(string: "https://news.example/private-page")!
+        web.loadHTMLString("<html><head><title>Loaded story</title></head><body><article><h1>Loaded story</h1><p id='reader'></p><input value='secret-draft'></article></body></html>",baseURL:article)
+        for _ in 0..<100 {
+            if try await web.evaluateJavaScript("document.title") as? String == "Loaded story" { break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let file = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "Capture", withExtension: "js"))
+        let js = try String(contentsOf: file, encoding: .utf8)
+        let result = try await web.evaluateJavaScript(js + """
+        document.getElementById('reader').textContent='Subscriber-only text loaded after sign in. '.repeat(60);
+        var captured = null;
+        ExtensionPreprocessingJS.run({completionFunction: value=>{captured=value}});
+        captured
+        """)
+        let item = NSExtensionItem()
+        let plist: NSDictionary = [NSExtensionJavaScriptPreprocessingResultsKey: try XCTUnwrap(result)]
+        item.attachments = [NSItemProvider(object: article as NSURL),
+            NSItemProvider(item:plist,typeIdentifier:UTType.propertyList.identifier)]
+        let page = try await ShareInput.read([item])
+        XCTAssertEqual(page.url, article)
+        XCTAssertTrue(page.html?.contains("Subscriber-only text") == true)
+        XCTAssertFalse(page.html?.contains("secret-draft") == true)
+    }
+
+    func testSafariPageBeatsURL() async throws {
+        let item = NSExtensionItem()
+        let plist: NSDictionary = [NSExtensionJavaScriptPreprocessingResultsKey: [
+            "url": url.absoluteString, "html": "<article>Subscriber copy</article>", "title": "Story"
+        ]]
+        item.attachments = [
+            NSItemProvider(object: url as NSURL),
+            NSItemProvider(item: plist, typeIdentifier: UTType.propertyList.identifier)
+        ]
+        let page = try await ShareInput.read([item])
+        XCTAssertEqual(page.title, "Story")
+        XCTAssertEqual(page.html, "<article>Subscriber copy</article>")
+    }
+
+    func testURLAndText() async throws {
+        let item = NSExtensionItem()
+        item.attachments = [NSItemProvider(object: url as NSURL)]
+        let page = try await ShareInput.read([item])
+        XCTAssertEqual(page.url, url)
+        XCTAssertNil(page.html)
+        item.attachments = [NSItemProvider(object: "Look at https://example.com/story" as NSString)]
+        let fromProvider = try await ShareInput.read([item])
+        XCTAssertEqual(fromProvider.url, url)
+        XCTAssertEqual(ShareInput.fromText("Read this (https://example.com/story).")?.url, url)
+        XCTAssertNil(ShareInput.fromText("just some private text"))
+        XCTAssertNil(SharedPage(URL(filePath: "/tmp/file")))
+        XCTAssertNil(SharedPage(URL(string: "https://user:pass@example.com")!))
+        XCTAssertNil(SharedPage(url, html: String(repeating: "é", count: SharedPage.maxBytes / 2 + 1))?.html)
+    }
+
+    private func response(_ outcome: String = "queued", base: String? = nil) -> String {
+        let article = base.map { #"{"id":"\#($0)","status":"complete"}"# } ?? "null"
+        return #"{"item":{"bookmark":{"id":"b"},"article":\#(article)},"outcome":"\#(outcome)"}"#
+    }
+
+    private func runSave(_ responses: [String], html: String? = "live", replacing: CaptureReview? = nil) async throws -> (SaveResult, [URLRequest]) {
+        var sent = [URLRequest]()
+        let client = KeepClient(origin: URL(string: "https://keep.example")!) { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
+            guard sent.count < responses.count else { XCTFail("extra request"); throw KeepError.server }
+            let body = responses[sent.count]
+            sent.append(request)
+            let http = HTTPURLResponse(url: request.url!, statusCode: body == "expired" ? 401 : body == "error" ? 500 : 200,
+                                       httpVersion: nil, headerFields: nil)!
+            return (Data(body.utf8), http)
+        }
+        let result = try await client.save(SharedPage(url, html: html)!, token: "fixture", replacing: replacing)
+        return (result, sent)
+    }
+
+    func testCapture() async throws {
+        let (result, requests) = try await runSave([response(), response("captured")])
+        XCTAssertEqual(result, .captured)
+        XCTAssertEqual(requests.map { $0.url!.path }, ["/api/bookmarks", "/api/bookmarks/b/capture"])
+        XCTAssertEqual(requests.last?.httpMethod, "PUT")
+        XCTAssertEqual(requests.last?.httpBody, Data("live".utf8))
+        XCTAssertEqual(requests.last?.value(forHTTPHeaderField: "Content-Type"), "text/html; charset=utf-8")
+        let json = try JSONDecoder().decode([String:String].self, from: requests[0].httpBody!)
+        XCTAssertEqual(json, ["url": url.absoluteString, "saved_via": "ios_share"])
+    }
+
+    func testExpiredSessionStopsCaptureWithoutRetry() async throws {
+        do {
+            _ = try await runSave([response(), "expired"])
+            XCTFail("Expected an expired session")
+        } catch KeepError.signIn {
+            // No fallback request should run using expired credentials.
+        }
+    }
+
+    func testFallbackAndPreservation() async throws {
+        let saved = response("preserved", base: "previous")
+        let cases: [(String, SaveResult)] = [
+            (response("stale", base: "new"), .stale),
+            (response("failed_preserved", base: "previous"), .failedPreserved),
+            (response("unchanged", base: "previous"), .unchanged),
+            ("error", .unconfirmed)
+        ]
+        for (server, expected) in cases {
+            let (result, requests) = try await runSave([saved, server])
+            XCTAssertEqual(result, expected)
+            XCTAssertEqual(requests.count, 2)
+            XCTAssertEqual(requests.last?.value(forHTTPHeaderField: "X-URL-Keep-Base"), "previous")
+        }
+        let (pending, _) = try await runSave([response(), response("failed_pending")])
+        XCTAssertEqual(pending, .failedPending)
+        let (video, _) = try await runSave([response("link_saved")])
+        XCTAssertEqual(video, .link)
+        let (link, _) = try await runSave([response(), "error"], html: nil)
+        XCTAssertEqual(link, .queued)
+    }
+
+    func testShorterPageRequiresApprovalOfTheSameCapture() async throws {
+        let review = #"{"item":{"bookmark":{"id":"b"}},"outcome":"review","review":{"text":"preview","saved_chars":480,"approval":"proof"}}"#
+        let (result, initial) = try await runSave([response("preserved", base: "original"), review])
+        guard case let .review(candidate) = result else { return XCTFail("Expected review") }
+        XCTAssertNil(initial.last?.value(forHTTPHeaderField: "X-URL-Keep-Replace"))
+        XCTAssertEqual(candidate.candidate.text, "preview")
+        let (approved, sent) = try await runSave([response("captured")], replacing: candidate)
+        XCTAssertEqual(approved, .captured)
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertEqual(sent[0].httpBody, initial.last?.httpBody)
+        XCTAssertEqual(sent[0].value(forHTTPHeaderField: "X-URL-Keep-Replace"), "proof")
+        XCTAssertEqual(sent[0].value(forHTTPHeaderField: "X-URL-Keep-Base"), "original")
+    }
+
+    func testServerAndSharedProtocol() async throws {
+        XCTAssertThrowsError(try KeepClient.server("http://keep.example"))
+        XCTAssertThrowsError(try KeepClient.server("https://keep.example/path"))
+        XCTAssertThrowsError(try KeepClient.server("https://user:pass@keep.example"))
+        let origin = try KeepClient.server("https://keep.example/")
+        let file = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "protocol", withExtension: "json"))
+        let fixtures = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        let client = KeepClient(origin: origin) { request in
+            XCTAssertEqual(request.url?.host, "keep.example")
+            let path = request.url!.path
+            let key = ["/api/instance":"instance", "/api/auth/login":"login", "/api/bookmarks":"saved", "/api/bookmarks/00000000-0000-4000-8000-000000000003/capture":"captured"][path]
+            let value = try XCTUnwrap(fixtures[try XCTUnwrap(key)])
+            return (try JSONSerialization.data(withJSONObject: value), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let instance = try await client.discover()
+        XCTAssertEqual(instance.limits.capture_bytes, 5242880)
+        let session = try await client.login(email: "reader@example.com", password: "fixture")
+        XCTAssertEqual(session.origin, origin)
+        let result = try await client.save(SharedPage(url)!, token: session.token)
+        XCTAssertEqual(result, .queued)
+        let page = try await client.save(SharedPage(url, html: "page")!, token: session.token)
+        XCTAssertEqual(page, .captured)
+    }
+}

@@ -5,10 +5,6 @@ marked.setOptions({
   gfm: true,
 });
 
-export function hasHtmlMarkup(value: string): boolean {
-  return /<([a-z][^\s/>]*)(?:\s[^>]*)?>/i.test(value);
-}
-
 export function renderMarkdownToHtml(markdown: string): string {
   return marked.parse(markdown) as string;
 }

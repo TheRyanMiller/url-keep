@@ -5,11 +5,7 @@ import {
 } from "@url-keep/shared";
 
 export function sanitizeArticleHtml(contentHtml: string, apiOrigin: string) {
-  const withResolvedImages = contentHtml.replaceAll(
-    'src="/images/',
-    `src="${apiOrigin}/images/`,
-  );
-  const sanitized = DOMPurify.sanitize(withResolvedImages, {
+  const sanitized = DOMPurify.sanitize(contentHtml, {
     ALLOWED_TAGS: [...ARTICLE_SANITIZER_POLICY.allowedTags],
     ALLOWED_ATTR: ARTICLE_ALLOWED_ATTRIBUTES,
     ALLOW_ARIA_ATTR: false,
@@ -39,6 +35,8 @@ export function sanitizeArticleHtml(contentHtml: string, apiOrigin: string) {
     link.setAttribute("rel", "noopener noreferrer");
   }
   for (const image of template.content.querySelectorAll("img[src]")) {
+    image.setAttribute("referrerpolicy", "no-referrer");
+    image.setAttribute("loading", "lazy");
     if (!hasAllowedScheme(image.getAttribute("src") ?? "", apiOrigin)) {
       image.removeAttribute("src");
     }

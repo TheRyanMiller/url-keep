@@ -1,5 +1,4 @@
-import { sha256 } from "@noble/hashes/sha2";
-import { bytesToHex } from "@noble/hashes/utils";
+import { hash } from "node:crypto";
 import { parseHTML } from "linkedom";
 
 export const NARRATION_TEXT_MAX_CHARS = 100_000;
@@ -19,9 +18,7 @@ function normalizeText(value: string): string {
   let normalized = "";
   const wellFormed = Array.from(value, (character) => {
     const codePoint = character.codePointAt(0)!;
-    return character.length === 1 && codePoint >= 0xd800 && codePoint <= 0xdfff
-      ? "\ufffd"
-      : character;
+    return character.length === 1 && codePoint >= 0xd800 && codePoint <= 0xdfff ? "\ufffd" : character;
   }).join("");
   for (const character of wellFormed.normalize("NFC")) {
     normalized += CONTROL_CHARACTER.test(character) ? " " : character;
@@ -33,10 +30,10 @@ function sentence(value: string): string {
   return TERMINAL_PUNCTUATION.test(value) ? value : `${value}.`;
 }
 
-export function deriveNarrationText(input: {
-  title: string;
-  contentHtml: string;
-}): { text: string; sha256: string } {
+export function deriveNarrationText(input: { title: string; contentHtml: string }): {
+  text: string;
+  sha256: string;
+} {
   const title = normalizeText(input.title);
   const { document } = parseHTML("<html><body></body></html>");
   const container = document.createElement("article");
@@ -68,6 +65,6 @@ export function deriveNarrationText(input: {
 
   return {
     text,
-    sha256: bytesToHex(sha256(new TextEncoder().encode(text))),
+    sha256: hash("sha256", text),
   };
 }

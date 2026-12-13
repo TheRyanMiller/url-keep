@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ARTICLE_SANITIZER_HOSTILE_FIXTURES } from "@url-keep/shared";
+import { ARTICLE_SANITIZER_HOSTILE_FIXTURES } from "../../../packages/shared/src/hostile.fixture";
 import { sanitizeClientHtml } from "./sanitize";
 
 describe("API sanitizer", () => {

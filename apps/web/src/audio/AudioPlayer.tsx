@@ -1,11 +1,5 @@
-import {
-  Check,
-  Pause,
-  Play,
-  RotateCcw,
-  RotateCw,
-  Volume2,
-} from "lucide-react";
+import { activeScope } from "../offline/db";
+import { Check, Pause, Play, RotateCcw, RotateCw, Volume2 } from "lucide-react";
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 
 export const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 1.75, 2] as const;
@@ -29,9 +23,7 @@ export function formatPlaybackTime(value: number) {
   const minutes = Math.floor((totalSeconds % 3600) / 60);
   const seconds = totalSeconds % 60;
   if (hours > 0) {
-    return `${hours}:${minutes.toString().padStart(2, "0")}:${seconds
-      .toString()
-      .padStart(2, "0")}`;
+    return `${hours}:${minutes.toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
   }
   return `${minutes}:${seconds.toString().padStart(2, "0")}`;
 }
@@ -89,7 +81,7 @@ export function AudioPlayer({
   const speedButtonRef = useRef<HTMLButtonElement | null>(null);
   const playerId = useId();
   const speedOptionsId = useId();
-  const positionKey = `url_keep_audio_position:${identity}`;
+  const positionKey = `url_keep_audio_position:${activeScope() ?? "anonymous"}:${identity}`;
 
   function clearStoredPosition() {
     try {
@@ -108,21 +100,24 @@ export function AudioPlayer({
       return;
     }
     if (
-      Number.isFinite(audio.duration)
-      && audio.duration - audio.currentTime <= POSITION_END_THRESHOLD_SECONDS
+      Number.isFinite(audio.duration) &&
+      audio.duration - audio.currentTime <= POSITION_END_THRESHOLD_SECONDS
     ) {
       clearStoredPosition();
       return;
     }
     if (
-      !force
-      && Math.abs(audio.currentTime - lastSavedTimeRef.current)
-        < POSITION_SAVE_INTERVAL_SECONDS
-    ) return;
+      !force &&
+      Math.abs(audio.currentTime - lastSavedTimeRef.current) < POSITION_SAVE_INTERVAL_SECONDS
+    )
+      return;
     try {
-      window.localStorage.setItem(positionKey, JSON.stringify({
-        position: Math.round(audio.currentTime * 10) / 10,
-      }));
+      window.localStorage.setItem(
+        positionKey,
+        JSON.stringify({
+          position: Math.round(audio.currentTime * 10) / 10,
+        }),
+      );
       lastSavedTimeRef.current = audio.currentTime;
     } catch {
       // Playback position is best effort.
@@ -138,9 +133,9 @@ export function AudioPlayer({
       } | null;
       const position = Number(stored?.position);
       if (
-        Number.isFinite(position)
-        && position > 0
-        && position < audio.duration - POSITION_END_THRESHOLD_SECONDS
+        Number.isFinite(position) &&
+        position > 0 &&
+        position < audio.duration - POSITION_END_THRESHOLD_SECONDS
       ) {
         audio.currentTime = position;
         setCurrentTime(position);
@@ -232,10 +227,8 @@ export function AudioPlayer({
   useEffect(() => {
     if (!speedMenuOpen) return;
     const closeFromPointer = (event: PointerEvent) => {
-      if (
-        event.target instanceof Node
-        && !speedControlRef.current?.contains(event.target)
-      ) setSpeedMenuOpen(false);
+      if (event.target instanceof Node && !speedControlRef.current?.contains(event.target))
+        setSpeedMenuOpen(false);
     };
     const closeFromKeyboard = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -284,18 +277,24 @@ export function AudioPlayer({
     }
     const actions: Array<[MediaSessionAction, MediaSessionActionHandler]> = [
       ["play", () => void playAudio()],
-      ["pause", () => {
-        audioRef.current?.pause();
-        persistPosition(true);
-      }],
+      [
+        "pause",
+        () => {
+          audioRef.current?.pause();
+          persistPosition(true);
+        },
+      ],
       ["seekbackward", (details) => skip(-(details.seekOffset ?? 10))],
       ["seekforward", (details) => skip(details.seekOffset ?? 10)],
-      ["seekto", (details) => {
-        if (typeof details.seekTime === "number") {
-          seek(details.seekTime);
-          persistPosition(true);
-        }
-      }],
+      [
+        "seekto",
+        (details) => {
+          if (typeof details.seekTime === "number") {
+            seek(details.seekTime);
+            persistPosition(true);
+          }
+        },
+      ],
     ];
     const installed: MediaSessionAction[] = [];
     for (const [action, handler] of actions) {
@@ -335,9 +334,7 @@ export function AudioPlayer({
     }
   }, [currentTime, duration, playbackRate, playing]);
 
-  const seekProgress = duration > 0
-    ? Math.min(100, Math.max(0, (currentTime / duration) * 100))
-    : 0;
+  const seekProgress = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
   const seekStyle = { "--audio-progress": `${seekProgress}%` } as CSSProperties;
 
   return (
@@ -358,9 +355,7 @@ export function AudioPlayer({
         aria-hidden="true"
         className="article-audio-engine"
         onDurationChange={(event) => {
-          const next = Number.isFinite(event.currentTarget.duration)
-            ? event.currentTarget.duration
-            : 0;
+          const next = Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0;
           setDuration(next);
         }}
         onEnded={() => {
@@ -401,7 +396,9 @@ export function AudioPlayer({
               type="button"
             >
               <RotateCcw aria-hidden="true" size={19} strokeWidth={1.8} />
-              <span aria-hidden="true" className="article-audio-skip-label">10</span>
+              <span aria-hidden="true" className="article-audio-skip-label">
+                10
+              </span>
             </button>
             <button
               aria-label={playing ? "Pause article audio" : "Play article audio"}
@@ -409,9 +406,11 @@ export function AudioPlayer({
               onClick={() => void togglePlayback()}
               type="button"
             >
-              {playing
-                ? <Pause aria-hidden="true" size={16} strokeWidth={2} />
-                : <Play aria-hidden="true" size={16} strokeWidth={2} />}
+              {playing ? (
+                <Pause aria-hidden="true" size={16} strokeWidth={2} />
+              ) : (
+                <Play aria-hidden="true" size={16} strokeWidth={2} />
+              )}
             </button>
             <button
               aria-label="Skip forward 10 seconds"
@@ -421,7 +420,9 @@ export function AudioPlayer({
               type="button"
             >
               <RotateCw aria-hidden="true" size={19} strokeWidth={1.8} />
-              <span aria-hidden="true" className="article-audio-skip-label">10</span>
+              <span aria-hidden="true" className="article-audio-skip-label">
+                10
+              </span>
             </button>
           </span>
           <span className="article-audio-speed-control" ref={speedControlRef}>
@@ -452,9 +453,9 @@ export function AudioPlayer({
                     type="button"
                   >
                     <span>{formatPlaybackRate(rate)}</span>
-                    {rate === playbackRate
-                      ? <Check aria-hidden="true" size={13} strokeWidth={2} />
-                      : null}
+                    {rate === playbackRate ? (
+                      <Check aria-hidden="true" size={13} strokeWidth={2} />
+                    ) : null}
                   </button>
                 ))}
               </span>
@@ -483,7 +484,11 @@ export function AudioPlayer({
               {formatPlaybackTime(duration)}
             </span>
           </span>
-          {message ? <span className="article-audio-playback-error" role="status">{message}</span> : null}
+          {message ? (
+            <span className="article-audio-playback-error" role="status">
+              {message}
+            </span>
+          ) : null}
         </span>
       ) : null}
     </span>

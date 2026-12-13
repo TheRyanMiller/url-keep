@@ -1,4 +1,6 @@
+import type { Database } from "./database";
 import type {
+  ArticleFailureCode,
   BookmarkBucket,
   ContentSource,
   ExtractionStatus,
@@ -7,14 +9,13 @@ import type {
   ReadyNarrationSummary,
 } from "@url-keep/shared";
 
-export type Bindings = {
-  DB: D1Database;
-  IMAGES?: R2Bucket;
-  APP_ORIGIN?: string;
-  DEBUG_LOGS?: string;
-  API_ORIGIN?: string;
-  TOKEN_PEPPER?: string;
-  ALLOWED_EXTENSION_ORIGINS?: string;
+export type ServerContext = {
+  DB: Database;
+  PUBLIC_ORIGIN: string;
+  PUBLIC_SHARING?: string;
+  FETCH_PAGE?: typeof fetch;
+  SOURCE_IP?: string;
+  TOKEN_PEPPER: string;
   NARRATION_SERVICE_ORIGIN?: string;
   NARRATION_SERVICE_TOKEN?: string;
 };
@@ -23,6 +24,7 @@ export type UserRecord = {
   id: string;
   email: string;
   passwordHash: string;
+  owner?: boolean;
   createdAt: string;
 };
 
@@ -31,6 +33,8 @@ export type AccessTokenRecord = {
   userId: string;
   name: string;
   tokenHash: string;
+  kind: "device" | "web" | "save" | "read";
+  expiresAt: string;
   createdAt: string;
   lastUsedAt: string | null;
   revokedAt: string | null;
@@ -64,7 +68,7 @@ export type ArticleContentRecord = {
   author: string | null;
   publishedDate: string | null;
   extractionStatus: ExtractionStatus;
-  extractionError: string | null;
+  failureCode: ArticleFailureCode | null;
   extractedAt: string | null;
   contentSource: ContentSource | null;
   createdAt: string;
@@ -129,7 +133,6 @@ export type NarrationRecord = {
 
 export type ArticleContentWriteResult = {
   written: boolean;
-  replacedServerContent: boolean;
 };
 
 export type AuthContext = {

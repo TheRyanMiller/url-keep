@@ -2,7 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { ReaderDocument } from "./App";
+import { ReaderDocument } from "./Reader";
 
 afterEach(cleanup);
 

@@ -1,0 +1,137 @@
+import SwiftUI
+import UIKit
+
+final class ShareViewController: UIViewController {
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        preferredContentSize = CGSize(width: 360, height: 240)
+        let items = extensionContext?.inputItems as? [NSExtensionItem] ?? []
+        let host = UIHostingController(rootView: SaveView(items: items, expand: { [weak self] in
+            self?.preferredContentSize.height = 540
+        }) { [weak self] saved in
+            guard let context = self?.extensionContext else { return }
+            if saved {
+                context.completeRequest(returningItems: nil)
+            } else {
+                context.cancelRequest(withError: CocoaError(.userCancelled))
+            }
+        })
+        addChild(host)
+        host.view.frame = view.bounds
+        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(host.view)
+        host.didMove(toParent: self)
+    }
+}
+
+private struct SaveView: View {
+    let items: [NSExtensionItem]
+    let expand: () -> Void
+    let finish: (Bool) -> Void
+    @State private var original: (page: SharedPage, token: String)?
+    @State private var replacement: CaptureReview?
+    @State private var attempt = 0
+    @State private var domain = ""
+    @State private var title: String?
+    @State private var outcome: SaveResult?
+    @State private var failure: String?
+    @State private var retryable = false
+    @State private var closed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Brand()
+                Spacer()
+                Button { close() } label: {
+                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                }.accessibilityLabel("Close")
+            }
+            Divider()
+            if let failure {
+                Text(failure).font(.callout.monospaced())
+                if retryable {
+                    Button("Try again") {
+                        self.failure = nil
+                        attempt += 1
+                    }.underline().frame(minHeight: 44)
+                }
+            } else if case let .review(review) = outcome {
+                Text("New copy is shorter").font(.headline.monospaced())
+                Text("\(review.candidate.text.utf16.count) characters · saved \(review.candidate.saved_chars)")
+                    .font(.caption.monospaced()).foregroundStyle(.secondary)
+                ScrollView {
+                    Text(verbatim: review.candidate.text).font(.callout)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Text("Replacing removes any public link and audio.").font(.footnote)
+                HStack {
+                    Button("Keep original") { close() }.buttonStyle(.borderedProminent).tint(Color(uiColor: .label))
+                        .foregroundStyle(Color(uiColor: .systemBackground))
+                    Spacer()
+                    Button("Replace", role: .destructive) {
+                        replacement = review
+                        outcome = nil
+                        attempt += 1
+                    }.frame(minHeight: 44)
+                }
+            } else {
+                HStack(spacing: 12) {
+                    if let outcome { Image(systemName: outcome.needsAttention ? "exclamationmark.circle" : "checkmark.circle.fill").font(.title3) }
+                    else { ProgressView() }
+                    Text(outcome?.message ?? "Saving…").font(.headline.monospaced())
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    if let title { Text(title).lineLimit(2) }
+                    Text(domain).font(.footnote.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+        }
+        .frame(maxWidth: 440)
+        .padding(.horizontal, 22).padding(.bottom, 24).padding(.top, 10)
+        .font(.callout.monospaced()).tint(.primary)
+        .background(Color(uiColor: .systemBackground))
+        .overlay(Rectangle().stroke(.primary, lineWidth: 1))
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .accessibilityElement(children: .contain)
+        .task(id: attempt) { await save() }
+    }
+
+    private func close() {
+        guard !closed else { return }
+        closed = true
+        finish(outcome != nil)
+    }
+
+    private func save() async {
+        do {
+            guard let session = try SessionStore.read() else { throw KeepError.signIn }
+            let page: SharedPage
+            if let original {
+                guard original.token == session.token else { throw KeepError.signIn }
+                page = original.page
+            } else {
+                page = try await ShareInput.read(items)
+                original = (page, session.token)
+            }
+            domain = page.url.host ?? ""
+            title = page.title
+            do {
+                outcome = try await KeepClient(origin: session.origin, captureBytes: session.captureBytes).save(page, token: session.token, replacing: replacement)
+            } catch KeepError.signIn {
+                if try SessionStore.read()?.token == session.token { try SessionStore.clear() }
+                throw KeepError.signIn
+            }
+            UIAccessibility.post(notification: .announcement, argument: outcome?.message)
+            if outcome?.needsAttention == true { expand(); return }
+            try await Task.sleep(for: .milliseconds(1050))
+            close()
+        } catch {
+            guard !Task.isCancelled else { return }
+            retryable = error is URLError || (error as? KeepError) == .server
+            failure = (error as? KeepError)?.localizedDescription ?? "Couldn’t save. Check your connection."
+        }
+    }
+}

@@ -1,0 +1,246 @@
+import assert from "node:assert/strict";
+import { spawn, execFileSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
+
+const dir = mkdtempSync(join(tmpdir(), "keep-"));
+const filename = process.platform === "win32" ? "url-keep.exe" : "url-keep";
+const binary = join(dir, filename);
+const swiftClient = process.platform === "darwin" ? join(dir, "keep-client") : null;
+const cwd = join(dir, "empty working directory");
+mkdirSync(cwd);
+copyFileSync(process.argv[2] || join("apps", "api", "dist", filename), binary);
+const env = {
+  HOME: dir,
+  USERPROFILE: dir,
+  SystemRoot: process.env.SystemRoot,
+  TEMP: dir,
+  TMP: dir,
+  PATH: join(dir, "no-runtime"),
+  HOST: "127.0.0.1",
+  PUBLIC_SHARING: "true",
+};
+let origin, url;
+async function connect() {
+  const probe = createServer();
+  probe.listen(0, env.HOST);
+  await once(probe, "listening");
+  const { port } = probe.address();
+  await new Promise((resolve) => probe.close(resolve));
+  env.PORT = String(port);
+  env.PUBLIC_ORIGIN = origin = "http://127.0.0.1:" + port;
+  url = origin + "/api";
+}
+await connect();
+const cli = (...args) =>
+  execFileSync(binary, args, { env, cwd, encoding: "utf8", stdio: "pipe" }).trim();
+let server;
+async function start(...args) {
+  server = spawn(binary, args, { env, cwd, stdio: ["ignore", "pipe", "inherit"] });
+  let output = "";
+  server.stdout.on("data", (data) => {
+    output += data;
+  });
+  for (let i = 0; i < 100; i++) {
+    if (server.exitCode !== null || server.signalCode) throw new Error("Server exited");
+    assert.doesNotMatch(output, /uk_[a-f0-9]{64}/);
+    if (
+      output.includes("URL Keep ready at " + origin) &&
+      (await fetch(url + "/ready")
+        .then((r) => r.ok)
+        .catch(() => false))
+    )
+      return;
+    await delay(100);
+  }
+  throw new Error("Server never became ready");
+}
+async function stop() {
+  if (!server || server.exitCode !== null || server.signalCode) return;
+  const exit = once(server, "exit");
+  server.kill();
+  await exit;
+}
+const credentials = { email: "owner@example.com", password: "testing password", client_name: "smoke" };
+const headers = { "Content-Type": "application/json", "X-URL-Keep": "1" };
+async function post(path, body, extra = {}) {
+  return fetch(url + path, {
+    method: "POST",
+    headers: { ...headers, Origin: origin, ...extra },
+    body: JSON.stringify(body),
+  });
+}
+async function login(details = credentials) {
+  const response = await post("/auth/session", details);
+  assert.equal(response.status, 200);
+  const cookie = response.headers.get("set-cookie");
+  assert.match(cookie, /HttpOnly/);
+  assert.match(cookie, /SameSite=Strict/);
+  return { Cookie: cookie.split(";")[0] };
+}
+async function info() {
+  return (await fetch(url + "/instance")).json();
+}
+async function read(cookie) {
+  const manifest = await (await fetch(url + "/sync/manifest", { headers: cookie })).json();
+  assert.equal(manifest.items.length, 2);
+  const article = manifest.items.find((row) => row.bookmark.url.includes("news.example"));
+  const copy = await fetch(url + "/articles/" + article.article.id + "/body", { headers: cookie });
+  assert.match(await copy.text(), /Subscriber article/);
+  const id = manifest.items.find((row) => row !== article).article.id;
+  const body = await (await fetch(url + "/articles/" + id + "/body", { headers: cookie })).text();
+  assert.match(body, /Test snapshot/);
+  assert.doesNotMatch(body, /script/);
+}
+try {
+  if (swiftClient)
+    execFileSync("swiftc", [
+      "apps/ios/Shared/KeepClient.swift",
+      "scripts/ClientSmoke.swift",
+      "-o",
+      swiftClient,
+    ]);
+  assert.match(cli("version"), /^URL Keep \d+\./);
+  assert.match(cli("--help"), /setup/);
+  assert.throws(() => cli("doctor"), /No library/);
+  assert.throws(() => cli("backup", join(dir, "missing")), /No library/);
+  assert.equal(existsSync(join(dir, ".url-keep")), false);
+  const started = performance.now();
+  await start();
+  console.log("Isolated startup in", Math.round(performance.now() - started), "ms");
+  assert.match(cli("doctor", "--live"), /Ready/);
+  assert.match(cli("doctor"), /integrity OK/);
+  const page = await fetch(origin + "/read/something");
+  assert.equal(page.headers.get("cache-control"), "no-cache");
+  const html = await page.text();
+  assert.match(html, /<!doctype html>/i);
+  for (const suffix of ["css", "js"]) {
+    const name = html.match(new RegExp('"/assets/[^"]+\\.' + suffix + '"'))[0].slice(1, -1);
+    assert.match(
+      (await fetch(origin + name)).headers.get("content-type"),
+      suffix === "css" ? /css/ : /javascript/,
+    );
+  }
+  const workerResponse = await fetch(origin + "/sw.js");
+  assert.equal(workerResponse.headers.get("cache-control"), "no-cache");
+  const worker = await workerResponse.text();
+  assert.match(worker, /const VERSION/);
+  assert.ok(worker.includes("/url-keep-logo.svg"));
+  assert.equal((await fetch(url + "/nonesuch")).ok, false);
+  const logo = await fetch(origin + "/url-keep-logo.svg");
+  assert.equal(logo.headers.get("Content-Type")?.split(";")[0], "image/svg+xml");
+  const before = await info();
+  assert.equal(before.setup_required, true);
+  assert.equal((await post("/auth/redeem", { ...credentials, code: cli("setup") })).status, 204);
+  assert.throws(() => cli("setup"), /Already initialized/);
+  const cookie = await login();
+  const member = { ...credentials, email: "member@example.com" };
+  const invite = cli("invite", member.email);
+  assert.equal((await post("/auth/redeem", { ...member, code: invite })).status, 204);
+  const other = await login(member);
+  const device = await (await post("/auth/login", { ...credentials, client_name: "phone" })).json();
+  const phone = { Authorization: "Bearer " + device.token };
+  const articleUrl = "https://news.example/saved";
+  if (swiftClient) execFileSync(swiftClient, [origin], { stdio: "inherit" });
+  const { item } = await (
+    await post("/bookmarks", { saved_via: "ios_share", url: articleUrl }, phone)
+  ).json();
+  const capture = await fetch(url + "/bookmarks/" + item.bookmark.id + "/capture", {
+    method: "PUT",
+    headers: {
+      ...phone,
+      "Content-Type": "text/html",
+      ...(item.article && { "X-URL-Keep-Base": item.article.id }),
+    },
+    body: "<article><h1>Example</h1><p>" + "Subscriber article. ".repeat(50) + "</p></article>",
+  });
+  const upload = await capture.json();
+  assert.equal(upload.outcome, swiftClient ? "review" : "captured");
+  const captured = upload.item.article;
+  assert.equal(captured.status, "complete");
+  const path = "/bookmarks/" + item.bookmark.id;
+  assert.equal(
+    (await fetch(url + "/articles/" + captured.id + "/body", { headers: other })).status,
+    404,
+  );
+  assert.equal((await fetch(url + path + "/share", { headers: other })).status, 404);
+  const share = await fetch(url + path + "/share", {
+    method: "PUT",
+    headers: { ...headers, Origin: origin, ...cookie },
+    body: JSON.stringify({ article_id: captured.id }),
+  });
+  const token = (await share.json()).item.share_url.split("/").at(-1);
+  const published = "/public/shares/" + token;
+  assert.equal((await fetch(url + published)).status, 200);
+  const record = {
+    version: 1,
+    title: "Saved title",
+    url: "https://example.com/test",
+    created_at: "2026-01-01T00:00:00.000Z",
+    updated_at: "2026-01-02T00:00:00.000Z",
+    article: {
+      title: "Saved article",
+      updated_at: "2026-01-02T00:00:00.000Z",
+      author: null,
+      published_date: null,
+      html: "<p>Test snapshot</p><script>test</script>",
+    },
+  };
+  assert.deepEqual(await (await post("/account/import", record, cookie)).json(), { created: true });
+  assert.deepEqual(await (await post("/account/import", record, cookie)).json(), { created: false });
+  const endpoint = `/account/export?account=${device.user.id}&epoch=${before.epoch}&format=ndjson`;
+  assert.equal((await fetch(url + endpoint, { headers: other })).status, 403);
+  assert.equal((await fetch(url + endpoint, { headers: phone })).status, 403);
+  const exported = await fetch(url + endpoint, { headers: cookie });
+  assert.match(exported.headers.get("content-disposition"), /attachment/);
+  const text = await exported.text();
+  const rows = text
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.equal(rows.length, 2);
+  assert.equal(rows.find((row) => row.url === record.url).article.html, "<p>Test snapshot</p>");
+  assert.ok(!text.includes(token) && !text.includes(device.token));
+  await read(cookie);
+  await stop();
+  await start("serve");
+  assert.deepEqual(await info(), { ...before, setup_required: false });
+  await read(cookie);
+  const file = join(dir, "backup.sqlite");
+  cli("backup", file);
+  await stop();
+  assert.throws(() => cli("restore", file), /already exists/);
+  assert.throws(() => cli("backup", file), /already exists/);
+  assert.deepEqual(readdirSync(cwd), []);
+  env.DATA_DIR = join(dir, "restored");
+  await connect();
+  cli("restore", file);
+  await start();
+  assert.match(cli("doctor"), /integrity OK/);
+  assert.equal((await fetch(url + published)).status, 404);
+  assert.equal((await fetch(url + "/auth/me", { headers: phone })).status, 401);
+  const otherLibrary = await (
+    await fetch(url + "/sync/manifest", { headers: await login(member) })
+  ).json();
+  assert.deepEqual(otherLibrary.items, []);
+  const restored = await info();
+  assert.equal(before.id, restored.id);
+  assert.notEqual(before.epoch, restored.epoch);
+  assert.equal((await fetch(url + "/auth/me", { headers: cookie })).status, 401);
+  await read(await login());
+  if (swiftClient) execFileSync(swiftClient, [origin], { stdio: "inherit" });
+  const reset = cli("recover", credentials.email);
+  credentials.password = "replacement password";
+  assert.equal((await post("/auth/redeem", { ...credentials, code: reset })).status, 204);
+  await read(await login());
+  console.log(
+    "Verified embedded reader, setup, invite, isolation, capture, publication, import, private export, restart, backup, clean restore, revocation and recovery",
+  );
+} finally {
+  await stop();
+  rmSync(dir, { recursive: true, force: true });
+}
