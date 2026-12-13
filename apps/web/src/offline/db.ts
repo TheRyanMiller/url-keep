@@ -163,13 +163,19 @@ export async function closeOfflineDb() {
   dbPromise = null;
 }
 
-export type LibraryBookmark = Bookmark & { wordCount: number; articleId: string | null };
+export type LibraryBookmark = Bookmark & {
+  wordCount: number;
+  articleId: string | null;
+  // Only what a paywall showed. It stays private.
+  preview: boolean;
+};
 
 function withArticleStatus(bookmark: Bookmark, meta?: OfflineArticleMeta): LibraryBookmark {
   return {
     ...bookmark,
     articleId: meta?.id ?? null,
     wordCount: meta?.word_count ?? 0,
+    preview: meta?.preview ?? false,
   };
 }
 

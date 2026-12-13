@@ -1196,6 +1196,12 @@ a.bookmark-link:active {
   text-align: center;
 }
 
+.shared-mark {
+  display: inline-flex;
+  align-items: center;
+  align-self: stretch;
+}
+
 .bookmark-image {
   flex: none;
   width: 96px;

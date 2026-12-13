@@ -8,7 +8,9 @@ import {
   ArrowUpRight,
   Ellipsis,
   FileText,
+  Globe,
   Link2,
+  Link2Off,
   PencilLine,
   Play,
   RefreshCw,
@@ -25,7 +27,7 @@ import { getOfflineReadableBookmarkIds, type LibraryBookmark } from "./offline/d
 import { readPositions } from "./reading-position";
 import { SaveDialog, sharedUrl } from "./SaveDialog";
 import { useAuth, useOffline } from "./session";
-import { ShareDialog } from "./ShareDialog";
+import { useSharing } from "./share";
 import { useTheme } from "./theme";
 import { toast } from "./toast";
 import {
@@ -177,7 +179,7 @@ function BookmarkRow({
   onRemember,
   onDelete,
   onRename,
-  onShare,
+  sharing,
 }: {
   bookmark: LibraryBookmark;
   compact: boolean;
@@ -186,7 +188,7 @@ function BookmarkRow({
   onRemember: () => void;
   onDelete: () => void;
   onRename: () => void;
-  onShare: () => void;
+  sharing: ReturnType<typeof useSharing>;
 }) {
   const auth = useAuth();
   const offline = useOffline();
@@ -257,6 +259,11 @@ function BookmarkRow({
             </span>
           )}
           {destination.kind === "unavailable" && <span>online only</span>}
+          {bookmark.share_url && (
+            <span className="shared-mark" title="reader view is shared">
+              <Globe aria-label="reader view is shared" size={12} />
+            </span>
+          )}
           <time dateTime={bookmark.created_at} title={`saved via ${sources[bookmark.saved_via]}`}>
             {formatDate(bookmark.created_at)}
           </time>
@@ -334,9 +341,36 @@ function BookmarkRow({
                 <ArrowUpRight aria-hidden="true" /> open original
               </a>
             )}
-            <button className="menu-item" onClick={onShare} role="menuitem" type="button">
-              <Share2 aria-hidden="true" /> share
+            {sharing.canShareReaderView(bookmark) && (
+              <button
+                className="menu-item"
+                disabled={sharing.busy}
+                onClick={() => sharing.shareReaderView(bookmark)}
+                role="menuitem"
+                type="button"
+              >
+                <Share2 aria-hidden="true" /> share reader view
+              </button>
+            )}
+            <button
+              className="menu-item"
+              onClick={() => sharing.shareOriginal(bookmark)}
+              role="menuitem"
+              type="button"
+            >
+              <Link2 aria-hidden="true" /> share original link
             </button>
+            {bookmark.share_url && (
+              <button
+                className="menu-item"
+                disabled={!offline.online || sharing.busy}
+                onClick={() => void sharing.stopSharing(bookmark)}
+                role="menuitem"
+                type="button"
+              >
+                <Link2Off aria-hidden="true" /> stop sharing
+              </button>
+            )}
             <button
               className="menu-item"
               disabled={!offline.online}
@@ -388,7 +422,7 @@ export function Library() {
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState<Bookmark | null>(null);
   const [renaming, setRenaming] = useState<Bookmark | null>(null);
-  const [sharing, setSharing] = useState<LibraryBookmark | null>(null);
+  const sharing = useSharing();
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -646,7 +680,7 @@ export function Library() {
                 setDeleting(bookmark);
               }}
               onRename={() => setRenaming(bookmark)}
-              onShare={() => setSharing(bookmark)}
+              sharing={sharing}
             />
           ))}
           {filtered.length > count && (
@@ -715,13 +749,7 @@ export function Library() {
         />
       )}
       {renaming && <RenameDialog bookmark={renaming} onClose={() => setRenaming(null)} />}
-      {sharing && (
-        <ShareDialog
-          articleId={sharing.articleId}
-          bookmark={sharing}
-          onClose={() => setSharing(null)}
-        />
-      )}
+      {sharing.notice}
     </div>
   );
 }
