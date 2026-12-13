@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   createReadStream,
   createWriteStream,
+  openSync,
   statSync,
   accessSync,
   constants,
@@ -247,21 +248,30 @@ export class VideoDownloads {
       }
       const hash = createHash("sha256");
       let prefix = Buffer.alloc(0);
-      await pipeline(
-        source,
-        async function* (chunks) {
-          for await (const chunk of chunks) {
-            if (status.bytes + chunk.byteLength > max) throw new TooLarge();
-            if (prefix.length < 12)
-              prefix = Buffer.concat([prefix, chunk.subarray(0, 12 - prefix.length)]);
-            hash.update(chunk);
-            status.bytes += chunk.byteLength;
-            yield chunk;
-          }
-        },
-        createWriteStream(job.file, { flags: "wx", mode: 0o600 }),
-        { signal },
-      );
+      // An early quota failure can end the pipeline before an asynchronous
+      // open finishes. Own the file before starting and close it before unlinking.
+      const output = createWriteStream(job.file, { fd: openSync(job.file, "wx", 0o600) });
+      const closed = new Promise<void>((resolve) => output.once("close", resolve));
+      try {
+        await pipeline(
+          source,
+          async function* (chunks) {
+            for await (const chunk of chunks) {
+              if (status.bytes + chunk.byteLength > max) throw new TooLarge();
+              if (prefix.length < 12)
+                prefix = Buffer.concat([prefix, chunk.subarray(0, 12 - prefix.length)]);
+              hash.update(chunk);
+              status.bytes += chunk.byteLength;
+              yield chunk;
+            }
+          },
+          output,
+          { signal },
+        );
+      } finally {
+        output.destroy();
+        await closed;
+      }
       if (
         (expected && expected !== status.bytes) ||
         prefix.length < 12 ||
