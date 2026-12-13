@@ -7,8 +7,11 @@ struct ReaderView<Actions: View>: View {
     @ViewBuilder let actions: () -> Actions
     @AppStorage("readerSize") private var size = 19
     @AppStorage("typeface") private var typeface = "Serif"
+    @AppStorage("readerSpacing") private var spacing = "Normal"
+    @AppStorage("readerPage") private var page = "Plain"
     @ScaledMetric private var scale = 1.0
     @Environment(\.scenePhase) private var phase
+    @Environment(\.colorScheme) private var scheme
     @State private var blocks = [ArticleBlock]()
     @State private var position: Int?
     @State private var atEnd = false
@@ -16,6 +19,30 @@ struct ReaderView<Actions: View>: View {
     @State private var problem: String?
     @State private var attempt = 0
     @State private var preferences = false
+    @State private var progress = ReadingProgress()
+
+    init(library: Library, entry: Entry, @ViewBuilder actions: @escaping () -> Actions) {
+        self.library = library
+        self.entry = entry
+        self.actions = actions
+        // An article read or listed recently opens complete, at the reader's place.
+        if let id = entry.readable?.id, let blocks = library.layout(id) {
+            _blocks = State(initialValue: blocks)
+            _loaded = State(initialValue: true)
+            if let place = library.places[id], place.block >= 0, place.block < blocks.count {
+                _position = State(initialValue: place.block)
+            }
+        }
+    }
+
+    private var leading: CGFloat { spacing == "Tight" ? 0.2 : spacing == "Loose" ? 0.48 : 0.31 }
+
+    // The warm page, in either appearance. Nil keeps the system colors.
+    private var paper: (page: Color, ink: Color)? {
+        guard page == "Paper" else { return nil }
+        return scheme == .dark ? (Color(red: 0.12, green: 0.11, blue: 0.09), Color(red: 0.9, green: 0.86, blue: 0.79))
+            : (Color(red: 0.965, green: 0.94, blue: 0.89), Color(red: 0.17, green: 0.14, blue: 0.09))
+    }
 
     private var font: Font {
         let design: Font.Design = typeface == "Serif" ? .serif : typeface == "Mono" ? .monospaced : .default
@@ -24,7 +51,7 @@ struct ReaderView<Actions: View>: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 19) {
+            LazyVStack(alignment: .leading, spacing: 19 * leading / 0.31) {
                 header.id(-1)
                 if let problem {
                     Text(problem).foregroundStyle(.secondary).font(.callout)
@@ -58,12 +85,26 @@ struct ReaderView<Actions: View>: View {
                 guard let viewport = proxy.bounds(of: .scrollView) else { return false }
                 return viewport.maxY >= proxy.size.height
             } action: { atEnd = $0 }
+            .onGeometryChange(for: Double.self) { proxy in
+                guard let viewport = proxy.bounds(of: .scrollView) else { return 0 }
+                let room = proxy.size.height - viewport.height
+                guard room > 0 else { return 1 }
+                let fraction = Double(min(max(viewport.minY / room, 0), 1))
+                return (fraction * 300).rounded() / 300
+            } action: { progress.fraction = $0 }
+            .foregroundStyle(paper?.ink ?? Color.primary)
             .textSelection(.enabled)
             .frame(maxWidth: 640, alignment: .leading)
             .padding(.horizontal, 22).padding(.vertical, 24)
             .frame(maxWidth: .infinity)
         }
         .scrollPosition(id: $position, anchor: .top)
+        .background(paper?.page ?? Color(uiColor: .systemBackground))
+        .overlay(alignment: .top) {
+            if loaded { ProgressLine(progress: progress, color: paper?.ink ?? .primary) }
+        }
+        .toolbarBackground(paper.map { AnyShapeStyle($0.page) } ?? AnyShapeStyle(.bar), for: .navigationBar)
+        .toolbarBackground(paper == nil ? .automatic : .visible, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -131,7 +172,7 @@ struct ReaderView<Actions: View>: View {
     }
 
     @ViewBuilder private func render(_ block: ArticleBlock) -> some View {
-        let text = Text(block.text).lineSpacing(CGFloat(size) * 0.31).fixedSize(horizontal: false, vertical: true)
+        let text = Text(block.text).lineSpacing(CGFloat(size) * leading).fixedSize(horizontal: false, vertical: true)
         switch block.kind {
         case .paragraph: text.font(font)
         case .heading(let level): text.font(level <= 2 ? .title2.bold() : .headline).padding(.top, 8)
@@ -152,7 +193,7 @@ struct ReaderView<Actions: View>: View {
     }
 
     private func read() async {
-        guard let article = entry.readable else { return }
+        guard let article = entry.readable, !loaded else { return }
         problem = nil
         do {
             let data = try await library.body(article.id)
@@ -161,6 +202,7 @@ struct ReaderView<Actions: View>: View {
                 try ArticleText.parse(data, base: base)
             }.value
             try Task.checkCancellation()
+            library.keepLayout(parsed, for: article.id)
             blocks = parsed
             if let place = library.places[article.id], place.block >= 0, place.block < parsed.count {
                 position = place.block
@@ -178,6 +220,23 @@ struct ReaderView<Actions: View>: View {
         guard loaded, let id = entry.readable?.id, !blocks.isEmpty else { return }
         let place = ReadingPlace(block: position ?? -1, count: blocks.count, atEnd: atEnd)
         library.remember(place, articleID: id)
+    }
+}
+
+@Observable private final class ReadingProgress {
+    var fraction = 0.0
+}
+
+// How far through the article the reader is. Only this line redraws while scrolling.
+private struct ProgressLine: View {
+    let progress: ReadingProgress
+    let color: Color
+
+    var body: some View {
+        GeometryReader { proxy in
+            Rectangle().fill(color.opacity(0.55)).frame(width: proxy.size.width * progress.fraction, height: 2)
+        }
+        .frame(height: 2).allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 

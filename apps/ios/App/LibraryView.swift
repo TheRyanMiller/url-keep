@@ -170,6 +170,7 @@ struct LibraryView: View {
                         }
                         .buttonStyle(.plain)
                         .contextMenu { menu(entry) }
+                        .task { await library.warm(entry) }
                         Menu { menu(entry) } label: {
                             icon("ellipsis").foregroundStyle(.secondary)
                         }.accessibilityLabel("Actions for \(entry.title)")

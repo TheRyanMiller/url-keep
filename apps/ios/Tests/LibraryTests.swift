@@ -387,6 +387,35 @@ final class LibraryTests: XCTestCase {
         try await library.close()
     }
 
+    @MainActor func testRecentArticlesArePreparedToOpenComplete() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let current = session
+        let elsewhere = Entry(bookmark: .init(id: "32345678-1234-4234-8234-123456789abc", title: "Elsewhere",
+                                              url: URL(string: "https://news.test/b")!, bucket: "reading",
+                                              created_at: "2026-12-12T00:00:00.000Z", extraction_status: "complete"),
+                              article: .init(id: "42345678-1234-4234-8234-123456789abc", status: "complete",
+                                             word_count: 10, author: nil, published_date: nil),
+                              narration: nil)
+        let files = LibraryFiles(id: current.libraryID, root: root)
+        _ = try await files.open()
+        try await files.install(.init(revision: 1, entries: [entry, elsewhere], capabilities: info.capabilities))
+        try await files.saveArticle(Data("<p>Story</p>".utf8), id: article)
+        let library = Library(current, client: KeepClient(origin: origin) { _ in throw URLError(.notConnectedToInternet) },
+                              root: root, outbox: nil)
+        await library.refresh()
+        await library.warm(entry)
+        await library.warm(elsewhere)
+        XCTAssertEqual(library.layout(article)?.map { String($0.text.characters) }, ["Story"])
+        XCTAssertNil(library.layout(elsewhere.readable!.id), "Only a downloaded copy is prepared")
+
+        let block = ArticleBlock(id: 0, kind: .paragraph, text: AttributedString("Other"))
+        for index in 0..<12 { library.keepLayout([block], for: String(index)) }
+        XCTAssertNil(library.layout(article), "Only the latest twelve are kept")
+        XCTAssertNotNil(library.layout("11"))
+        try await library.close()
+    }
+
     func testOfflineLaunchReplacementAndSignOut() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -35,6 +35,9 @@ final class Library {
     private(set) var waiting = 0
     private let outbox: Outbox?
     private let fetch: KeepClient.Transport
+    // Parsed copies of recently read or listed articles, so they open complete.
+    @ObservationIgnored private var layouts = [String: [ArticleBlock]]()
+    @ObservationIgnored private var layoutOrder = [String]()
     var policy: DownloadPolicy {
         didSet {
             UserDefaults.standard.set(policy.rawValue, forKey: "downloads")
@@ -280,6 +283,26 @@ final class Library {
             photographed.insert(id)
         } catch { return .paused }
         return .done
+    }
+
+    func layout(_ id: String) -> [ArticleBlock]? { layouts[id] }
+
+    func keepLayout(_ blocks: [ArticleBlock], for id: String) {
+        layouts[id] = blocks
+        layoutOrder.removeAll { $0 == id }
+        layoutOrder.append(id)
+        while layoutOrder.count > 12 { layouts[layoutOrder.removeFirst()] = nil }
+    }
+
+    // Prepares a downloaded article while its row is on screen.
+    func warm(_ entry: Entry) async {
+        guard let id = entry.readable?.id, layouts[id] == nil, articles.contains(id),
+              let data = await files.article(id) else { return }
+        let base = entry.bookmark.url
+        guard let blocks = try? await Task.detached(priority: .utility, operation: {
+            try ArticleText.parse(data, base: base)
+        }).value, !Task.isCancelled, !closed else { return }
+        keepLayout(blocks, for: id)
     }
 
     func remember(_ place: ReadingPlace, articleID: String) {

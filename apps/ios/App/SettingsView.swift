@@ -43,12 +43,12 @@ struct SettingsView: View {
                     Button("Clear downloads", role: .destructive) { clearing = true }
                 }
             } header: { Text("Offline") } footer: {
-                Text("Articles you open stay on this iPhone. Images need a connection. Changing the download setting keeps existing files.")
+                Text("Articles you open stay on this iPhone, photos included. Changing the download setting keeps existing files.")
             }
             Section("Save from other apps") {
                 Label("Tap Share, then URL Keep.", systemImage: "square.and.arrow.up")
                 Text("For one-tap access, swipe to More in the app row, tap Edit, and move URL Keep to the top of Favorites.")
-                Text("Safari shares the loaded page with your server. Other apps send a link. Saving requires a connection.")
+                Text("Safari shares the loaded page with your server. Other apps send a link. Saves made offline wait on this iPhone until the app is back online.")
                     .foregroundStyle(.secondary)
             }.font(.callout)
             if library.capabilities.narration {
@@ -72,14 +72,22 @@ struct SettingsView: View {
 struct ReaderPreferences: View {
     @AppStorage("readerSize") private var size = 19
     @AppStorage("typeface") private var typeface = "Serif"
+    @AppStorage("readerSpacing") private var spacing = "Normal"
+    @AppStorage("readerPage") private var page = "Plain"
 
     var body: some View {
         Picker("Typeface", selection: $typeface) {
             ForEach(["Serif", "Sans", "Mono"], id: \.self) { Text($0) }
         }
         Stepper("Text size · \(size)", value: $size, in: 15...28)
-        Button("Reset reading style") { size = 19; typeface = "Serif" }
-            .disabled(size == 19 && typeface == "Serif")
+        Picker("Line spacing", selection: $spacing) {
+            ForEach(["Tight", "Normal", "Loose"], id: \.self) { Text($0) }
+        }
+        Picker("Page", selection: $page) {
+            ForEach(["Plain", "Paper"], id: \.self) { Text($0) }
+        }
+        Button("Reset reading style") { size = 19; typeface = "Serif"; spacing = "Normal"; page = "Plain" }
+            .disabled(size == 19 && typeface == "Serif" && spacing == "Normal" && page == "Plain")
     }
 }
 
