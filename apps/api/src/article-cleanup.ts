@@ -4,6 +4,10 @@ import { endsWithCutOffPrompt } from "./completeness";
 // Runs around Readability. Before it, on the whole page, while class names still say what
 // a box is for: recover lazy and responsive photos and drop promotions and junk images.
 // After it, on the article alone: drop leftover labels, inserts and repeated lines.
+//
+// Every rule must hold for any site. Use HTML structure, class names many sites share and
+// published metadata. Never name a site, and keep phrase lists to generic interface words.
+// When unsure, keep the text. Check a change with `npm run cleanup-report`.
 
 const MAX_IMAGE_WIDTH = 1600;
 // A box that holds this much of the page's prose may be the story, whatever its name.

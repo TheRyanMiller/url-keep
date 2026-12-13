@@ -18,3 +18,6 @@ DerivedData/
 
 /data/
 /apps/api/data/
+
+# Cleanup reports quote publishers' text
+cleanup-report.md

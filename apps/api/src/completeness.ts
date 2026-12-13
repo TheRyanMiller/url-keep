@@ -1,5 +1,7 @@
 // Decides whether a captured copy is only the part a paywall or sign-up wall shows.
 // A preview stays readable, but apps label it and it cannot become a public link.
+// Prefer the publisher's schema.org markers. The prompts below are generic wording only, and
+// the same rule applies as in article-cleanup.ts: nothing for a single site.
 
 export type AccessMarkers = {
   // From the publisher's own article metadata, when it says so.
