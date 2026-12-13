@@ -334,7 +334,7 @@ final class LibraryTests: XCTestCase {
             <h2>Notes &amp; news</h2><p>Keep <strong>this</strong> <a href="/news">story</a><br>é🗞</p>
             <blockquote><p>Words</p></blockquote><script>ignored</script><iframe>ignored</iframe>
             <ol><li><p>First</p></li><li>Second</li></ol><pre>  hello\n  world</pre>
-            <a href="javascript:bad()">unsafe</a><img src="https://img.example/a" alt="Image">
+            <a href="javascript:bad()">unsafe</a><img src="https://img.example/a" alt="Image" width="1200" height="800">
             <img src="file:///bad"><hr>
             """
         let blocks = try ArticleText.parse(Data(html.utf8), base: origin)
@@ -344,9 +344,47 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(blocks[0].kind, .heading(2))
         XCTAssertEqual(blocks[2].kind, .quote)
         XCTAssertEqual(blocks[5].kind, .code)
-        XCTAssertEqual(blocks[7].kind, .image(URL(string: "https://img.example/a")!, "Image"))
+        XCTAssertEqual(blocks[7].kind, .image(URL(string: "https://img.example/a")!, "Image", CGSize(width: 1200, height: 800)))
         XCTAssertEqual(blocks.flatMap { $0.text.runs.compactMap(\.link) }, [origin.appending(path: "news")])
         XCTAssertTrue(blocks[1].text.runs.contains { $0.inlinePresentationIntent == .stronglyEmphasized })
+    }
+
+    @MainActor func testPhotosAreCheckedAndStayWithDownloadedArticles() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let current = session
+        let files = LibraryFiles(id: current.libraryID, root: root)
+        _ = try await files.open()
+        try await files.install(.init(revision: 1, entries: [entry], capabilities: info.capabilities))
+        try await files.saveArticle(Data("<p>Story</p>".utf8), id: article)
+
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=")!
+        var fetched = [URLRequest]()
+        let library = Library(current, client: KeepClient(origin: origin) { _ in throw URLError(.notConnectedToInternet) },
+                              root: root, outbox: nil) { request in
+            fetched.append(request)
+            let body = request.url?.lastPathComponent == "photo.png" ? png : Data("<html>Not found</html>".utf8)
+            return (body, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        await library.refresh()
+        XCTAssertEqual(library.articles, [article])
+
+        let photo = URL(string: "https://img.example/photo.png")!
+        let first = try await library.photo(photo, article: article, prefetch: true)
+        XCTAssertEqual(first, png)
+        XCTAssertEqual(fetched.first?.allowsConstrainedNetworkAccess, false)
+        XCTAssertNil(fetched.first?.value(forHTTPHeaderField: "Cookie"))
+        let again = try await library.photo(photo, article: article)
+        XCTAssertEqual(again, png)
+        XCTAssertEqual(fetched.count, 1, "The second read comes from the phone")
+        do { _ = try await library.photo(URL(string: "https://img.example/gone")!, article: article); XCTFail("Kept a page as a photo") }
+        catch KeepError.unavailable {}
+
+        let folder = root.appending(path: current.libraryID.uuidString).appending(path: article + ".photos")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+        try await files.install(.init(revision: 2, entries: [], capabilities: info.capabilities))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "Photos go with their article")
+        try await library.close()
     }
 
     func testOfflineLaunchReplacementAndSignOut() async throws {

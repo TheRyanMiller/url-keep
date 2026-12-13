@@ -3,7 +3,7 @@ import libxml2.HTMLparser
 
 struct ArticleBlock: Identifiable {
     enum Kind: Equatable {
-        case paragraph, heading(Int), quote, caption, code, rule, image(URL, String)
+        case paragraph, heading(Int), quote, caption, code, rule, image(URL, String, CGSize?)
     }
     let id: Int
     let kind: Kind
@@ -47,6 +47,13 @@ final class ArticleText {
         guard let raw = xmlGetProp(node, name) else { return nil }
         defer { xmlFree(raw) }
         return String(cString: raw)
+    }
+
+    // The photo's shape, so the reader can hold its place before it loads.
+    private func size(_ node: xmlNodePtr) -> CGSize? {
+        guard let width = attribute(node, "width").flatMap(Double.init),
+              let height = attribute(node, "height").flatMap(Double.init), width > 0, height > 0 else { return nil }
+        return CGSize(width: width, height: height)
     }
 
     private func address(_ value: String?) -> URL? {
@@ -131,7 +138,7 @@ final class ArticleText {
                 let alt = attribute(node, "alt") ?? ""
                 if let url = address(attribute(node, "src")) {
                     flush(parent.kind)
-                    flush(.image(url, alt), force: true)
+                    flush(.image(url, alt, size(node)), force: true)
                 } else { append(alt, style) }
             default: break
             }

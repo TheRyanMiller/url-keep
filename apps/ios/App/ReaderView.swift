@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ReaderView<Actions: View>: View {
     let library: Library
@@ -143,13 +144,9 @@ struct ReaderView<Actions: View>: View {
             ScrollView(.horizontal) {
                 text.font(.callout.monospaced()).fixedSize().padding(14)
             }.background(Color(uiColor: .secondarySystemBackground))
-        case .image(let url, let alt):
-            AsyncImage(url: url) { phase in
-                if let image = phase.image {
-                    image.resizable().scaledToFit().accessibilityLabel(alt)
-                } else if !alt.isEmpty {
-                    Label(alt, systemImage: "photo").font(.footnote).foregroundStyle(.secondary)
-                } else { Color.clear.frame(height: 1) }
+        case .image(let url, let alt, let size):
+            if let article = entry.readable?.id {
+                ArticlePhoto(library: library, article: article, url: url, alt: alt, size: size)
             }
         }
     }
@@ -182,6 +179,114 @@ struct ReaderView<Actions: View>: View {
         let place = ReadingPlace(block: position ?? -1, count: blocks.count, atEnd: atEnd)
         library.remember(place, articleID: id)
     }
+}
+
+private struct ArticlePhoto: View {
+    let library: Library
+    let article: String
+    let url: URL
+    let alt: String
+    let size: CGSize?
+    @State private var image: UIImage?
+    @State private var failed = false
+    @State private var zoomed = false
+
+    var body: some View {
+        Group {
+            if let image {
+                Button { zoomed = true } label: {
+                    Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: image.size.width)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(alt.isEmpty ? "Photo" : alt)
+                .accessibilityHint("Opens the photo full screen")
+            } else if failed {
+                if alt.isEmpty { Color.clear.frame(height: 1) }
+                else { Label(alt, systemImage: "photo").font(.footnote).foregroundStyle(.secondary) }
+            } else {
+                // Hold the photo's place so the text doesn't jump when it arrives.
+                Rectangle().fill(.quaternary)
+                    .aspectRatio(size.map { $0.width / $0.height } ?? 3 / 2, contentMode: .fit)
+                    .frame(maxWidth: size?.width)
+                    .accessibilityHidden(true)
+            }
+        }
+        .task(id: url) {
+            do {
+                let data = try await library.photo(url, article: article)
+                guard let decoded = await UIImage(data: data)?.byPreparingForDisplay() else { throw KeepError.unavailable }
+                image = decoded
+            } catch { if !Task.isCancelled { failed = true } }
+        }
+        .fullScreenCover(isPresented: $zoomed) {
+            if let image { PhotoViewer(image: image, alt: alt) }
+        }
+    }
+}
+
+private struct PhotoViewer: View {
+    let image: UIImage
+    let alt: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ZoomingImage(image: image)
+            .ignoresSafeArea()
+            .background(Color.black)
+            .accessibilityLabel(alt.isEmpty ? "Photo" : alt)
+            .overlay(alignment: .topTrailing) {
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark").font(.system(size: 17, weight: .semibold))
+                        .frame(width: 44, height: 44).background(.ultraThinMaterial, in: Circle())
+                }
+                .tint(.white).padding(16).accessibilityLabel("Close photo")
+            }
+            .statusBarHidden()
+    }
+}
+
+// Pinch or double-tap to zoom, as in Photos.
+private struct ZoomingImage: UIViewRepresentable {
+    let image: UIImage
+
+    final class Canvas: UIScrollView, UIScrollViewDelegate {
+        let photo = UIImageView()
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if zoomScale == 1 {
+                photo.frame = bounds
+                contentSize = bounds.size
+            }
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { photo }
+
+        @objc func toggle(_ tap: UITapGestureRecognizer) {
+            if zoomScale > 1 { return setZoomScale(1, animated: true) }
+            let point = tap.location(in: photo)
+            zoom(to: CGRect(x: point.x - bounds.width / 6, y: point.y - bounds.height / 6,
+                            width: bounds.width / 3, height: bounds.height / 3), animated: true)
+        }
+    }
+
+    func makeUIView(context: Context) -> Canvas {
+        let canvas = Canvas()
+        canvas.delegate = canvas
+        canvas.maximumZoomScale = 5
+        canvas.showsVerticalScrollIndicator = false
+        canvas.showsHorizontalScrollIndicator = false
+        canvas.contentInsetAdjustmentBehavior = .never
+        canvas.photo.image = image
+        canvas.photo.contentMode = .scaleAspectFit
+        canvas.addSubview(canvas.photo)
+        let tap = UITapGestureRecognizer(target: canvas, action: #selector(Canvas.toggle(_:)))
+        tap.numberOfTapsRequired = 2
+        canvas.addGestureRecognizer(tap)
+        return canvas
+    }
+
+    func updateUIView(_ canvas: Canvas, context: Context) {}
 }
 
 private extension Substring {

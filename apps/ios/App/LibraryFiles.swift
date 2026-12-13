@@ -44,6 +44,8 @@ actor LibraryFiles {
         let articles: Set<String>
         let recordings: Set<String>
         let places: [String: ReadingPlace]
+        // Articles whose photos have all been fetched or tried.
+        let photographed: Set<String>
     }
 
     func open() throws -> Local {
@@ -58,8 +60,11 @@ actor LibraryFiles {
         let places = read([String: ReadingPlace].self, "places") ?? [:]
         let files = try contents()
         if let snapshot { allow(snapshot) }
+        let photographed = (files["photos"] ?? []).filter {
+            manager.fileExists(atPath: directory.appending(path: $0 + ".photos/complete").path)
+        }
         return Local(snapshot: snapshot, articles: files["html"] ?? [], recordings: files["mp3"] ?? [],
-                     places: places)
+                     places: places, photographed: photographed)
     }
 
     private func read<T: Decodable>(_ type: T.Type, _ name: String) -> T? {
@@ -84,7 +89,7 @@ actor LibraryFiles {
         guard !closed else { throw CancellationError() }
         try write(JSONEncoder().encode(snapshot), "index")
         allow(snapshot)
-        for (ext, names) in try contents() where ["html", "mp3", "time"].contains(ext) {
+        for (ext, names) in try contents() where ["html", "mp3", "time", "photos"].contains(ext) {
             for name in names.subtracting(allowed) {
                 try manager.removeItem(at: directory.appending(path: name + "." + ext))
             }
@@ -108,6 +113,32 @@ actor LibraryFiles {
     func saveArticle(_ data: Data, id: String) throws {
         guard allowed.contains(id), UUID(uuidString: id) != nil else { throw CancellationError() }
         try write(data, id + ".html")
+    }
+
+    func photo(_ url: URL, article: String) -> Data? {
+        guard !closed, allowed.contains(article) else { return nil }
+        return try? Data(contentsOf: photoFile(url, article: article))
+    }
+
+    func savePhoto(_ data: Data, url: URL, article: String) throws {
+        guard !closed, allowed.contains(article), UUID(uuidString: article) != nil else { throw CancellationError() }
+        try manager.createDirectory(at: photoFile(url, article: article).deletingLastPathComponent(),
+                                    withIntermediateDirectories: true)
+        try data.write(to: photoFile(url, article: article),
+                       options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    func finishPhotos(_ article: String) throws {
+        guard !closed, allowed.contains(article), UUID(uuidString: article) != nil else { throw CancellationError() }
+        let folder = directory.appending(path: article + ".photos", directoryHint: .isDirectory)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data().write(to: folder.appending(path: "complete"))
+    }
+
+    // Photos are named by their address, inside the folder of the article that shows them.
+    private func photoFile(_ url: URL, article: String) -> URL {
+        let name = SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+        return directory.appending(path: article + ".photos/" + name)
     }
 
     func time(_ id: String) -> Double { read(Double.self, id + ".time") ?? 0 }
@@ -152,7 +183,7 @@ actor LibraryFiles {
     func clearDownloads() throws {
         guard !closed else { return }
         for file in try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            where ["html", "mp3"].contains(file.pathExtension) {
+            where ["html", "mp3", "photos"].contains(file.pathExtension) {
             try manager.removeItem(at: file)
         }
     }
