@@ -6,10 +6,15 @@
 // Each line of the list is a page URL or "feed URL" for the newest articles in an RSS or Atom feed.
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
-import { extractReadableSnapshot, type ExtractedSnapshot } from "../apps/api/src/extraction";
+import {
+  ExtractionFailure,
+  extractReadableSnapshot,
+  type ExtractedSnapshot,
+} from "../apps/api/src/extraction";
 
 const USER_AGENT = "url-keep/1.0";
 const BLOCKS = "p, li, h1, h2, h3, h4, h5, h6, figcaption, blockquote, pre, td, th";
+const BLOCKED = "blocked by the site";
 // Flag a page when cleanup removes more than this share of its words.
 const FLAG_SHARE = 0.15;
 
@@ -44,6 +49,7 @@ async function fetchText(url: string) {
     headers: { "User-Agent": USER_AGENT },
     signal: AbortSignal.timeout(20_000),
   });
+  if (response.status === 401 || response.status === 403) throw new Error(`${BLOCKED} (HTTP ${response.status})`);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return { text: await response.text(), url: response.url || url, type: response.headers.get("content-type") ?? "" };
 }
@@ -93,11 +99,12 @@ function missing(from: string[], to: string[]) {
   });
 }
 
-function extract(html: string, url: string, cleanup: boolean) {
+// The snapshot, or why extraction refused the page.
+function extract(html: string, url: string, cleanup: boolean): ExtractedSnapshot | string {
   try {
     return extractReadableSnapshot({ documentHtml: html, baseUrl: url, cleanup });
-  } catch {
-    return undefined;
+  } catch (error) {
+    return error instanceof ExtractionFailure ? error.reason : (error as Error).message;
   }
 }
 
@@ -108,15 +115,19 @@ async function examine(url: string): Promise<Page> {
     page.url = fetched.url;
     if (!fetched.type.includes("text/html")) throw new Error(`not a page (${fetched.type || "no type"})`);
     page.lang = parseHTML(fetched.text).document.documentElement.getAttribute("lang")?.slice(0, 2).toLowerCase() || "?";
-    page.before = extract(fetched.text, page.url, false);
-    page.after = extract(fetched.text, page.url, true);
+    const before = extract(fetched.text, page.url, false);
+    const after = extract(fetched.text, page.url, true);
+    if (typeof before !== "string") page.before = before;
+    if (typeof after === "string") page.problem = after;
+    else page.after = after;
   } catch (error) {
     page.problem = (error as Error).message;
     return page;
   }
   page.title = page.after?.title ?? page.before?.title ?? undefined;
-  if (!page.before && !page.after) page.problem = "no article found";
-  else if (!page.after) page.problem = "CLEANUP LOST THE ARTICLE";
+  if (page.problem === "access_denied") page.problem = `${BLOCKED} (a bot check or sign-in gate in place of the page)`;
+  else if (page.before && !page.after) page.problem = `CLEANUP LOST THE ARTICLE (${page.problem})`;
+  else if (page.problem) page.problem = `no article (${page.problem})`;
   if (page.before && page.after) {
     const before = blockTexts(page.before.contentHtml);
     const after = blockTexts(page.after.contentHtml);
@@ -140,7 +151,7 @@ function dropShare(page: Page) {
 }
 
 function flagged(page: Page) {
-  return page.problem === "CLEANUP LOST THE ARTICLE" || dropShare(page) > FLAG_SHARE || page.added.length > 3;
+  return !!page.problem?.startsWith("CLEANUP LOST") || dropShare(page) > FLAG_SHARE || page.added.length > 3;
 }
 
 const short = (text: string) => (text.length > 110 ? `${text.slice(0, 107)}…` : text);
@@ -151,7 +162,8 @@ function report(pages: Page[]) {
     "# Cleanup report",
     "",
     `${pages.length} pages · ${read.length} extracted both ways · ${pages.filter(flagged).length} to check · ` +
-      `${pages.filter((page) => page.problem && !flagged(page)).length} not readable`,
+      `${pages.filter((page) => page.problem?.startsWith(BLOCKED)).length} ${BLOCKED} · ` +
+      `${pages.filter((page) => page.problem && !page.problem.startsWith(BLOCKED) && !flagged(page)).length} not readable`,
     "",
     "## By language",
     "",

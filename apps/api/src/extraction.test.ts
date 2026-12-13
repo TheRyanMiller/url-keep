@@ -309,6 +309,44 @@ describe("runBookmarkExtraction", () => {
     expect(result.failureCode).toBe("fetch_error");
   });
 
+  it("refuses a bot check served in place of the page", async () => {
+    const store = testDatabase();
+    const bookmark = makeBookmark();
+    store.insertBookmark(bookmark);
+    const gate = `<!doctype html><html lang="en"><head><title>Checking your browser</title></head><body>
+      <noscript><p>Turn on scripts to continue to this site.</p></noscript>
+      <div role="alert"><p>We could not confirm you are a person. Check your connection, turn off
+      blockers that stop scripts from loading, or come back in a few minutes and try once more.</p></div>
+      <script src="/challenge.js"></script></body></html>`;
+
+    const result = await runBookmarkExtraction({
+      store,
+      bookmark,
+      fetchImpl: async () => new Response(gate, { headers: { "Content-Type": "text/html" } }),
+    });
+
+    expect(result.extractionStatus).toBe("failed");
+    expect(result.failureCode).toBe("access_denied");
+  });
+
+  it("keeps short pages that show any mark of a published page or run no script", () => {
+    const words =
+      "The ferry to the outer islands now leaves at seven, an hour earlier than last summer, " +
+      "and the last boat back sails at six. Bring cash for the pier cafe.";
+    const page = (head: string, body: string) =>
+      `<html><head><title>Ferry times</title>${head}</head><body>${body}</body></html>`;
+    const pages = [
+      page("", `<h1>Ferry times</h1><p>${words}</p><script src="/a.js"></script>`),
+      page('<meta name="description" content="Ferry times">', `<p>${words}</p><script src="/a.js"></script>`),
+      page("", `<div><p>${words}</p></div>`),
+    ];
+    for (const documentHtml of pages) {
+      expect(extractReadableSnapshot({ documentHtml, baseUrl: "https://example.com/ferry" }).textContent).toContain(
+        "outer islands",
+      );
+    }
+  });
+
   it("preserves complete content when a forced server recapture fails", async () => {
     const store = testDatabase();
     const bookmark = makeBookmark();

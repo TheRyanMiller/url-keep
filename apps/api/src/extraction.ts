@@ -51,7 +51,26 @@ type ExtractionMetadata = {
   publishedDate: string | null;
   siteName: string | null;
   access: AccessMarkers;
+  // Runs a script but carries none of the marks of a published page.
+  gate: boolean;
 };
+
+// Any of these says a document is a published page. A bot check or sign-in gate that stands
+// in for the page has none of them: only a script and a line or two of instructions. Sites
+// that refuse with a 401 or 403 status are caught before extraction.
+const PAGE_MARKS = [
+  'meta[property^="og:"]',
+  'meta[name^="twitter:"]',
+  'meta[property^="article:"]',
+  'meta[name="description"]',
+  'link[rel~="canonical"]',
+  'script[type="application/ld+json"]',
+  "h1",
+  "article",
+  "main",
+  "time",
+].join(", ");
+const GATE_MAX_WORDS = 100;
 
 export class ExtractionFailure extends Error {
   constructor(
@@ -207,6 +226,9 @@ function readExtractionMetadata(document: Document): ExtractionMetadata {
       'meta[name="application-name"]',
     ]),
     access: readAccessMarkers(document),
+    gate:
+      !document.querySelector(PAGE_MARKS) &&
+      !!document.querySelector('script:not([type="application/ld+json"])'),
   };
 }
 
@@ -353,6 +375,9 @@ export function extractReadableSnapshot(input: {
   const { metadata, readable } = parseReadableDocument(input.documentHtml, cleanup);
   const textContent = cleanOptionalText(readable?.textContent) ?? "";
 
+  if (metadata.gate && countWords(textContent) < GATE_MAX_WORDS) {
+    throw new ExtractionFailure("access_denied", "The site answered with a gate instead of the page");
+  }
   if (!readable?.content || textContent.length < 100) {
     throw new ExtractionFailure("no_readable_content", "No readable article content was found");
   }
