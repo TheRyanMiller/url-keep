@@ -53,6 +53,10 @@ function validateShareableContent(
     );
   }
 
+  if (content.preview) {
+    return errorResponse("preview_only", "Only a preview of this article was saved", 409);
+  }
+
   if (requireBody && !content.contentHtml) {
     return errorResponse("share_unavailable", "article content is not available for sharing", 409);
   }
@@ -81,6 +85,9 @@ shares.put("/bookmarks/:id/share", async (c) => {
 
   const input = await parseJsonBody(c, publishRequestSchema);
   if (input instanceof Response) return input;
+  const content = store.getArticleContentByBookmarkId(user.id, bookmark.id);
+  if (content?.id === input.article_id && content.preview)
+    return errorResponse("preview_only", "Only a preview of this article was saved", 409);
   const share = store.enableBookmarkShare(
     user.id,
     bookmark.id,

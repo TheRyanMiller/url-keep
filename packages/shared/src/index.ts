@@ -100,6 +100,8 @@ export const articleMetadataSchema = z.object({
   author: z.string().nullable(),
   published_date: z.string().nullable(),
   content_source: contentSourceSchema.nullable(),
+  // Only what a paywall or sign-up wall showed. Older servers leave it out.
+  preview: z.boolean().default(false),
   updated_at: z.string(),
 });
 

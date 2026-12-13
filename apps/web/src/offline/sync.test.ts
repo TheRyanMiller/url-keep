@@ -40,6 +40,7 @@ function item(title: string, ordinal = 1): ManifestItem {
       author: null,
       published_date: null,
       content_source: "server",
+      preview: false,
       updated_at: "2026-01-01T00:00:00.000Z",
     },
     narration: null,

@@ -606,6 +606,37 @@ describe("api", () => {
     ).toBe(false);
   });
 
+  it("labels a paywall teaser as a preview and keeps it from replacing a full copy or publishing", async () => {
+    const { token } = await login();
+    const headers = { Authorization: `Bearer ${token}` };
+    const id = (await createBookmark(token, "https://example.com/paid")).item.bookmark.id;
+    const capture = (text: string, base?: string) =>
+      request(`http://localhost/bookmarks/${id}/capture`, {
+        method: "PUT",
+        headers: { ...headers, "Content-Type": "text/html", ...(base ? { "X-URL-Keep-Base": base } : {}) },
+        body: `<html><body><article><h1>Paid</h1><p>${text}</p></article></body></html>`,
+      });
+    const lead = "The harbor ferry schedule changed again this week. ".repeat(4);
+    const teaser = await json<BookmarkMutationResponse>(await capture(`${lead} Subscribe to continue reading.`));
+    expect(teaser.item.article).toMatchObject({ status: "complete", preview: true });
+    const refused = await request(`http://localhost/bookmarks/${id}/share`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ article_id: teaser.item.article!.id }),
+    });
+    expect(refused.status).toBe(409);
+    expect((await json<{ error: { code: string } }>(refused)).error.code).toBe("preview_only");
+
+    const full = await json<BookmarkMutationResponse>(
+      await capture("The whole story about the ferry schedule. ".repeat(40), teaser.item.article!.id),
+    );
+    expect(full.item.article).toMatchObject({ preview: false });
+    const padded = `${"The harbor ferry schedule changed. ".repeat(60)} Subscribe to continue reading.`;
+    expect((await json<{ outcome: string }>(await capture(padded, full.item.article!.id))).outcome).toBe(
+      "review",
+    );
+  });
+
   it("lists the live reader link with each save and bumps the revision when it changes", async () => {
     const { token } = await login();
     const headers = { Authorization: `Bearer ${token}` };

@@ -44,7 +44,7 @@ Use **Settings → Manage access** on the web or run an operator command. Delive
 
 Each account can hold 25,000 bookmarks and 512 MiB of article HTML. Password changes revoke all sessions and integration tokens. Sign out on shared devices. Offline devices can retain downloaded copies until they reconnect.
 
-Public links and narration are off by default. `PUBLIC_SHARING=true` lets readers publish a specific saved copy. Replacing it revokes its link. Narration requires `NARRATION_SERVICE_ORIGIN` and `NARRATION_SERVICE_TOKEN`. That service receives article text and stores recordings. Keep it configured until queued deletions finish.
+Public links and narration are off by default. `PUBLIC_SHARING=true` lets readers publish a specific saved copy. Replacing it revokes its link. A copy that stops at a paywall or sign-up prompt is marked as a preview and can't be published. Narration requires `NARRATION_SERVICE_ORIGIN` and `NARRATION_SERVICE_TOKEN`. That service receives article text and stores recordings. Keep it configured until queued deletions finish.
 
 ## Move, upgrade or recover
 

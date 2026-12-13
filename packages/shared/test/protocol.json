@@ -77,6 +77,7 @@
         "author": null,
         "published_date": null,
         "content_source": "client",
+        "preview": false,
         "updated_at": "2026-12-12T12:01:00.000Z"
       }
     }

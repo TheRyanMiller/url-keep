@@ -14,6 +14,7 @@ import {
 import { parseHTML } from "linkedom";
 import { extractMarkdownTitle, renderMarkdownToHtml } from "./markdown";
 import { sanitizeClientHtml } from "./sanitize";
+import { isPreviewCopy, readAccessMarkers, type AccessMarkers } from "./completeness";
 import { makeId, nowIso } from "./utils";
 import type { Store } from "./store";
 import type { ArticleContentRecord, BookmarkRecord } from "./types";
@@ -48,6 +49,7 @@ type ExtractionMetadata = {
   imageUrls: string[];
   publishedDate: string | null;
   siteName: string | null;
+  access: AccessMarkers;
 };
 
 export class ExtractionFailure extends Error {
@@ -203,6 +205,7 @@ function readExtractionMetadata(document: Document): ExtractionMetadata {
       'meta[property="og:site_name"]',
       'meta[name="application-name"]',
     ]),
+    access: readAccessMarkers(document),
   };
 }
 
@@ -278,6 +281,8 @@ export type ExtractedSnapshot = {
   imageUrl: string | null;
   publishedDate: string | null;
   siteName: string | null;
+  // Only what a paywall or sign-up wall showed.
+  preview: boolean;
 };
 
 function validateBaseUrl(value: string): URL {
@@ -361,10 +366,12 @@ export function extractReadableSnapshot(input: {
     );
   }
 
+  const wordCount = countWords(sanitizedText);
   return {
     contentHtml,
     textContent: sanitizedText,
-    wordCount: countWords(sanitizedText),
+    wordCount,
+    preview: isPreviewCopy({ text: sanitizedText, words: wordCount, markers: metadata.access }),
     title: cleanOptionalText(readable.title, ARTICLE_TITLE_MAX_CHARS),
     author:
       cleanOptionalText(readable.byline, ARTICLE_AUTHOR_MAX_CHARS) ??
@@ -607,12 +614,16 @@ function reviewText(html: string) {
     .trim();
 }
 
-// Compare visible text independent of markup and word boundaries.
+// Compare visible text independent of markup and word boundaries. A preview never
+// silently replaces a full copy, even when the publisher padded it.
 function shorterCopy(existing: ArticleContentRecord, snapshot: ExtractedSnapshot) {
   if (!existing.contentHtml) return null;
   const saved_chars = reviewText(existing.contentHtml).length;
   const text = reviewText(snapshot.contentHtml);
-  return saved_chars > 0 && text.length <= saved_chars * 0.7 ? { saved_chars, text } : null;
+  const lessComplete = snapshot.preview && !existing.preview;
+  return saved_chars > 0 && (lessComplete || text.length <= saved_chars * 0.7)
+    ? { saved_chars, text }
+    : null;
 }
 
 function completeArticle(
@@ -635,6 +646,7 @@ function completeArticle(
     failureCode: null,
     extractedAt: now,
     contentSource: source,
+    preview: snapshot.preview,
     createdAt: now,
     updatedAt: now,
   };
@@ -702,6 +714,7 @@ export async function runBookmarkExtraction(
         snapshot = {
           ...hackmd,
           textContent: stripHtml(hackmd.contentHtml).trim(),
+          preview: false,
         };
       }
     } catch {

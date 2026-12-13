@@ -45,6 +45,7 @@ type ArticleContentRow = {
   failure_code: ArticleContentRecord["failureCode"];
   extracted_at: string | null;
   content_source: ArticleContentRecord["contentSource"] | null;
+  content_preview?: number | null;
   content_created_at: string | null;
   content_updated_at: string | null;
 };
@@ -102,6 +103,7 @@ function mapArticleContent(row: ArticleContentRow | null): ArticleContentRecord 
         failureCode: row.failure_code,
         extractedAt: row.extracted_at,
         contentSource: row.content_source ?? null,
+        preview: !!row.content_preview,
         createdAt: row.content_created_at ?? row.extracted_at ?? row.content_updated_at ?? "",
         updatedAt: row.content_updated_at ?? row.extracted_at ?? row.content_created_at ?? "",
       }
@@ -177,6 +179,7 @@ function articleContentSelectSql() {
     ac.failure_code,
     ac.extracted_at,
     ac.content_source,
+    ac.preview AS content_preview,
     ac.created_at AS content_created_at,
     ac.updated_at AS content_updated_at
   `;
@@ -196,6 +199,7 @@ function articleMetadataSelectSql() {
     ac.failure_code,
     ac.extracted_at,
     ac.content_source,
+    ac.preview AS content_preview,
     ac.created_at AS content_created_at,
     ac.updated_at AS content_updated_at
   `;
@@ -412,7 +416,7 @@ export class Store {
       WHERE id = ? AND user_id = ? AND EXISTS (
         SELECT 1 FROM article_content WHERE bookmark_id = bookmarks.id
           AND user_id = bookmarks.user_id AND id = ?
-          AND extraction_status = 'complete' AND length(content_html) > 0
+          AND extraction_status = 'complete' AND length(content_html) > 0 AND preview = 0
       )`,
       shareId,
       enabledAt,
@@ -557,10 +561,11 @@ export class Store {
             failure_code,
             extracted_at,
             content_source,
+            preview,
             created_at,
             updated_at
           )
-          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
           ${where}
         `,
       content.id,
@@ -575,6 +580,7 @@ export class Store {
       content.failureCode,
       content.extractedAt,
       content.contentSource,
+      Number(content.preview ?? false),
       content.createdAt,
       content.updatedAt,
       ...(condition === "if_absent" ? [content.bookmarkId, content.userId] : []),

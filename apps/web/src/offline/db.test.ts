@@ -60,6 +60,7 @@ describe("offline account storage", () => {
       author: null,
       published_date: null,
       content_source: "server",
+      preview: false,
       updated_at: "2026-01-01",
       narration: null,
     });

@@ -63,6 +63,7 @@ function articleMetadataToApi(content: ArticleContentRecord | null) {
         author: content.author,
         published_date: content.publishedDate,
         content_source: content.contentSource,
+        preview: content.preview ?? false,
         updated_at: content.updatedAt,
       }
     : null;

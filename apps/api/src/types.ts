@@ -75,6 +75,8 @@ export type ArticleContentRecord = {
   contentSource: ContentSource | null;
   createdAt: string;
   updatedAt: string;
+  // Only what a paywall or sign-up wall showed. Absent means a full copy.
+  preview?: boolean;
 };
 
 export type BookmarkShareRecord = {
