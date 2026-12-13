@@ -8,10 +8,11 @@ struct ReaderView<Actions: View>: View {
     @AppStorage("readerSize") private var size = 19
     @AppStorage("typeface") private var typeface = "Serif"
     @AppStorage("readerSpacing") private var spacing = "Normal"
-    @AppStorage("readerPage") private var page = "Plain"
+    @AppStorage("readingStyle") private var style = ReadingStyle.press
     @ScaledMetric private var scale = 1.0
     @Environment(\.scenePhase) private var phase
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.pageColors) private var colors
     @State private var blocks = [ArticleBlock]()
     @State private var position: Int?
     @State private var atEnd = false
@@ -37,16 +38,8 @@ struct ReaderView<Actions: View>: View {
 
     private var leading: CGFloat { spacing == "Tight" ? 0.2 : spacing == "Loose" ? 0.48 : 0.31 }
 
-    // The warm page, in either appearance. Nil keeps the system colors.
-    private var paper: (page: Color, ink: Color)? {
-        guard page == "Paper" else { return nil }
-        return scheme == .dark ? (Color(red: 0.12, green: 0.11, blue: 0.09), Color(red: 0.9, green: 0.86, blue: 0.79))
-            : (Color(red: 0.965, green: 0.94, blue: 0.89), Color(red: 0.17, green: 0.14, blue: 0.09))
-    }
-
     private var font: Font {
-        let design: Font.Design = typeface == "Serif" ? .serif : typeface == "Mono" ? .monospaced : .default
-        return .system(size: CGFloat(size) * scale, design: design)
+        .system(size: CGFloat(size) * scale, design: ReadingStyle.design(typeface))
     }
 
     var body: some View {
@@ -92,23 +85,23 @@ struct ReaderView<Actions: View>: View {
                 let fraction = Double(min(max(viewport.minY / room, 0), 1))
                 return (fraction * 300).rounded() / 300
             } action: { progress.fraction = $0 }
-            .foregroundStyle(paper?.ink ?? Color.primary)
+            .foregroundStyle(colors.ink, colors.muted)
             .textSelection(.enabled)
             .frame(maxWidth: 640, alignment: .leading)
             .padding(.horizontal, 22).padding(.vertical, 24)
             .frame(maxWidth: .infinity)
         }
         .scrollPosition(id: $position, anchor: .top)
-        .background(paper?.page ?? Color(uiColor: .systemBackground))
+        .background(colors.page.ignoresSafeArea())
         .overlay(alignment: .top) {
-            if loaded { ProgressLine(progress: progress, color: paper?.ink ?? .primary) }
+            if loaded { ProgressLine(progress: progress, color: colors.accent) }
         }
-        .toolbarBackground(paper.map { AnyShapeStyle($0.page) } ?? AnyShapeStyle(.bar), for: .navigationBar)
-        .toolbarBackground(paper == nil ? .automatic : .visible, for: .navigationBar)
+        .toolbarBackground(colors.page, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Text(entry.domain).font(.footnote.monospaced()).lineLimit(1)
+                Text(entry.domain).font(.footnote.monospaced()).foregroundStyle(colors.ink).lineLimit(1)
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("Reading style", systemImage: "textformat.size") { preferences = true }
@@ -117,13 +110,16 @@ struct ReaderView<Actions: View>: View {
         }
         .sheet(isPresented: $preferences) {
             NavigationStack {
-                Form { ReaderPreferences() }
+                Form { ReaderPreferences().listRowBackground(colors.panel) }
+                    .readingForm()
                     .navigationTitle("Reading style").navigationBarTitleDisplayMode(.inline)
                     .toolbar { Button("Done") { preferences = false } }
-            }.presentationDetents([.medium])
+            }
+            .preferredColorScheme(scheme)
+            .presentationDetents([.height(530), .large])
         }
         .safeAreaInset(edge: .bottom) {
-            if library.player.entry?.id == entry.id { PlaybackView(player: library.player) }
+            if library.player.entry?.id == entry.id { PlaybackView(player: library.player).tint(colors.audio) }
         }
         .task(id: attempt) { await read() }
         .onDisappear { savePlace() }
@@ -132,7 +128,8 @@ struct ReaderView<Actions: View>: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(entry.title).font(.title.bold()).fixedSize(horizontal: false, vertical: true)
+            Text(entry.title).font(.title.bold()).fontDesign(ReadingStyle.design(typeface))
+                .fixedSize(horizontal: false, vertical: true)
             if let article = entry.readable {
                 if let author = article.author, !author.isEmpty {
                     Text(author).font(.subheadline.weight(.medium))
@@ -150,10 +147,10 @@ struct ReaderView<Actions: View>: View {
                     }
                 }.font(.caption.monospaced()).foregroundStyle(.secondary)
                 if library.capabilities.narration && library.player.entry?.id != entry.id {
-                    ListenButton(library: library, entry: entry)
+                    ListenButton(library: library, entry: entry).tint(colors.audio)
                 }
             }
-            Rectangle().frame(height: 1).padding(.top, 6)
+            Divider().padding(.top, 6)
         }
     }
 
@@ -175,16 +172,17 @@ struct ReaderView<Actions: View>: View {
         let text = Text(block.text).lineSpacing(CGFloat(size) * leading).fixedSize(horizontal: false, vertical: true)
         switch block.kind {
         case .paragraph: text.font(font)
-        case .heading(let level): text.font(level <= 2 ? .title2.bold() : .headline).padding(.top, 8)
+        case .heading(let level):
+            text.font(level <= 2 ? .title2.bold() : .headline).fontDesign(ReadingStyle.design(typeface)).padding(.top, 8)
         case .caption: text.font(.footnote).foregroundStyle(.secondary)
         case .quote:
-            text.font(font.italic()).padding(.leading, 16)
-                .overlay(alignment: .leading) { Rectangle().frame(width: 2) }
+            text.font(font.italic()).foregroundStyle(colors.muted).padding(.leading, 16)
+                .overlay(alignment: .leading) { Rectangle().fill(colors.accent).frame(width: 2) }
         case .rule: Divider()
         case .code:
             ScrollView(.horizontal) {
                 text.font(.callout.monospaced()).fixedSize().padding(14)
-            }.background(Color(uiColor: .secondarySystemBackground))
+            }.background(colors.panel, in: RoundedRectangle(cornerRadius: style.radius))
         case .image(let url, let alt, let size):
             if let article = entry.readable?.id {
                 ArticlePhoto(library: library, article: article, url: url, alt: alt, size: size)

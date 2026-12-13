@@ -15,7 +15,7 @@ final class ShareViewController: UIViewController {
             } else {
                 context.cancelRequest(withError: CocoaError(.userCancelled))
             }
-        })
+        }.modifier(KeepAppearance()))
         addChild(host)
         host.view.frame = view.bounds
         host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -25,6 +25,7 @@ final class ShareViewController: UIViewController {
 }
 
 private struct SaveView: View {
+    @Environment(\.pageColors) private var colors
     let items: [NSExtensionItem]
     let expand: () -> Void
     let finish: (Bool) -> Void
@@ -66,14 +67,14 @@ private struct SaveView: View {
                 }
                 Text("Replacing removes any public link and audio.").font(.footnote)
                 HStack {
-                    Button("Keep original") { close() }.buttonStyle(.borderedProminent).tint(Color(uiColor: .label))
-                        .foregroundStyle(Color(uiColor: .systemBackground))
+                    Button("Keep original") { close() }.buttonStyle(.borderedProminent).tint(colors.accent)
+                        .foregroundStyle(colors.page)
                     Spacer()
                     Button("Replace", role: .destructive) {
                         replacement = review
                         outcome = nil
                         attempt += 1
-                    }.frame(minHeight: 44)
+                    }.foregroundStyle(.red).frame(minHeight: 44)
                 }
             } else {
                 HStack(spacing: 12) {
@@ -89,12 +90,13 @@ private struct SaveView: View {
         }
         .frame(maxWidth: 440)
         .padding(.horizontal, 22).padding(.bottom, 24).padding(.top, 10)
-        .font(.callout.monospaced()).tint(.primary)
-        .background(Color(uiColor: .systemBackground))
-        .overlay(Rectangle().stroke(.primary, lineWidth: 1))
+        .font(.callout.monospaced())
+        .foregroundStyle(colors.ink, colors.muted)
+        .background(colors.page)
+        .overlay(Rectangle().stroke(colors.ink, lineWidth: 1))
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .background(colors.panel.ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .task(id: attempt) { await save() }
     }

@@ -1,11 +1,12 @@
-import { Check } from "lucide-react";
 import { useState } from "react";
 import { hapticsEnabled, hapticsSupport, setHapticsEnabled, switchHaptic } from "../haptics";
+import { PalettePicker } from "../PalettePicker";
 import { styles, useTheme, type Style, type ThemePreference } from "../theme";
 import { TypefacePicker } from "../TypefacePicker";
 import { Segmented } from "../ui";
 import { Section, SettingSwitch } from "./controls";
 
+const styleOptions = (Object.keys(styles) as Style[]).map((value) => ({ value, label: value }));
 const modes: ReadonlyArray<{ value: ThemePreference; label: string }> = [
   { value: "system", label: "system" },
   { value: "light", label: "light" },
@@ -18,35 +19,17 @@ export function AppearanceSettings() {
 
   return (
     <Section title="appearance">
-      <div className="style-options" role="group" aria-label="style">
-        {(Object.keys(styles) as Style[]).map((name) => (
-          <button
-            aria-pressed={style === name}
-            className="style-option"
-            data-haptic="selection"
-            key={name}
-            onClick={() => setStyle(name)}
-            type="button"
-          >
-            <span
-              aria-hidden="true"
-              className="style-preview"
-              data-style={name}
-              data-typeface={styles[name]}
-            >
-              Aa<span className="sample-lines" />
-            </span>
-            <span className="style-caption">
-              {name}
-              {style === name && <Check aria-hidden="true" size={15} strokeWidth={2.3} />}
-            </span>
-          </button>
-        ))}
+      <div className="appearance-selectors">
+        <div className="appearance-choice">
+          <span>style</span>
+          <Segmented label="style" onChange={setStyle} options={styleOptions} value={style} />
+        </div>
+        <div className="appearance-choice">
+          <span>mode</span>
+          <Segmented label="mode" onChange={setPreference} options={modes} value={preference} />
+        </div>
       </div>
-      <div className="setting-row appearance-row">
-        <span>color scheme</span>
-        <Segmented label="color scheme" onChange={setPreference} options={modes} value={preference} />
-      </div>
+      <PalettePicker />
       <div className="setting-row appearance-row">
         <span>typeface</span>
         <TypefacePicker />

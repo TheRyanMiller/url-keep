@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct Brand: View {
+    @Environment(\.pageColors) private var colors
     var width: CGFloat = 156
     var body: some View {
         if let logo = UIImage(named: "url-keep-logo.png") {
@@ -9,7 +10,7 @@ struct Brand: View {
                 .resizable()
                 .scaledToFit()
                 .frame(width: width)
-                .foregroundStyle(Color.primary)
+                .foregroundStyle(colors.ink)
                 .accessibilityLabel("URL Keep")
         } else {
             Text("url-keep").font(.title2.bold())

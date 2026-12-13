@@ -4,7 +4,7 @@ struct SettingsView: View {
     @Bindable var library: Library
     let signOut: () -> Void
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("appearance") private var appearance = "System"
+    @Environment(\.pageColors) private var colors
     @State private var signingOut = false
     @State private var clearing = false
 
@@ -15,13 +15,10 @@ struct SettingsView: View {
                 LabeledContent("Server", value: library.api.session.origin.absoluteString)
                     .font(.subheadline).textSelection(.enabled)
                 Button("Sign out", role: .destructive) { signingOut = true }
-            }
+            }.listRowBackground(colors.panel)
             Section("Reading") {
-                Picker("Appearance", selection: $appearance) {
-                    ForEach(["System", "Light", "Dark"], id: \.self) { Text($0) }
-                }
                 ReaderPreferences()
-            }
+            }.listRowBackground(colors.panel)
             Section {
                 Picker("Download", selection: $library.policy) {
                     ForEach(DownloadPolicy.allCases, id: \.self) { policy in
@@ -45,19 +42,21 @@ struct SettingsView: View {
             } header: { Text("Offline") } footer: {
                 Text("Articles you open stay on this iPhone, photos included. Changing the download setting keeps existing files.")
             }
+            .listRowBackground(colors.panel)
             Section("Save from other apps") {
                 Label("Tap Share, then URL Keep.", systemImage: "square.and.arrow.up")
                 Text("For one-tap access, swipe to More in the app row, tap Edit, and move URL Keep to the top of Favorites.")
                 Text("Safari shares the loaded page with your server. Other apps send a link. Saves made offline wait on this iPhone until the app is back online.")
                     .foregroundStyle(.secondary)
-            }.font(.callout)
+            }.font(.callout).listRowBackground(colors.panel)
             if library.capabilities.narration {
                 Section("Narration") {
                     Text("Requested audio is downloaded for offline listening. Your server sends article text to its narration provider when generating a recording.")
                         .font(.callout)
-                }
+                }.listRowBackground(colors.panel)
             }
         }
+        .readingForm()
         .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
         .toolbar { Button("Done") { dismiss() } }
         .confirmationDialog("Remove this library from your iPhone?", isPresented: $signingOut, titleVisibility: .visible) {
@@ -69,29 +68,125 @@ struct SettingsView: View {
     }
 }
 
+enum ReadingStyle: String, CaseIterable {
+    case classic = "Classic", press = "Press", calm = "Calm"
+
+    var typeface: String {
+        switch self {
+        case .classic: "Mono"
+        case .press: "Serif"
+        case .calm: "Sans"
+        }
+    }
+
+    var radius: CGFloat { self == .classic ? 0 : self == .press ? 2 : 12 }
+
+    static func design(_ face: String) -> Font.Design {
+        face == "Serif" ? .serif : face == "Mono" ? .monospaced : .default
+    }
+}
+
+private struct ReadingForm: ViewModifier {
+    @Environment(\.pageColors) private var colors
+
+    func body(content: Content) -> some View {
+        content.scrollContentBackground(.hidden)
+            .background(colors.page.ignoresSafeArea())
+            .tint(.primary)
+            .toolbarBackground(colors.page, for: .navigationBar)
+    }
+}
+
+extension View {
+    func readingForm() -> some View { modifier(ReadingForm()) }
+}
+
 struct ReaderPreferences: View {
+    @AppStorage("appearance", store: KeepAppearance.store) private var mode = "System"
+    @AppStorage("palette", store: KeepAppearance.store) private var palette = Palette.graphite
+    @AppStorage("readingStyle") private var style = ReadingStyle.press
     @AppStorage("readerSize") private var size = 19
     @AppStorage("typeface") private var typeface = "Serif"
     @AppStorage("readerSpacing") private var spacing = "Normal"
-    @AppStorage("readerPage") private var page = "Plain"
 
     var body: some View {
+        Picker("Style", selection: Binding(get: { style }, set: { choice in
+            style = choice
+            typeface = choice.typeface
+        })) {
+            ForEach(ReadingStyle.allCases, id: \.self) { Text($0.rawValue) }
+        }
+        Picker("Mode", selection: $mode) {
+            ForEach(["System", "Light", "Dark"], id: \.self) { Text($0) }
+        }
+        PalettePicker(selection: $palette, style: style, face: typeface)
         Picker("Typeface", selection: $typeface) {
             ForEach(["Serif", "Sans", "Mono"], id: \.self) { Text($0) }
         }
-        Stepper("Text size · \(size)", value: $size, in: 15...28)
+        Stepper("Text size · \(size)", value: $size, in: 15...28).tint(nil)
         Picker("Line spacing", selection: $spacing) {
             ForEach(["Tight", "Normal", "Loose"], id: \.self) { Text($0) }
         }
-        Picker("Page", selection: $page) {
-            ForEach(["Plain", "Paper"], id: \.self) { Text($0) }
+        Button("Reset typography") { size = 19; typeface = style.typeface; spacing = "Normal" }
+            .disabled(size == 19 && typeface == style.typeface && spacing == "Normal")
+    }
+}
+
+private struct PalettePicker: View {
+    @Binding var selection: Palette
+    let style: ReadingStyle
+    let face: String
+    @Environment(\.pageColors) private var colors
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        if typeSize.isAccessibilitySize {
+            Picker("Palette", selection: $selection) {
+                ForEach(Palette.allCases, id: \.self) { Text($0.rawValue) }
+            }
+        } else {
+            HStack(spacing: 9) {
+                ForEach(Palette.allCases, id: \.self) { palette in
+                    let selected = selection == palette
+                    let outline = RoundedRectangle(cornerRadius: style.radius)
+                    Button { selection = palette } label: {
+                        VStack(spacing: 8) {
+                            HStack(spacing: 0) {
+                                sample(palette.colors(.light))
+                                sample(palette.colors(.dark))
+                            }
+                            .clipShape(outline)
+                            .overlay(outline.strokeBorder(colors.ink.opacity(0.15)))
+                            .overlay {
+                                if selected { outline.inset(by: -3).stroke(colors.accent, lineWidth: 2) }
+                            }
+                            Text(palette.rawValue).font(.caption)
+                                .fontWeight(selected ? .semibold : .regular)
+                                .foregroundStyle(selected ? colors.ink : colors.muted)
+                                .lineLimit(1).minimumScaleFactor(0.7)
+                        }.frame(maxWidth: .infinity).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(palette.rawValue)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .padding(.vertical, 6)
+            .accessibilityElement(children: .contain).accessibilityLabel("Palette")
         }
-        Button("Reset reading style") { size = 19; typeface = "Serif"; spacing = "Normal"; page = "Plain" }
-            .disabled(size == 19 && typeface == "Serif" && spacing == "Normal" && page == "Plain")
+    }
+
+    private func sample(_ colors: PageColors) -> some View {
+        VStack(spacing: 5) {
+            Text("Aa").font(.system(size: 17, weight: .semibold, design: ReadingStyle.design(face)))
+                .lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(colors.ink)
+            Rectangle().fill(colors.accent).frame(width: 16, height: 2)
+        }.frame(maxWidth: .infinity, minHeight: 48).background(colors.page)
     }
 }
 
 struct EditView: View {
+    @Environment(\.pageColors) private var colors
     let library: Library
     let entry: Entry?
     @Environment(\.dismiss) private var dismiss
@@ -112,12 +207,13 @@ struct EditView: View {
         Form {
             if let entry {
                 Text(entry.bookmark.url.absoluteString).font(.footnote.monospaced()).foregroundStyle(.secondary).lineLimit(3)
+                    .listRowBackground(colors.panel)
             } else {
                 Section("URL") {
                     TextField("https://example.com", text: $address)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                         .focused($focused)
-                }
+                }.listRowBackground(colors.panel)
             }
             Section(entry == nil ? "Title (optional)" : "Title") {
                 if entry != nil {
@@ -126,9 +222,10 @@ struct EditView: View {
                     TextField("Use the page title", text: $title, axis: .vertical)
                 }
                 if clean.utf16.count > 300 { Text("Use 300 characters or fewer.").foregroundStyle(.red) }
-            }
-            if let problem { Text(problem).foregroundStyle(.red) }
+            }.listRowBackground(colors.panel)
+            if let problem { Text(problem).foregroundStyle(.red).listRowBackground(colors.panel) }
         }
+        .readingForm()
         .navigationTitle(entry == nil ? "Add link" : "Rename").navigationBarTitleDisplayMode(.inline)
         .onAppear { title = entry?.title ?? ""; focused = true }
         .toolbar {

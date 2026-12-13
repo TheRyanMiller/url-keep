@@ -4,13 +4,11 @@ import AVFoundation
 
 @main
 struct URLKeepApp: App {
-    @AppStorage("appearance") private var appearance = "System"
+    init() { KeepAppearance.migrate() }
 
     var body: some Scene {
         WindowGroup {
-            AccountView()
-                .preferredColorScheme(appearance == "Dark" ? .dark : appearance == "Light" ? .light : nil)
-                .tint(.primary)
+            AccountView().modifier(KeepAppearance())
         }
     }
 }
@@ -95,6 +93,7 @@ struct AccountView: View {
 }
 
 private struct ConnectionView: View {
+    @Environment(\.pageColors) private var colors
     @Binding var address: String
     @Binding var message: String?
     let signedIn: (Session) -> Void
@@ -164,6 +163,7 @@ private struct ConnectionView: View {
             .disabled(busy).frame(maxWidth: 480, alignment: .leading).padding(24)
         }
         .scrollDismissesKeyboard(.interactively)
+        .foregroundStyle(colors.ink, colors.muted)
         .font(.body.monospaced())
         .sheet(isPresented: $scanning) {
             VStack {
@@ -211,7 +211,7 @@ private struct ConnectionView: View {
     private func action(_ label: String, disabled: Bool, run: @escaping () async -> Void) -> some View {
         Button { Task { await run() } } label: {
             Text(label).frame(maxWidth: .infinity, minHeight: 50)
-                .foregroundStyle(Color(uiColor: .systemBackground)).background(Color.primary)
+                .foregroundStyle(colors.page).background(colors.accent)
         }.disabled(disabled).opacity(disabled ? 0.55 : 1)
     }
 

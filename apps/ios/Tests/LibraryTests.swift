@@ -1,6 +1,51 @@
+import SwiftUI
 import XCTest
 
 final class LibraryTests: XCTestCase {
+    @MainActor
+    func testPaletteMigrationPreservesModeAndLeavesLaterSelectionsAlone() throws {
+        let name = "appearance-tests-" + UUID().uuidString
+        let previous = try XCTUnwrap(UserDefaults(suiteName: name))
+        let shared = try XCTUnwrap(UserDefaults(suiteName: name + "-shared"))
+        defer {
+            previous.removePersistentDomain(forName: name)
+            shared.removePersistentDomain(forName: name + "-shared")
+        }
+        previous.set("Dark", forKey: "appearance")
+        previous.set("Paper", forKey: "readerPage")
+        KeepAppearance.migrate(from: previous, to: shared)
+        XCTAssertEqual(shared.string(forKey: "palette"), Palette.paper.rawValue)
+        XCTAssertEqual(shared.string(forKey: "appearance"), "Dark")
+
+        shared.set(Palette.atlantic.rawValue, forKey: "palette")
+        shared.set("System", forKey: "appearance")
+        KeepAppearance.migrate(from: previous, to: shared)
+        XCTAssertEqual(shared.string(forKey: "palette"), Palette.atlantic.rawValue)
+        XCTAssertEqual(shared.string(forKey: "appearance"), "System")
+
+        previous.set("Plain", forKey: "readerPage")
+        KeepAppearance.migrate(from: previous, to: previous)
+        XCTAssertEqual(previous.string(forKey: "palette"), Palette.graphite.rawValue)
+    }
+
+    func testPaletteColorsKeepTextLegibleInBothModes() {
+        func luminance(_ color: Color) -> Double {
+            let value = color.resolve(in: EnvironmentValues())
+            return 0.2126 * Double(value.linearRed) + 0.7152 * Double(value.linearGreen) + 0.0722 * Double(value.linearBlue)
+        }
+        for palette in Palette.allCases {
+            for scheme in [ColorScheme.light, .dark] {
+                let colors = palette.colors(scheme)
+                let page = luminance(colors.page)
+                for role in [colors.ink, colors.muted, colors.accent, colors.audio] {
+                    let ink = luminance(role)
+                    let contrast = (max(page, ink) + 0.05) / (min(page, ink) + 0.05)
+                    XCTAssertGreaterThanOrEqual(contrast, role == colors.ink ? 10 : 4.5, palette.rawValue)
+                }
+            }
+        }
+    }
+
     private let origin = URL(string: "https://library.example")!
     private let id = "12345678-1234-4234-8234-123456789abc"
     private let article = "22345678-1234-4234-8234-123456789abc"

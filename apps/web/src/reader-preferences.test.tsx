@@ -24,6 +24,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   delete document.documentElement.dataset.style;
+  delete document.documentElement.dataset.palette;
   delete document.documentElement.dataset.typeface;
   delete document.documentElement.dataset.theme;
 });
@@ -65,6 +66,27 @@ describe("reader preferences", () => {
     fireEvent.click(screen.getByRole("button", { name: "sans" }));
     expect(document.documentElement.dataset).toMatchObject({ style: "press", typeface: "sans" });
     expect(localStorage.getItem("url_keep_typeface")).toBe("sans");
+    expect(document.querySelector(".reader-content")).toHaveClass("reader-content-size-l");
+  });
+
+  it("changes only the palette while keeping the reader and its menu open", () => {
+    localStorage.setItem("url_keep_style", "press");
+    localStorage.setItem("url_keep_typeface", "sans");
+    localStorage.setItem("url_keep_reader_text_size", "l");
+    renderReader();
+    const article = screen.getByRole("article");
+    fireEvent.click(screen.getByRole("button", { name: "Reading preferences" }));
+    expect(screen.getByRole("button", { name: "paper" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "plum" }));
+    expect(localStorage.getItem("url_keep_palette")).toBe("plum");
+    expect(document.documentElement.dataset).toMatchObject({
+      palette: "plum",
+      typeface: "sans",
+      style: "press",
+      theme: "light",
+    });
+    expect(screen.getByRole("button", { name: "plum" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("article")).toBe(article);
     expect(document.querySelector(".reader-content")).toHaveClass("reader-content-size-l");
   });
 

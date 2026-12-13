@@ -11,6 +11,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { sanitizeArticleHtml } from "./article-sanitize";
 import { ReaderDockContext } from "./audio/dock";
 import type { OfflineArticle } from "./offline/db";
+import { PalettePicker } from "./PalettePicker";
 import { useReadingPosition } from "./reading-position";
 import { TransitionHold, useTransitionHold } from "./screen-transition";
 import { API_ORIGIN, useAuth, useOffline } from "./session";
@@ -282,6 +283,7 @@ export function ReaderDocument({
                   </button>
                 </span>
                 <TypefacePicker />
+                <PalettePicker />
               </span>
             ) : null}
           </span>

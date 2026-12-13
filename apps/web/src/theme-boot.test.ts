@@ -17,13 +17,19 @@ beforeEach(() => {
 
 afterEach(() => {
   delete root.dataset.theme;
+  delete root.dataset.palette;
   delete root.dataset.style;
   delete root.dataset.typeface;
 });
 
 it("starts in the classic style with light bars when nothing is saved", () => {
   new Function(boot)();
-  expect(root.dataset).toMatchObject({ theme: "light", style: "classic", typeface: "mono" });
+  expect(root.dataset).toMatchObject({
+    theme: "light",
+    style: "classic",
+    typeface: "mono",
+    palette: "graphite",
+  });
   expect(bars()).toEqual(["#fafaf9", "#fafaf9"]);
 });
 
@@ -31,15 +37,38 @@ it("gives a saved style its own typeface, as the app will, and colors the bars t
   localStorage.setItem("url_keep_theme", "dark");
   localStorage.setItem("url_keep_style", "press");
   new Function(boot)();
-  expect(root.dataset).toMatchObject({ theme: "dark", style: "press", typeface: "serif" });
-  expect(bars()).toEqual(["#24262b", "#24262b"]);
+  expect(root.dataset).toMatchObject({
+    theme: "dark",
+    style: "press",
+    typeface: "serif",
+    palette: "paper",
+  });
+  expect(bars()).toEqual(["#292724", "#292724"]);
+});
+
+it("paints both browser bars with the selected palette in either mode before React starts", () => {
+  const css = readFileSync(resolve("src/styles.css"), "utf8");
+  for (const name of ["graphite", "paper", "sage", "atlantic", "plum"]) {
+    const rule = css.split(`[data-palette="${name}"] {`)[1].split("}")[0];
+    const colors = rule.match(/--bg: light-dark\((#\w+), (#\w+)\)/)!;
+    for (const mode of ["light", "dark"]) {
+      localStorage.setItem("url_keep_style", "press");
+      localStorage.setItem("url_keep_palette", name);
+      localStorage.setItem("url_keep_theme", mode);
+      new Function(boot)();
+      expect(root.dataset).toMatchObject({ palette: name, style: "press", theme: mode });
+      const page = colors[mode === "light" ? 1 : 2];
+      expect(bars()).toEqual([page, page]);
+    }
+  }
 });
 
 it("keeps a typeface chosen apart from the style and ignores values it does not know", () => {
   localStorage.setItem("url_keep_style", "calm");
+  localStorage.setItem("url_keep_palette", "constructor");
   localStorage.setItem("url_keep_typeface", "mono");
   new Function(boot)();
-  expect(root.dataset).toMatchObject({ style: "calm", typeface: "mono" });
+  expect(root.dataset).toMatchObject({ style: "calm", typeface: "mono", palette: "sage" });
 
   localStorage.setItem("url_keep_style", "other");
   localStorage.setItem("url_keep_typeface", "other");

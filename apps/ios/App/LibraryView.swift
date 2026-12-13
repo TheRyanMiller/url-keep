@@ -31,10 +31,16 @@ struct LibraryView: View {
     @AppStorage("readerLinkNoticeSeen") private var readerLinkNoticeSeen = false
     @FocusState private var focused: Bool
     @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.pageColors) private var colors
+    @AppStorage("readingStyle") private var style = ReadingStyle.press
+    @AppStorage("typeface") private var typeface = "Serif"
 
     var body: some View {
         NavigationStack(path: $path) {
             content
+                .background(colors.page.ignoresSafeArea())
+                .foregroundStyle(colors.ink, colors.muted)
                 .toolbar(.hidden, for: .navigationBar)
                 .navigationDestination(for: String.self) { id in
                     if let entry = library.entries.first(where: { $0.id == id }) {
@@ -47,7 +53,7 @@ struct LibraryView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let current = library.player.entry, path.last != current.id {
-                miniPlayer(current)
+                miniPlayer(current).tint(colors.audio)
             }
         }
         .sheet(item: $sheet) { sheet in
@@ -57,7 +63,9 @@ struct LibraryView: View {
                 case .add: EditView(library: library, entry: nil)
                 case .rename(let entry): EditView(library: library, entry: entry)
                 }
-            }.presentationDragIndicator(.visible)
+            }
+            .preferredColorScheme(scheme)
+            .presentationDragIndicator(.visible)
         }
         .alert("Delete this save?", isPresented: .init(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                presenting: deleting) { entry in
@@ -124,7 +132,9 @@ struct LibraryView: View {
                         Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
                             .accessibilityLabel("Clear search")
                     }
-                }.padding(12).border(.secondary).padding(.horizontal, 20).padding(.vertical, 6)
+                }.padding(12)
+                    .overlay(RoundedRectangle(cornerRadius: style.radius).stroke(colors.muted))
+                    .padding(.horizontal, 20).padding(.vertical, 6)
             }
             HStack(spacing: 20) {
                 tab(.all, matches.count)
@@ -143,13 +153,13 @@ struct LibraryView: View {
                     Spacer()
                     Button("Retry") { Task { await library.refresh(retryDownloads: true) } }.underline()
                 }.font(.caption.monospaced()).padding(.horizontal, 20).frame(minHeight: 44)
-                    .background(Color(uiColor: .secondarySystemBackground))
+                    .background(colors.panel)
             } else if let notice = library.notice {
                 Text(notice).font(.footnote.monospaced()).frame(maxWidth: .infinity).padding(12)
-                    .background(Color(uiColor: .secondarySystemBackground))
+                    .background(colors.panel)
             } else if library.waiting > 0 {
                 Text("\(library.waiting) waiting to send").font(.footnote.monospaced()).frame(maxWidth: .infinity)
-                    .padding(12).background(Color(uiColor: .secondarySystemBackground))
+                    .padding(12).background(colors.panel)
             }
             if library.snapshot == nil && library.syncProblem == nil {
                 Spacer()
@@ -165,6 +175,8 @@ struct LibraryView: View {
                             else { path.append(entry.id) }
                         } label: {
                             LibraryRow(entry: entry, library: library)
+                                .fontDesign(ReadingStyle.design(typeface))
+                                .foregroundStyle(colors.ink, colors.muted)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
                         }
@@ -175,19 +187,22 @@ struct LibraryView: View {
                             icon("ellipsis").foregroundStyle(.secondary)
                         }.accessibilityLabel("Actions for \(entry.title)")
                     }
-                    .listRowInsets(EdgeInsets(top: 16, leading: 20, bottom: 16, trailing: 10))
+                    .listRowBackground(colors.page)
+                    .listRowInsets(EdgeInsets(top: rowPadding, leading: 20, bottom: rowPadding, trailing: 10))
                     .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button { deleting = entry } label: { Label("Delete", systemImage: "trash") }.tint(.red)
                         Button { sheet = .rename(entry) } label: { Label("Rename", systemImage: "pencil") }.tint(.gray)
                     }
                 }
-                .listStyle(.plain).scrollDismissesKeyboard(.immediately)
+                .listStyle(.plain).scrollContentBackground(.hidden).scrollDismissesKeyboard(.immediately)
                 .refreshable { await library.refresh(retryDownloads: true) }
                 .id(shelf)
             }
         }
     }
+
+    private var rowPadding: CGFloat { style == .calm ? 20 : 16 }
 
     private func icon(_ name: String) -> some View {
         Image(systemName: name).font(.system(size: 19, weight: .regular)).frame(width: 44, height: 44)
@@ -197,12 +212,15 @@ struct LibraryView: View {
     private func tab(_ tab: Shelf, _ count: Int) -> some View {
         Button { shelf = tab } label: {
             HStack(spacing: 6) {
-                Text(tab.rawValue).fontWeight(tab == shelf ? .semibold : .regular)
+                Text(style == .press ? tab.rawValue.uppercased() : tab.rawValue)
+                    .fontWeight(tab == shelf ? .semibold : .regular)
                 Text("\(count)").foregroundStyle(.secondary)
             }
-            .font(.footnote.monospaced()).lineLimit(1).minimumScaleFactor(0.7)
-            .frame(minHeight: 46).foregroundStyle(tab == shelf ? .primary : .secondary)
-            .overlay(alignment: .bottom) { if tab == shelf { Rectangle().frame(height: 2) } }
+            .font(style == .classic ? .footnote.monospaced() : .footnote).lineLimit(1).minimumScaleFactor(0.7)
+            .frame(minHeight: 46).foregroundStyle(tab == shelf ? colors.accent : colors.muted)
+            .overlay(alignment: .bottom) {
+                if tab == shelf { Rectangle().fill(colors.accent).frame(height: style == .calm ? 3 : 2) }
+            }
         }.accessibilityAddTraits(tab == shelf ? .isSelected : [])
     }
 
