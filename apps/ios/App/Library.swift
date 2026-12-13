@@ -32,10 +32,14 @@ final class Library {
     }
     var notice: String?
     var issue: String?
-    // Saves shared while offline that haven't reached the server yet.
-    private(set) var waiting = 0
-    private let outbox: Outbox?
-    private let fetch: KeepClient.Transport
+    // This account's saves that haven't reached the server, including any held for a decision.
+    private(set) var unsent = [QueuedSave]()
+    var waiting: Int { unsent.count }
+    let outbox: Outbox?
+    // A photo's response, then its bytes as they arrive.
+    typealias PhotoTransport = (URLRequest) async throws -> (URLSession.AsyncBytes, URLResponse)
+    static let photoLimit = 12_000_000
+    private let fetch: PhotoTransport
     // Parsed copies of recently read or listed articles, so they open complete.
     @ObservationIgnored private var layouts = [String: [ArticleBlock]]()
     @ObservationIgnored private var layoutOrder = [String]()
@@ -53,12 +57,12 @@ final class Library {
     var capabilities: Instance.Capabilities { snapshot?.capabilities ?? api.session.instance.capabilities }
 
     init(_ session: Session, client: KeepClient? = nil, root: URL = LibraryFiles.root, outbox: Outbox? = .shared,
-         photos: KeepClient.Transport? = nil) {
+         photos: PhotoTransport? = nil) {
         api = LibraryAPI(session, client: client)
         files = LibraryFiles(id: session.libraryID, root: root)
         videos = VideoLibrary(api: api, root: root)
         self.outbox = outbox
-        fetch = photos ?? { try await Library.photoSession.data(for: $0) }
+        fetch = photos ?? { try await Library.photoSession.bytes(for: $0) }
         policy = DownloadPolicy(rawValue: UserDefaults.standard.string(forKey: "downloads") ?? "") ?? .recent
     }
 
@@ -113,7 +117,7 @@ final class Library {
         }
         repeat {
             again = false
-            await sendWaiting()
+            await checkOutbox()
             do {
                 let next = try await api.sync(after: snapshot)
                 guard !closed else { return }
@@ -137,6 +141,9 @@ final class Library {
                 let reconnected = syncProblem != nil
                 syncProblem = nil
                 if next != nil || !downloading { download(retry: reconnected) }
+                // The server has just answered as the one this session signed in to, so unsent
+                // saves can go. Another pass shows what arrived.
+                if await sendWaiting() { again = true }
             } catch KeepError.signIn {
                 expired = true
             } catch KeepError.limited {
@@ -150,14 +157,17 @@ final class Library {
         } while again && !closed && !expired && !Task.isCancelled
     }
 
-    private func sendWaiting() async {
+    func checkOutbox() async {
         guard let outbox else { return }
-        let result = await outbox.deliver(as: api.session, client: api.client)
-        guard !closed else { return }
-        waiting = result.waiting
-        if let title = result.refused.first {
-            notice = result.refused.count == 1 ? "Couldn’t save “\(title)”" : "Couldn’t save \(result.refused.count) links"
-        }
+        let items = await outbox.items(for: api.session)
+        if !closed, items != unsent { unsent = items }
+    }
+
+    private func sendWaiting() async -> Bool {
+        guard let outbox, !closed, unsent.contains(where: { $0.held == nil }) else { return false }
+        let sent = await outbox.deliver(as: api.session, client: api.client)
+        await checkOutbox()
+        return sent > 0
     }
 
     func report(_ error: Error) {
@@ -255,14 +265,33 @@ final class Library {
         var request = URLRequest(url: url, timeoutInterval: 30)
         request.allowsConstrainedNetworkAccess = !prefetch
         request.setValue("image/*", forHTTPHeaderField: "Accept")
-        let (data, response) = try await fetch(request)
+        let (bytes, response) = try await fetch(request)
+        let data = try await Self.read(bytes, response, limit: Self.photoLimit)
         try Task.checkCancellation()
-        guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 12_000_000,
-              let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0 else {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0 else {
             throw KeepError.unavailable
         }
         if articles.contains(article) { try? await files.savePhoto(data, url: url, article: article) }
         return data
+    }
+
+    // Takes a photo as it arrives and stops the transfer once it is larger than the phone keeps,
+    // so an oversized file is never held in memory whole.
+    nonisolated static func read(_ bytes: URLSession.AsyncBytes, _ response: URLResponse, limit: Int) async throws -> Data {
+        guard (response as? HTTPURLResponse)?.statusCode == 200, response.expectedContentLength <= Int64(limit) else {
+            bytes.task.cancel()
+            throw KeepError.unavailable
+        }
+        var photo = [UInt8]()
+        photo.reserveCapacity(max(0, Int(response.expectedContentLength)))
+        for try await byte in bytes {
+            guard photo.count < limit else {
+                bytes.task.cancel()
+                throw KeepError.unavailable
+            }
+            photo.append(byte)
+        }
+        return Data(photo)
     }
 
     private enum PhotoPass { case done, paused, offline }

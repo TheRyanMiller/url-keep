@@ -56,21 +56,34 @@ export function migrateVideos(db: Database) {
 }
 
 const day = 86400000;
-async function metadata(url: string, request: typeof fetch, signal: AbortSignal) {
+// How long to wait before each retry of a failed lookup. After the last one, stop asking.
+const RETRY_AFTER = [60_000, 600_000, 3600_000, day];
+
+type Found = { title: string; channel: string | null; image: string | null };
+
+// null: this link has no provider to ask. "gone": the provider no longer shows the video.
+async function metadata(
+  url: string,
+  request: typeof fetch,
+  signal: AbortSignal,
+): Promise<Found | "gone" | null> {
   const video = videoInfo(url);
-  if (!video || video.provider === "file") return;
+  const identity = videoIdentity(url);
+  if (!video || !identity) return null;
   const endpoint = {
     youtube: "https://www.youtube.com/oembed",
     vimeo: "https://vimeo.com/api/oembed.json",
     loom: "https://www.loom.com/v1/oembed",
+    file: null,
   }[video.provider];
+  if (!endpoint) return null;
   const target = new URL(endpoint);
-  target.searchParams.set("url", videoIdentity(url) ?? "https://www.loom.com/share/" + video.id);
+  target.searchParams.set("url", identity);
   target.searchParams.set("format", "json");
   const response = await request(target, { signal, redirect: "error" });
   if (!response.ok || !response.body) {
     await response.body?.cancel();
-    if (response.status === 404 || response.status === 403) return;
+    if (response.status === 404 || response.status === 403) return "gone";
     throw new Error("Provider unavailable");
   }
   const reader = response.body.getReader();
@@ -90,7 +103,7 @@ async function metadata(url: string, request: typeof fetch, signal: AbortSignal)
   const clean = (s: unknown, n: number) =>
     typeof s === "string" ? s.trim().slice(0, n) || null : null;
   const title = clean(data.title, 300);
-  if (!title) return;
+  if (!title) throw new Error("No title");
   const image = clean(data.thumbnail_url, 2048);
   const thumbnail = image && URL.canParse(image) ? new URL(image) : null;
   return {
@@ -107,6 +120,9 @@ async function metadata(url: string, request: typeof fetch, signal: AbortSignal)
   };
 }
 
+// Looks up one due video. The channel and thumbnail are the provider's: they are kept for 30
+// days and refreshed before then, and dropped once the provider stops confirming them. The title
+// is part of the save and stays.
 export async function enrichVideo(db: Database, request: typeof fetch, signal: AbortSignal) {
   const row = db.get<{ id: string; url: string; attempts: number; expires_at: number | null }>(
     `
@@ -116,56 +132,52 @@ export async function enrichVideo(db: Database, request: typeof fetch, signal: A
   );
   if (!row) return;
   const now = Date.now();
-  if (row.expires_at && row.expires_at <= now) {
-    db.run(
-      `UPDATE bookmarks SET title=CASE WHEN title_source='user' THEN title ELSE ? END,
-      title_source=CASE WHEN title_source='user' THEN 'user' ELSE 'fallback' END,
-      image_url=NULL,site_name=NULL WHERE id=?`,
-      deriveFallbackTitle(row.url),
-      row.id,
-    );
-    db.run("UPDATE video_metadata SET expires_at=NULL WHERE bookmark_id=?", row.id);
+  // Only what a lookup filled in has an expiry. What the save itself carried is not touched.
+  const forget = () => {
+    db.run("UPDATE bookmarks SET image_url=NULL,site_name=NULL WHERE id=?", row.id);
+  };
+  const stop = () => {
+    db.run("DELETE FROM video_metadata WHERE bookmark_id=?", row.id);
+  };
+  let expires = row.expires_at;
+  if (expires && expires <= now) {
+    forget();
+    expires = null;
   }
-  let next = now + day;
-  let attempts = 0;
+  let found: Found | "gone" | null;
   try {
-    const result = await metadata(
-      row.url,
-      request,
-      AbortSignal.any([signal, AbortSignal.timeout(6000)]),
-    );
-    if (result) {
-      db.transaction(() => {
-        db.run(
-          `UPDATE bookmarks SET title=CASE WHEN title_source='user' THEN title ELSE ? END,
-          title_source=CASE WHEN title_source='user' THEN 'user' ELSE 'client' END,
-          image_url=coalesce(?,image_url),site_name=coalesce(?,site_name) WHERE id=? AND bucket='videos'`,
-          result.title,
-          result.image,
-          result.channel,
-          row.id,
-        );
-        db.run(
-          "UPDATE video_metadata SET expires_at=? WHERE bookmark_id=?",
-          now + 30 * day,
-          row.id,
-        );
-      });
-      next = now + 28 * day;
-    } else if (!videoInfo(row.url) || videoInfo(row.url)?.provider === "file") {
-      db.run("DELETE FROM video_metadata WHERE bookmark_id=?", row.id);
-      return;
-    }
+    found = await metadata(row.url, request, AbortSignal.any([signal, AbortSignal.timeout(6000)]));
   } catch {
     if (signal.aborted) return;
-    attempts = Math.min(row.attempts + 1, 4);
-    next = now + [60_000, 600_000, 3600_000, day][attempts - 1];
+    const wait = RETRY_AFTER[row.attempts];
+    // Out of retries. What is still held lapses on schedule, with one more round of tries then.
+    if (wait === undefined && !expires) return stop();
+    db.run(
+      "UPDATE video_metadata SET next_at=?,expires_at=?,attempts=? WHERE bookmark_id=?",
+      wait === undefined ? expires : Math.min(now + wait, expires ?? Infinity),
+      expires,
+      wait === undefined ? 0 : row.attempts + 1,
+      row.id,
+    );
+    return;
   }
-  db.run(
-    "UPDATE video_metadata SET next_at=min(?,coalesce(expires_at,?)),attempts=? WHERE bookmark_id=?",
-    next,
-    next,
-    attempts,
-    row.id,
-  );
+  if (found === "gone" && expires) forget();
+  if (found === null || found === "gone") return stop();
+  db.transaction(() => {
+    db.run(
+      `UPDATE bookmarks SET title=CASE WHEN title_source='user' THEN title ELSE ? END,
+      title_source=CASE WHEN title_source='user' THEN 'user' ELSE 'client' END,
+      image_url=coalesce(?,image_url),site_name=coalesce(?,site_name) WHERE id=? AND bucket='videos'`,
+      found.title,
+      found.image,
+      found.channel,
+      row.id,
+    );
+    db.run(
+      "UPDATE video_metadata SET next_at=?,expires_at=?,attempts=0 WHERE bookmark_id=?",
+      now + 28 * day,
+      now + 30 * day,
+      row.id,
+    );
+  });
 }

@@ -384,6 +384,11 @@ describe("api", () => {
     expect(store.db.get("SELECT 1 FROM narration_cleanup_jobs")).toBeTruthy();
     const improved = await upload(full, replacement.item.article!.id);
     expect(improved.outcome).toBe("captured");
+    // A retry of the save that already landed is not a conflict. An older page is.
+    expect((await upload(full)).outcome).toBe("unchanged");
+    expect((await upload(full, base)).outcome).toBe("unchanged");
+    expect((await upload(full + "Older")).outcome).toBe("stale");
+    expect(store.getArticleContentByBookmarkId(user.id, id)?.id).toBe(improved.item.article!.id);
     expect((await upload(teaser, base, proof)).outcome).toBe("stale");
     expect((await upload(teaser, improved.item.article!.id, proof)).outcome).toBe("stale");
     const concurrent = await Promise.all(
@@ -631,7 +636,7 @@ describe("api", () => {
     ).toBe(false);
   });
 
-  it("labels a paywall teaser as a preview and keeps it from replacing a full copy or publishing", async () => {
+  it("labels a paywall teaser as a possible preview, lets it be published and never lets one quietly replace a full copy", async () => {
     const { token } = await login();
     const headers = { Authorization: `Bearer ${token}` };
     const id = (await createBookmark(token, "https://example.com/paid")).item.bookmark.id;
@@ -644,13 +649,13 @@ describe("api", () => {
     const lead = "The harbor ferry schedule changed again this week. ".repeat(4);
     const teaser = await json<BookmarkMutationResponse>(await capture(`${lead} Subscribe to continue reading.`));
     expect(teaser.item.article).toMatchObject({ status: "complete", preview: true });
-    const refused = await request(`http://localhost/bookmarks/${id}/share`, {
+    // The label is a guess, so publishing stays the owner's call.
+    const published = await request(`http://localhost/bookmarks/${id}/share`, {
       method: "PUT",
       headers,
       body: JSON.stringify({ article_id: teaser.item.article!.id }),
     });
-    expect(refused.status).toBe(409);
-    expect((await json<{ error: { code: string } }>(refused)).error.code).toBe("preview_only");
+    expect(published.status).toBe(200);
 
     const full = await json<BookmarkMutationResponse>(
       await capture("The whole story about the ferry schedule. ".repeat(40), teaser.item.article!.id),

@@ -1,22 +1,19 @@
 import { useSyncExternalStore } from "react";
 
+// Each style and the typeface it comes with.
 export const styles = { classic: "mono", press: "serif", calm: "sans" } as const;
 export type Style = keyof typeof styles;
 export type Typeface = (typeof styles)[Style];
 export const palettes = ["graphite", "paper", "sage", "atlantic", "plum"] as const;
 export type Palette = (typeof palettes)[number];
-const originalPalette: Record<Style, Palette> = {
-  classic: "graphite",
-  press: "paper",
-  calm: "sage",
-};
 export type ThemePreference = "system" | "light" | "dark";
 
 type Appearance = {
   preference: ThemePreference;
   palette: Palette;
   style: Style;
-  typeface: Typeface;
+  // A face chosen apart from the style. Without one the face follows the style.
+  typeface: Typeface | null;
   compact: boolean;
 };
 
@@ -37,12 +34,11 @@ function read(): Appearance {
     const preset = localStorage.getItem(keys.style);
     const palette = localStorage.getItem(keys.palette);
     const face = localStorage.getItem(keys.typeface);
-    const style = preset === "press" || preset === "calm" ? preset : "classic";
     return {
       preference: mode === "light" || mode === "dark" ? mode : "system",
-      palette: palettes.find((name) => name === palette) ?? originalPalette[style],
-      style,
-      typeface: face === "mono" || face === "serif" || face === "sans" ? face : styles[style],
+      palette: palettes.find((name) => name === palette) ?? "graphite",
+      style: preset === "press" || preset === "calm" ? preset : "classic",
+      typeface: face === "mono" || face === "serif" || face === "sans" ? face : null,
       compact: localStorage.getItem(keys.compact) === "true",
     };
   } catch {
@@ -50,7 +46,7 @@ function read(): Appearance {
       preference: "system",
       palette: "graphite",
       style: "classic",
-      typeface: "mono",
+      typeface: null,
       compact: false,
     };
   }
@@ -70,7 +66,7 @@ function apply(choice: Appearance) {
   root.dataset.theme = current.theme;
   root.dataset.palette = current.palette;
   root.dataset.style = current.style;
-  root.dataset.typeface = current.typeface;
+  root.dataset.typeface = current.typeface ?? styles[current.style];
   // The browser's own bars take the page color, whichever scheme the system reports.
   const page = getComputedStyle(root).backgroundColor;
   for (const bar of document.querySelectorAll('meta[name="theme-color"]')) {
@@ -82,7 +78,9 @@ function apply(choice: Appearance) {
 function update(changes: Partial<Appearance>) {
   try {
     for (const field of Object.keys(changes) as (keyof Appearance)[]) {
-      localStorage.setItem(keys[field], String(changes[field]));
+      const value = changes[field];
+      if (value === null) localStorage.removeItem(keys[field]);
+      else localStorage.setItem(keys[field], String(value));
     }
   } catch {
     // Keep the change in memory even when storage is disabled.
@@ -119,10 +117,8 @@ export function useTheme() {
     ...appearance,
     setPreference: (preference: ThemePreference) => update({ preference }),
     setPalette: (palette: Palette) => update({ palette }),
-    // Save the legacy palette before changing the style it was inferred from.
-    setStyle: (style: Style) =>
-      update({ palette: current.palette, style, typeface: styles[style] }),
-    setTypeface: (typeface: Typeface) => update({ typeface }),
+    setStyle: (style: Style) => update({ style }),
+    setTypeface: (typeface: Typeface | null) => update({ typeface }),
     setCompact: (compact: boolean) => update({ compact }),
   };
 }

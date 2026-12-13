@@ -1,8 +1,4 @@
-import {
-  videoInfo,
-  toReadableBookmarkUrl,
-  type Bookmark,
-} from "@url-keep/shared";
+import { toReadableBookmarkUrl, type Bookmark } from "@url-keep/shared";
 
 export type BookmarkDestination =
   | { kind: "reader" | "watch"; href: string }
@@ -14,7 +10,8 @@ export function resolveBookmarkDestination(
   online: boolean,
   availableOffline: boolean,
 ): BookmarkDestination {
-  if (bookmark.bucket === "videos" && videoInfo(bookmark.url) && (online || availableOffline)) {
+  // The server names the videos this app can play. Any other video opens at its source.
+  if (bookmark.video && (online || availableOffline)) {
     return { kind: "watch", href: `/watch/${bookmark.id}` };
   }
   if (

@@ -699,7 +699,8 @@ export function runCapturedPageExtraction(options: {
   const { store, bookmark: saved, base, approval } = options;
   const existing = store.getArticleContentByBookmarkId(saved.userId, saved.id);
   const current = existing?.extractionStatus === "complete" ? existing : null;
-  if (base !== current?.id || (approval && !current)) return { outcome: "stale" } as const;
+  // The client is working from a copy that no longer exists.
+  if (!current && (base !== undefined || approval)) return { outcome: "stale" } as const;
   let snapshot: ExtractedSnapshot;
   try {
     snapshot = extractReadableSnapshot({ documentHtml: options.documentHtml, baseUrl: saved.url });
@@ -710,13 +711,15 @@ export function runCapturedPageExtraction(options: {
     return { outcome: "failed_pending" } as const;
   }
   if (current) {
+    // A retry of a save that already landed is not a conflict, whatever the client last saw.
+    if (current.contentHtml === snapshot.contentHtml) return { outcome: "unchanged" } as const;
+    if (base !== current.id) return { outcome: "stale" } as const;
     // Only the exact reviewed snapshot can replace this particular generation.
     const proof = () =>
       createHmac("sha256", options.secret)
         .update(JSON.stringify(["replace", saved.userId, saved.id, current.id, snapshot]))
         .digest("hex");
     if (approval && approval !== proof()) return { outcome: "stale" } as const;
-    if (current.contentHtml === snapshot.contentHtml) return { outcome: "unchanged" } as const;
     const shorter = !approval && shorterCopy(current, snapshot);
     if (shorter) return { outcome: "review", review: { ...shorter, approval: proof() } } as const;
   }

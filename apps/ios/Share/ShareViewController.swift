@@ -58,7 +58,7 @@ private struct SaveView: View {
                     }.underline().frame(minHeight: 44)
                 }
             } else if case let .review(review) = outcome {
-                Text("New copy is shorter").font(.headline.monospaced())
+                Text("Review new copy").font(.headline.monospaced())
                 Text("\(review.candidate.text.utf16.count) characters · saved \(review.candidate.saved_chars)")
                     .font(.caption.monospaced()).foregroundStyle(.secondary)
                 ScrollView {
@@ -70,7 +70,7 @@ private struct SaveView: View {
                     Button("Keep original") { close() }.buttonStyle(.borderedProminent).tint(colors.accent)
                         .foregroundStyle(colors.page)
                     Spacer()
-                    Button("Replace", role: .destructive) {
+                    Button("Use new copy", role: .destructive) {
                         replacement = review
                         outcome = nil
                         attempt += 1
@@ -125,15 +125,16 @@ private struct SaveView: View {
             } catch KeepError.signIn {
                 if try SessionStore.read()?.token == session.token { try SessionStore.clear() }
                 throw KeepError.signIn
-            } catch where replacement == nil && Outbox.later(error) {
+            } catch where Outbox.later(error) {
                 // Keep the page on the phone. The app sends it once the server can be reached.
                 guard let outbox = Outbox.shared else { throw error }
                 try outbox.add(page, for: session)
                 outcome = .waiting
             }
-            // The link arrived but the page didn't: the app sends the page again later.
-            if outcome == .unconfirmed, replacement == nil, page.html != nil, let outbox = Outbox.shared,
-               (try? outbox.add(page, for: session)) != nil {
+            // The bookmark arrived but the page didn't. The app finishes the save against the
+            // copy the bookmark had just now, so a copy that arrives in between is never replaced.
+            if case let .unconfirmed(bookmark, base) = outcome, let outbox = Outbox.shared,
+               (try? outbox.add(page, for: session, bookmark: bookmark, base: base)) != nil {
                 outcome = .waiting
             }
             UIAccessibility.post(notification: .announcement, argument: outcome?.message)

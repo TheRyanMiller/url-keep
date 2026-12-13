@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { videoInfo } from "@url-keep/shared";
 import { testDatabase } from "./test-database";
 import { saveBookmark } from "./save";
-import { normalizeUrl } from "./utils";
+import { bookmarkToApi, normalizeUrl } from "./utils";
 import { enrichVideo, migrateVideos } from "./video-metadata";
 
 const id = "AbCdef_-123";
@@ -72,14 +72,97 @@ it("consolidates old saves without losing titles or mixing accounts", () => {
     expect(store.listManifest(user, { limit: 100 }).items).toHaveLength(1);
   }
 });
-it("retries metadata failures without dropping the original link", async () => {
+const lookup = (store: ReturnType<typeof testDatabase>, response: () => Response) => {
+  const get = vi.fn(async () => response());
+  return { get, run: () => enrichVideo(store.db, get, new AbortController().signal) };
+};
+const found = () =>
+  Response.json({
+    title: "Public video",
+    author_name: "Channel",
+    thumbnail_url: "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg",
+  });
+const due = (store: ReturnType<typeof testDatabase>) =>
+  store.db.run("UPDATE video_metadata SET next_at=0");
+
+it("gives up on a failing provider after four retries and keeps the original link", async () => {
   const store = testDatabase();
   saveBookmark(store, "user-1", { url: short, saved_via: "ios_share" });
-  await enrichVideo(
-    store.db,
-    async () => new Response(null, { status: 503 }),
-    new AbortController().signal,
-  );
+  const { get, run } = lookup(store, () => new Response(null, { status: 503 }));
+  await run();
   expect(store.db.get("SELECT attempts FROM video_metadata")).toEqual({ attempts: 1 });
+  for (let i = 0; i < 6; i++) {
+    due(store);
+    await run();
+  }
+  expect(get).toHaveBeenCalledTimes(5);
+  expect(store.db.all("SELECT * FROM video_metadata")).toEqual([]);
   expect(store.getBookmarkByNormalizedUrl("user-1", watch)?.url).toBe(short);
+});
+
+it("stops asking about a video the provider no longer shows", async () => {
+  const store = testDatabase();
+  saveBookmark(store, "user-1", {
+    url: watch,
+    title: "Saved title",
+    site_name: "From the page",
+    saved_via: "extension",
+  });
+  const { get, run } = lookup(store, () => new Response(null, { status: 404 }));
+  await run();
+  await run();
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(store.db.all("SELECT * FROM video_metadata")).toEqual([]);
+  // Nothing came from the provider, so nothing of the save is taken away.
+  expect(store.getBookmarkByNormalizedUrl("user-1", watch)).toMatchObject({
+    title: "Saved title",
+    siteName: "From the page",
+  });
+});
+
+it("keeps the title when the provider's thumbnail and channel expire", async () => {
+  const store = testDatabase();
+  saveBookmark(store, "user-1", { url: watch, saved_via: "web" });
+  await lookup(store, found).run();
+  store.db.run("UPDATE video_metadata SET next_at=0,expires_at=1");
+  await lookup(store, () => new Response(null, { status: 503 })).run();
+  expect(store.getBookmarkByNormalizedUrl("user-1", watch)).toMatchObject({
+    title: "Public video",
+    siteName: null,
+    imageUrl: null,
+  });
+  // A removed video loses the provider's fields at once and is never asked about again.
+  due(store);
+  await lookup(store, found).run();
+  store.db.run("UPDATE video_metadata SET next_at=0");
+  await lookup(store, () => new Response(null, { status: 404 })).run();
+  expect(store.getBookmarkByNormalizedUrl("user-1", watch)).toMatchObject({
+    title: "Public video",
+    siteName: null,
+    imageUrl: null,
+  });
+  expect(store.db.all("SELECT * FROM video_metadata")).toEqual([]);
+});
+
+it("saves one Loom video per share and asks nothing about a link it cannot play", async () => {
+  const store = testDatabase();
+  const loom = "https://www.loom.com/share/0123456789abcdef0123456789abcdef";
+  for (const url of [loom, loom + "?sid=another-viewer", "https://loom.com/share/0123456789abcdef0123456789abcdef"])
+    saveBookmark(store, "user-1", { url, saved_via: "web" });
+  const { bookmark } = saveBookmark(store, "user-1", {
+    url: "https://vimeo.com/123456789/abcdef0123",
+    saved_via: "web",
+  }) as { bookmark: { bucket: string; id: string } };
+  expect(store.listManifest("user-1", { limit: 100 }).items).toHaveLength(2);
+  // A private Vimeo link is still a video, with nothing to extract and nothing to look up.
+  expect(bookmark.bucket).toBe("videos");
+  expect(store.db.all("SELECT * FROM extraction_jobs")).toEqual([]);
+  expect(bookmarkToApi(store.getBookmarkById("user-1", bookmark.id)!, null).video).toBeUndefined();
+  const { get, run } = lookup(store, found);
+  await run();
+  await run();
+  await run();
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(String(get.mock.lastCall)).toContain(encodeURIComponent(loom));
+  expect(store.db.all("SELECT * FROM video_metadata")).toHaveLength(1);
 });

@@ -82,12 +82,12 @@ it("keeps another tab's file index when changing the limit", () => {
   const tab = new VideoFiles({} as UrlKeepClient, vi.fn());
   localStorage.setItem(
     "url_keep_video:alice",
-    JSON.stringify({ copies: [{ id: "x", size: GB }], quality: 480 }),
+    JSON.stringify({ copies: [{ id: "x", size: GB }], confirmed: true }),
   );
   tab.configure({ limit: GB });
   expect(tab.has("x")).toBe(true);
   expect(tab.used).toBe(GB);
-  expect(tab.quality).toBe(480);
+  expect(tab.confirmed).toBe(true);
 });
 
 it("drops deleted saves even when a checkpoint is waiting for a connection", async () => {

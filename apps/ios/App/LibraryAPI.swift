@@ -15,7 +15,7 @@ struct Entry: Codable, Identifiable {
         let created_at: String
         let extraction_status: String?
         // The live reader link, when this save is shared.
-        var share_url: URL? = nil
+        let share_url: URL?
         var site_name: String? = nil
         var image_url: String? = nil
         var video: Video? = nil
@@ -28,8 +28,8 @@ struct Entry: Codable, Identifiable {
         let word_count: Int
         let author: String?
         let published_date: String?
-        // The copy stops where the site's paywall or sign-up prompt began.
-        var preview: Bool? = nil
+        // The copy may stop where the site's paywall or sign-up prompt began.
+        let preview: Bool
     }
 
     struct Recording: Codable {

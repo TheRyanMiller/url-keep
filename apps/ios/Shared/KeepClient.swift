@@ -54,16 +54,19 @@ struct CaptureReview: Equatable {
 }
 
 enum SaveResult: Equatable {
-    case queued, preserved, link, video, unchanged, failedPending, failedPreserved, unconfirmed, stale, waiting
+    case queued, preserved, link, video, unchanged, failedPending, failedPreserved, stale, waiting
     case captured(minutes: Int?, preview: Bool)
     case review(CaptureReview)
+    // The bookmark is saved but the server couldn't be reached with the page. `base` is the
+    // copy the bookmark had, which is the only one a later try may replace.
+    case unconfirmed(bookmark: String, base: String?)
 
     var message: String {
         switch self {
-        case .captured(_, true): "Saved · preview only"
+        case .captured(_, true): "Saved · possible preview"
         case .captured(let minutes?, _): "Saved · \(minutes) min read"
         case .captured: "Page saved"
-        case .waiting: "Saved on iPhone · sends when online"
+        case .waiting: "Saved on iPhone · Open URL Keep to send"
         case .queued: "Link saved · preparing reader"
         case .preserved: "Kept saved copy"
         case .link: "Link saved"
@@ -73,7 +76,7 @@ enum SaveResult: Equatable {
         case .failedPreserved: "Page capture failed. Kept saved copy."
         case .unconfirmed: "Link saved. Couldn’t confirm page upload."
         case .stale: "The copy changed. Share again to review."
-        case .review: "New copy is shorter"
+        case .review: "Review new copy"
         }
     }
 
@@ -87,14 +90,13 @@ enum SaveResult: Equatable {
 
 enum KeepError: LocalizedError {
     case signIn, credentials, storage, unsupported, server, address, incompatible, limited, invalidCode, changed, invalidRequest
-    case rejectedLink, wrongServer, invalidShare, unavailable, noServer, previewOnly
+    case rejectedLink, wrongServer, invalidShare, unavailable, noServer
 
     var errorDescription: String? {
         switch self {
         case .noServer: "No URL Keep server found at this address. Check it and try again."
         case .wrongServer: "Use the server address shown in URL Keep web settings."
         case .invalidShare: "Couldn’t confirm the reader link. If it’s live, Stop sharing turns it off."
-        case .previewOnly: "Only a preview of this article was saved, so its reader view can’t be shared."
         case .rejectedLink: "The server rejected this link. Try sharing the original webpage."
         case .unavailable: "This saved copy is no longer available. Refresh your library."
         case .address: "Enter an HTTPS server address without a path or credentials."
@@ -119,7 +121,7 @@ private struct Mutation: Decodable {
             let id: String
             let status: String
             let word_count: Int?
-            let preview: Bool?
+            let preview: Bool
         }
         let bookmark: Bookmark
         let article: Article?
@@ -135,6 +137,16 @@ private struct Mutation: Decodable {
     }
     let outcome: Outcome
     let review: CaptureReview.Candidate?
+
+    // How the save ended when the bookmark is all there is to send, or nil with a page to upload.
+    func ended(for page: SharedPage) throws -> SaveResult? {
+        switch outcome {
+        case .link_saved: return item.bookmark.bucket == "videos" ? .video : .link
+        case .preserved: return page.html == nil ? .preserved : nil
+        case .queued: return page.html == nil ? .queued : nil
+        default: throw KeepError.incompatible
+        }
+    }
 }
 
 struct KeepClient {
@@ -264,7 +276,6 @@ struct KeepClient {
         let (data, response) = try await send(request)
         try Task.checkCancellation()
         if allowMissing && Self.reportsMissing(response, data) { return Data() }
-        if Self.status(response) == 409 && Self.errorCode(data) == "preview_only" { throw KeepError.previewOnly }
         do { try Self.validate(response, authenticated: token != nil) }
         catch KeepError.invalidRequest where path == "bookmarks" { throw KeepError.rejectedLink }
         return data
@@ -273,17 +284,12 @@ struct KeepClient {
     // Only a route that exists answers with this error body. A route an older
     // server lacks answers a plain 404, which must still fail.
     private static func reportsMissing(_ response: URLResponse, _ data: Data) -> Bool {
-        status(response) == 404 && errorCode(data) == "not_found"
-    }
-
-    private static func status(_ response: URLResponse) -> Int? { (response as? HTTPURLResponse)?.statusCode }
-
-    private static func errorCode(_ data: Data) -> String? {
         struct Failure: Decodable {
             struct Detail: Decodable { let code: String }
             let error: Detail
         }
-        return (try? JSONDecoder().decode(Failure.self, from: data))?.error.code
+        return (response as? HTTPURLResponse)?.statusCode == 404 &&
+            (try? JSONDecoder().decode(Failure.self, from: data))?.error.code == "not_found"
     }
 
     static func validate(_ response: URLResponse, authenticated: Bool) throws {
@@ -319,49 +325,69 @@ struct KeepClient {
         _ = try await request("auth/logout", method: "POST", token: token)
     }
 
+    // An intentional save: the copy saved now is the one the page may replace.
     func save(_ page: SharedPage, token: String, replacing review: CaptureReview? = nil) async throws -> SaveResult {
         let bookmark: String
         let base: String?
         if let review {
-            bookmark = review.bookmark
-            base = review.base
+            (bookmark, base) = (review.bookmark, review.base)
         } else {
-            var fields = ["url": page.url.absoluteString, "saved_via": "ios_share"]
-            fields["title"] = page.title
-            let data = try await request("bookmarks", method: "POST", token: token, json: fields)
-            let saved = try JSONDecoder().decode(Mutation.self, from: data)
-            switch saved.outcome {
-            case .link_saved: return saved.item.bookmark.bucket == "videos" ? .video : .link
-            case .preserved, .queued: break
-            default: throw KeepError.incompatible
-            }
-            guard page.html != nil else { return saved.outcome == .preserved ? .preserved : .queued }
-            bookmark = saved.item.bookmark.id
-            base = saved.item.completeID
+            let saved = try await find(page, token: token)
+            if let done = try saved.ended(for: page) { return done }
+            (bookmark, base) = (saved.item.bookmark.id, saved.item.completeID)
         }
+        do {
+            return try await capture(page, bookmark: bookmark, base: base, approval: review?.candidate.approval,
+                                     token: token)
+        } catch where Outbox.later(error) {
+            return .unconfirmed(bookmark: bookmark, base: base)
+        }
+    }
+
+    // Finishes a queued save as it stood when it was shared. It names the copy recorded then, or
+    // none, and never the one the server holds now, so it can't replace a copy that came later.
+    // No approval is sent. The item learns its bookmark once the server has answered.
+    func retry(_ item: inout QueuedSave, token: String) async throws -> SaveResult {
+        guard let page = item.page else { throw KeepError.unsupported }
+        let bookmark: String
+        if let known = item.bookmark {
+            bookmark = known
+        } else {
+            let saved = try await find(page, token: token)
+            if let done = try saved.ended(for: page) { return done }
+            bookmark = saved.item.bookmark.id
+            item.bookmark = bookmark
+        }
+        return try await capture(page, bookmark: bookmark, base: item.base, token: token)
+    }
+
+    // Creates the bookmark, or finds the one already saved for this address.
+    private func find(_ page: SharedPage, token: String) async throws -> Mutation {
+        var fields = ["url": page.url.absoluteString, "saved_via": "ios_share"]
+        fields["title"] = page.title
+        let data = try await request("bookmarks", method: "POST", token: token, json: fields)
+        return try JSONDecoder().decode(Mutation.self, from: data)
+    }
+
+    // Without a base the server takes the page only when the bookmark has no complete copy.
+    private func capture(_ page: SharedPage, bookmark: String, base: String?, approval: String? = nil,
+                         token: String) async throws -> SaveResult {
         guard let html = page.html, html.utf8.count <= captureBytes else {
             return base == nil ? .failedPending : .failedPreserved
         }
-        do {
-            let data = try await request("bookmarks/\(bookmark)/capture", method: "PUT", token: token, html: html,
-                                         base: base, approval: review?.candidate.approval)
-            let result = try JSONDecoder().decode(Mutation.self, from: data)
-            switch result.outcome {
-            case .captured: return .captured(minutes: result.item.minutes, preview: result.item.article?.preview == true)
-            case .unchanged: return .unchanged
-            case .failed_pending: return .failedPending
-            case .failed_preserved: return .failedPreserved
-            case .stale: return .stale
-            case .review:
-                guard let candidate = result.review, let base else { throw KeepError.incompatible }
-                return .review(CaptureReview(bookmark: bookmark, base: base, candidate: candidate))
-            default: throw KeepError.incompatible
-            }
-        } catch KeepError.signIn {
-            throw KeepError.signIn
-        } catch {
-            try Task.checkCancellation()
-            return .unconfirmed
+        let data = try await request("bookmarks/\(bookmark)/capture", method: "PUT", token: token, html: html,
+                                     base: base, approval: approval)
+        let result = try JSONDecoder().decode(Mutation.self, from: data)
+        switch result.outcome {
+        case .captured: return .captured(minutes: result.item.minutes, preview: result.item.article?.preview == true)
+        case .unchanged: return .unchanged
+        case .failed_pending: return .failedPending
+        case .failed_preserved: return .failedPreserved
+        case .stale: return .stale
+        case .review:
+            guard let candidate = result.review, let base else { throw KeepError.incompatible }
+            return .review(CaptureReview(bookmark: bookmark, base: base, candidate: candidate))
+        default: throw KeepError.incompatible
         }
     }
 }

@@ -13,7 +13,7 @@ downloads.post("/bookmarks/:id/download", async (c) => {
   if (!video || !c.env.DOWNLOADS) return missing();
   if (!allowed(c.env, "video:" + user.id, 30, 3600))
     return errorResponse("rate_limited", "Try again later", 429);
-  const result = c.env.DOWNLOADS.start(video, token.id, input.quality, input.available);
+  const result = c.env.DOWNLOADS.start(video, token.id, input.available);
   if (result === "disabled") return missing();
   if (result === "busy") return errorResponse("busy", "Another video is being prepared", 409);
   if (result === "capacity") return errorResponse("capacity", "Server storage is full", 409);

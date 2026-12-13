@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, ArrowUpRight, CheckCircle2, Circle, Share2 } from "lucide-react";
-import { videoInfo, type Bookmark } from "@url-keep/shared";
+import type { Bookmark } from "@url-keep/shared";
 import { useOffline } from "../session";
 import { getOfflineDb } from "../offline/db";
 import { sendLink } from "../share";
@@ -12,7 +12,7 @@ import { DownloadButton } from "./Storage";
 function Player({ item, stop }: { item: Bookmark; stop: RefObject<(() => void) | null> }) {
   const { history, files } = useVideos();
   const { online } = useOffline();
-  const info = videoInfo(item.url)!;
+  const info = item.video!;
   const [start] = useState(() => {
     const state = history.get(item.id);
     return state.watched ? 0 : state.position || info.start;
@@ -184,7 +184,7 @@ export default function Watch() {
         : null,
     ])
       .then(([b]) => {
-        if (alive) setItem(b?.bucket === "videos" && videoInfo(b.url) ? b : null);
+        if (alive) setItem(b?.video ? b : null);
       })
       .catch(() => {
         if (alive) setItem(null);
@@ -249,7 +249,7 @@ export default function Watch() {
           <div className="bookmark-meta">
             {item.site_name && <span>{item.site_name}</span>}
             <span>
-              {videoInfo(item.url)?.provider === "youtube" ? "YouTube" : new URL(item.url).hostname}
+              {item.video?.provider === "youtube" ? "YouTube" : new URL(item.url).hostname}
             </span>
             {state.duration > 0 && <span>{formatTime(state.duration)}</span>}
           </div>

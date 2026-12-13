@@ -38,7 +38,6 @@ export class VideoFiles {
   transfer?: Transfer;
   private controller?: AbortController;
   limit = 2 * GB;
-  quality = 720;
   confirmed = false;
   eligible = false;
   constructor(
@@ -51,22 +50,21 @@ export class VideoFiles {
     try {
       const state = JSON.parse(localStorage.getItem(this.key) ?? "{}");
       this.limit = state.limit ?? 2 * GB;
-      this.quality = state.quality ?? 720;
       this.confirmed = state.confirmed ?? false;
       this.copies = state.copies ?? [];
     } catch {}
   }
   // A second tab can change the allowance while this tab is downloading.
   // Never write a stale copy list when only a preference changed.
-  configure(patch: Partial<Pick<VideoFiles, "quality" | "limit" | "confirmed">>) {
+  configure(patch: Partial<Pick<VideoFiles, "limit" | "confirmed">>) {
     this.read();
     Object.assign(this, patch);
     this.update();
   }
   private update() {
     if (!this.scope || this.scope !== activeScope()) return;
-    const { limit, quality, confirmed, copies } = this;
-    localStorage.setItem(this.key, JSON.stringify({ limit, quality, confirmed, copies }));
+    const { limit, confirmed, copies } = this;
+    localStorage.setItem(this.key, JSON.stringify({ limit, confirmed, copies }));
     this.changed();
   }
   get supported() {
@@ -190,7 +188,7 @@ export class VideoFiles {
     const available = await this.available();
     if (!available) throw Error("Storage limit reached");
     signal.throwIfAborted();
-    let job = await this.client.prepareVideo(bookmark.id, this.quality, available);
+    let job = await this.client.prepareVideo(bookmark.id, available);
     try {
       const deadline = Date.now() + 21 * 60000;
       while (job.state === "preparing") {

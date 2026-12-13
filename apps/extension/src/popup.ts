@@ -148,7 +148,7 @@ function saved(message: string) {
 async function upload(request: CaptureRequest) {
   show(page);
   toggle.disabled = true;
-  save.textContent = request.approval ? "replacing…" : "saving page…";
+  save.textContent = request.reviewed ? "replacing…" : "saving page…";
   const result: CaptureResult = (await chrome.runtime
     .sendMessage({ action: "capture", ...request })
     .catch(() => null)) ?? { outcome: "unconfirmed" };
@@ -160,7 +160,8 @@ async function upload(request: CaptureRequest) {
       get("length").textContent = `${text.length} characters · saved ${saved_chars}`;
       get("preview").textContent = text;
       get("keep").onclick = () => window.close();
-      get("replace").onclick = () => void upload({ ...request, approval });
+      get("replace").onclick = () =>
+        void upload({ ...request, reviewed: { approval, html: result.html } });
       get("keep").focus();
       return;
     }

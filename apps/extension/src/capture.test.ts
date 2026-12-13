@@ -33,21 +33,39 @@ describe("Safari and Chrome page capture", () => {
     expect(script.capture()).toEqual(page);
   });
 
-  it("keeps the photo the browser loaded and its natural size", () => {
+  it("keeps the photo the browser loaded with its natural size and drops the alternatives", () => {
     document.body.insertAdjacentHTML(
       "beforeend",
-      `<img id="lazy" src="data:image/gif;base64,R0lGOD" data-src="https://cdn.example/small.jpg">
+      `<picture><source srcset="https://cdn.example/wide.avif" type="image/avif">
+         <img id="chosen" src="https://cdn.example/small.jpg" data-src="https://cdn.example/large.jpg" loading="lazy"
+           srcset="https://cdn.example/large.jpg 1600w, https://cdn.example/huge.jpg 3200w" sizes="100vw"></picture>
+       <img id="waiting" src="https://cdn.example/blur.jpg" data-src="https://cdn.example/real.jpg">
+       <img id="placeholder" src="data:image/gif;base64,R0lGOD" data-src="https://cdn.example/lazy.jpg">
        <img id="plain" src="https://cdn.example/plain.jpg">`,
     );
-    const lazy = document.getElementById("lazy")!;
-    Object.defineProperty(lazy, "currentSrc", { value: "https://cdn.example/large.jpg" });
-    Object.defineProperty(lazy, "naturalWidth", { value: 1600 });
-    Object.defineProperty(lazy, "naturalHeight", { value: 900 });
-    const html = script.capture().html as string;
-    expect(html).toContain('src="https://cdn.example/large.jpg"');
-    expect(html).toContain('width="1600" height="900"');
-    expect(html).toContain('src="https://cdn.example/plain.jpg"');
-    expect(lazy.getAttribute("src")).toMatch(/^data:/);
+    const loaded = (id: string, src: string, width: number, height: number) => {
+      const image = document.getElementById(id)!;
+      Object.defineProperty(image, "currentSrc", { value: src });
+      Object.defineProperty(image, "naturalWidth", { value: width });
+      Object.defineProperty(image, "naturalHeight", { value: height });
+    };
+    loaded("chosen", "https://cdn.example/large.jpg", 1600, 900);
+    loaded("waiting", "https://cdn.example/blur.jpg", 20, 11);
+    loaded("placeholder", "data:image/gif;base64,R0lGOD", 1, 1);
+    const copy = new DOMParser().parseFromString(script.capture().html as string, "text/html");
+    const html = (id: string) => copy.getElementById(id)!.outerHTML;
+    expect(html("chosen")).toBe(
+      '<img id="chosen" src="https://cdn.example/large.jpg" width="1600" height="900">',
+    );
+    expect(copy.querySelector("source")).toBeNull();
+    // Not there yet: the real photo is still only named by the lazy loader.
+    expect(html("waiting")).toBe(
+      '<img id="waiting" src="https://cdn.example/blur.jpg" data-src="https://cdn.example/real.jpg">',
+    );
+    expect(html("placeholder")).toContain('data-src="https://cdn.example/lazy.jpg"');
+    expect(html("placeholder")).not.toContain("width");
+    expect(html("plain")).toBe('<img id="plain" src="https://cdn.example/plain.jpg">');
+    expect(document.getElementById("chosen")!.getAttribute("srcset")).toContain("huge.jpg");
   });
 
   it("leaves oversized UTF-8 pages for URL extraction", () => {

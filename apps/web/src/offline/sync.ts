@@ -11,6 +11,7 @@ import {
   getReadyNarrations,
   putOfflineArticleBody,
   replaceOfflineManifest,
+  setOfflineShareUrl,
 } from "./db";
 
 function quotaExceeded(caught: unknown): boolean {
@@ -204,6 +205,11 @@ export class SyncManager {
   async getArticle(bookmarkId: string) {
     if (!isPrivateStorageGenerationCurrent(this.generation)) return null;
     return getOfflineArticle(bookmarkId);
+  }
+
+  async setShareUrl(bookmarkId: string, shareUrl: string | null) {
+    if (!isPrivateStorageGenerationCurrent(this.generation)) return;
+    await setOfflineShareUrl(bookmarkId, shareUrl, this.generation);
   }
 
   async waitForHydrationForTests() {

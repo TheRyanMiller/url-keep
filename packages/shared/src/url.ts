@@ -1,4 +1,4 @@
-import { videoInfo } from "./video";
+import { isVideoPage } from "./video";
 import { z } from "zod";
 function tryParseAbsoluteUrl(input: string): URL | null {
   try {
@@ -100,39 +100,6 @@ function defaultBookmarkClassification(): BookmarkClassification {
   };
 }
 
-function isYoutubeVideoUrl(url: URL): boolean {
-  const hostname = normalizeBookmarkHostname(url.hostname);
-  const pathname = url.pathname.toLowerCase();
-
-  if (hostname === "youtu.be") {
-    return pathname !== "/" && pathname.length > 1;
-  }
-
-  if (hostname !== "youtube.com" && hostname !== "m.youtube.com") {
-    return false;
-  }
-
-  return pathname === "/watch" || pathname.startsWith("/shorts/");
-}
-
-function isLoomShareUrl(url: URL): boolean {
-  return (
-    normalizeBookmarkHostname(url.hostname) === "loom.com" &&
-    url.pathname.toLowerCase().startsWith("/share/")
-  );
-}
-
-function isVimeoVideoUrl(url: URL): boolean {
-  const hostname = normalizeBookmarkHostname(url.hostname);
-  const pathname = url.pathname.toLowerCase();
-
-  if (hostname === "player.vimeo.com") {
-    return /^\/video\/\d+(?:\/|$)/.test(pathname);
-  }
-
-  return hostname === "vimeo.com" && /^\/\d+(?:\/|$)/.test(pathname);
-}
-
 function isNonReaderReadingUrl(url: URL): boolean {
   const hostname = normalizeBookmarkHostname(url.hostname);
   const pathname = url.pathname.toLowerCase();
@@ -151,7 +118,7 @@ export function classifyBookmarkUrl(input: string): BookmarkClassification {
     return defaultBookmarkClassification();
   }
 
-  if (videoInfo(canonical) || isYoutubeVideoUrl(url) || isLoomShareUrl(url) || isVimeoVideoUrl(url)) {
+  if (isVideoPage(canonical)) {
     return {
       bucket: "videos",
       autoExtract: false,

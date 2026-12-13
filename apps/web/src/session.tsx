@@ -24,6 +24,7 @@ type OfflineState = {
   syncVersion: number;
   manager: SyncManager;
   refresh: (force?: boolean) => Promise<void>;
+  setShareUrl: (bookmarkId: string, shareUrl: string | null) => Promise<void>;
 };
 
 const OfflineContext = createContext<OfflineState | null>(null);
@@ -110,6 +111,17 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
     [manager, auth.user, connected],
   );
 
+  // A reader link made or turned off here shows at once, even if the sync that follows fails.
+  // That sync, or a later one, replaces it with what the server has.
+  const setShareUrl = useCallback(
+    async (bookmarkId: string, shareUrl: string | null) => {
+      await manager.setShareUrl(bookmarkId, shareUrl).catch(() => {});
+      setSyncVersion((version) => version + 1);
+      await refresh(true);
+    },
+    [manager, refresh],
+  );
+
   useEffect(() => {
     let active = true;
     void refresh().finally(() => {
@@ -148,8 +160,9 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
       syncVersion,
       manager,
       refresh,
+      setShareUrl,
     }),
-    [online, coverage, full, setFull, initialized, syncVersion, manager, refresh],
+    [online, coverage, full, setFull, initialized, syncVersion, manager, refresh, setShareUrl],
   );
 
   return (

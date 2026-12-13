@@ -13,6 +13,8 @@ import { endsWithCutOffPrompt } from "./completeness";
 const MAX_IMAGE_WIDTH = 1600;
 // A box that holds this much of the page's prose may be the story, whatever its name.
 const STORY_SHARE = 1 / 3;
+// A sign-up box is a pitch and a button. Anything longer is judged block by block instead.
+const PROMPT_BOX_WORDS = 80;
 const TEXT_BLOCKS = "p, div, section, aside, header, footer, h1, h2, h3, h4, h5, h6, li, figcaption";
 const STRUCTURE = "p, div, section, aside, h1, h2, h3, h4, h5, h6, ul, ol, li, figure, table, blockquote, pre";
 const PROTECTED = "table, blockquote, pre, code";
@@ -73,7 +75,7 @@ const NEWSLETTER =
 const PROMPT_START =
   /^(?:subscribe|sign in|sign up|log in|register|create|already|to (?:continue|keep)|continue|keep reading|unlock|become|start|join|you(?:'ve| have))\b/i;
 const PROMO =
-  /^(?:related|read|read more|read next|see also|also read|more(?: from| on)?[^:|—–]{0,40}|recommended(?: reading)?|most popular|trending|you (?:might|may) also like|keep reading|watch|listen|explore more)\s*[:|—–]/i;
+  /^(?:related|read|read more|read next|see also|also read|more(?: (?:from|on) [^:|—–]{1,40})?|recommended(?: reading)?|most popular|trending|you (?:might|may) also like|keep reading|watch|listen|explore more)\s*[:|—–]/i;
 const LIST_HEADING =
   /^(?:related(?: stories| articles| coverage)?|more(?: stories| from .{0,40}| on .{0,40})?|recommended(?: for you| reading)?|read (?:more|next)|most (?:popular|read)|trending(?: now)?|you (?:might|may) also like|latest(?: news| stories)?|editors'? picks)\s*:?$/i;
 // "Updated Dec. 7, 2026", but not "Updated rates take effect Monday."
@@ -118,6 +120,21 @@ function holdsStory(element: Element, pageProse: number) {
   if (["HTML", "BODY", "MAIN", "ARTICLE"].includes(element.tagName)) return true;
   if (element.querySelector("h1, article, main")) return true;
   return proseWords(element) >= pageProse * STORY_SHARE;
+}
+
+// A name proves nothing: "related-work" is a chapter and "ad-hoc" is a word. A box goes only
+// when what it holds agrees: nothing to read, a list of links, or a sign-up prompt.
+function isPromotion(box: Element) {
+  if (/^H[1-6]$/.test(box.tagName)) return false;
+  // Tables, quotes and code are content.
+  if (box.matches(PROTECTED) || box.querySelector(PROTECTED)) return false;
+  const text = textOf(box);
+  if (!text || isMostlyLinks(box) || box.querySelector('input[type="email" i]')) return true;
+  if (words(text) > PROMPT_BOX_WORDS) return false;
+  return [box, ...box.querySelectorAll(TEXT_BLOCKS)].some((block) => {
+    const line = textOf(block);
+    return LABELS.test(line) || (words(line) <= 40 && NEWSLETTER.test(line));
+  });
 }
 
 function bestFromSrcset(value: string | null): string | null {
@@ -194,7 +211,7 @@ export function preparePage(document: Document) {
   for (const link of document.querySelectorAll("a[href]")) removeLinkHint(link);
   const pageProse = proseWords(document.body ?? document.documentElement);
   for (const box of [...document.querySelectorAll(JUNK_BOXES)]) {
-    if (box.isConnected && !holdsStory(box, pageProse)) remove(box);
+    if (box.isConnected && !holdsStory(box, pageProse) && isPromotion(box)) remove(box);
   }
   for (const image of [...document.querySelectorAll("img")]) {
     const src = imageSource(image);
@@ -220,15 +237,29 @@ function isMostlyLinks(element: Element) {
   return text.length > 0 && linked.length >= text.length * 0.5;
 }
 
+// A promotion is a label and then a link to another story.
+function isPromoLine(element: Element, text: string) {
+  const label = PROMO.exec(text);
+  if (!label) return false;
+  const rest = text.slice(label[0].length).trim();
+  const linked = [...element.querySelectorAll("a")].map(textOf).join(" ");
+  return linked.length > 0 && linked.length >= rest.length * 0.5;
+}
+
 function isJunkBlock(element: Element, text: string) {
   if (!text) return false;
-  if (LABELS.test(text)) return true;
+  if (LABELS.test(text)) {
+    if (/^H[1-6]$/.test(element.tagName)) return false;
+    if (element.tagName !== "LI") return true;
+    const items = [...(element.parentElement?.children ?? [])];
+    return items.every((item) => LABELS.test(textOf(item)));
+  }
   if (!isLeaf(element)) return false;
   const count = words(text);
   if (count <= 40 && NEWSLETTER.test(text)) return true;
   // A prompt on its own. A paragraph of story that ends in one keeps its text.
   if (count <= 25 && PROMPT_START.test(text) && endsWithCutOffPrompt(text)) return true;
-  return count <= 30 && PROMO.test(text);
+  return count <= 30 && isPromoLine(element, text);
 }
 
 export function cleanArticleHtml(html: string, known: { title: string | null; author: string | null }) {
@@ -257,18 +288,22 @@ export function cleanArticleHtml(html: string, known: { title: string | null; au
     const text = textOf(block);
     if (words(text) > 25) break;
     const headline = /^H[1-3]$/.test(block.tagName) && known.title && same(text, known.title);
+    // A heading that starts with "By" is a section title, not a byline.
     const byline =
       words(text) <= 15 &&
+      !/^H[1-6]$/.test(block.tagName) &&
       (isByline(text) || (known.author && same(text, known.author)) || DATELINE.test(text));
     if (headline || byline) remove(block);
   }
 
   // Compare innermost blocks only: a caption's own paragraph is not a repeat of the caption.
-  let previous = "";
+  // Page markup repeats a caption. A line that repeats in the text itself is a refrain.
+  let previous: Element | null = null;
   for (const block of [...root.querySelectorAll("p, figcaption")].filter((block) => !block.querySelector("p, figcaption"))) {
     const text = textOf(block);
-    if (words(text) >= 4 && same(text, previous)) remove(block);
-    else if (text) previous = text;
+    const caption = block.closest("figcaption") ?? previous?.closest("figcaption");
+    if (previous && caption && words(text) >= 4 && same(text, textOf(previous))) remove(block);
+    else if (text) previous = block;
   }
 
   const seen = new Set<string>();

@@ -9,16 +9,14 @@ extension Entry {
 }
 
 extension VideoLibrary {
-    func offer(for entry: Entry) -> String {
-        let quality = entry.bookmark.video?.provider == "file" ? "Original" : "Up to \(self.quality)p"
-        return "\(quality) · \(size(available)) available" + (wifiOnly ? " · Wi-Fi only" : "")
-    }
+    // What the first download on this device is told: the room left and the network it may use.
+    var offer: String { "\(size(available)) available · " + (wifiOnly ? "Wi-Fi only" : "Wi-Fi or cellular") }
 }
 
 struct VideoRow: View {
     let entry: Entry
     let videos: VideoLibrary
-    @AppStorage("readingStyle") private var style = ReadingStyle.press
+    @AppStorage("readingStyle") private var style = ReadingStyle.standard
 
     var body: some View {
         let point = videos.point(entry.id)
@@ -60,8 +58,8 @@ struct VideoView: View {
     let entry: Entry
     let video: Entry.Video
     @Environment(\.pageColors) private var colors
-    @AppStorage("typeface") private var typeface = "Serif"
-    @AppStorage("readingStyle") private var style = ReadingStyle.press
+    @AppStorage("typeface") private var typeface = ReadingStyle.ownFace
+    @AppStorage("readingStyle") private var style = ReadingStyle.standard
     @State private var failed = false
     @State private var offer = false
     @State private var removing = false
@@ -80,7 +78,7 @@ struct VideoView: View {
                 Color.black.aspectRatio(16 / 9, contentMode: .fit).frame(minHeight: 200)
                     .overlay { player }.clipShape(RoundedRectangle(cornerRadius: style.radius))
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(entry.title).font(.title3.weight(.semibold)).fontDesign(ReadingStyle.design(typeface))
+                    Text(entry.title).font(.title3.weight(.semibold)).fontDesign(style.design(typeface))
                     HStack {
                         if let channel = entry.bookmark.site_name { Text(channel).lineLimit(1) }
                         Text(video.provider == "youtube" ? "YouTube" : entry.domain).lineLimit(1)
@@ -114,22 +112,23 @@ struct VideoView: View {
         }
         .task {
             if library.player.playing { library.player.toggle() }
+            // The source is chosen once, as playback starts: the verified copy when there is one.
             playingFile = local
             start = resume
         }
         .onChange(of: local) {
-            // Keep an active stream uninterrupted when the download finishes.
-            if local == nil || failed {
-                playingFile = local
-                failed = false
-                start = resume
-            }
+            // A download that finishes never interrupts the stream. Its copy plays next time.
+            // The player changes source only when its own is gone or has failed.
+            guard failed || (local == nil && playingFile != nil) else { return }
+            playingFile = local
+            failed = false
+            start = resume
         }
-        .confirmationDialog("Download to this iPhone?", isPresented: $offer, titleVisibility: .visible) {
+        .confirmationDialog("Download to this device", isPresented: $offer, titleVisibility: .visible) {
             if videos.available > 0 { Button("Download") { videos.download(entry) } }
             Button("Manage downloads") { manage = true }
         } message: {
-            Text(videos.offer(for: entry))
+            Text(videos.offer)
         }
         .confirmationDialog("Remove download and keep the bookmark?", isPresented: $removing, titleVisibility: .visible) {
             Button("Remove download", role: .destructive) { videos.remove([entry.id]) }
@@ -354,9 +353,6 @@ struct VideoSettings: View {
                         TextField("GB", value: $model.limitGB, format: .number)
                             .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
                     }
-                }
-                Picker("Quality", selection: $model.quality) {
-                    ForEach([480, 720, 1080], id: \.self) { Text("Up to \($0)p").tag($0) }
                 }
                 Toggle("Wi-Fi only", isOn: $model.wifiOnly)
             }.disabled(videos.downloading != nil).listRowBackground(colors.panel)

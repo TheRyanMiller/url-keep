@@ -54,6 +54,8 @@ const snapshot = {
     updated_at: "2026-01-01T00:00:00.000Z",
     author: null,
     published_date: null,
+    // Nothing in this body says so: the label travels with the copy.
+    preview: true,
     html: "<p>Private body</p>",
   },
 };

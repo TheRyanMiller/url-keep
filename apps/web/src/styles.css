@@ -1467,6 +1467,16 @@ a.bookmark-link:active {
   cursor: help;
 }
 
+/* Outside the byline, which clips what hangs past its edges. */
+.reader-preview {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.reader-preview .info-tip {
+  margin-left: 6px;
+}
+
 .reader-lead-image {
   margin: 0;
 }
@@ -2018,7 +2028,7 @@ kbd {
 }
 
 .appearance-row .segmented {
-  width: 246px;
+  width: 280px;
 }
 
 .appearance-row .segmented button,
@@ -2026,6 +2036,11 @@ kbd {
   flex: 1;
   padding-inline: 6px;
   font-size: var(--text-sm);
+}
+
+/* Typeface options start from their own width, so the longest label stays on one line. */
+.segmented:has([data-typeface]) button {
+  flex: auto;
 }
 
 .segmented [data-typeface] {

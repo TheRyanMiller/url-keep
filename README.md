@@ -39,9 +39,9 @@ Saving a video adds a link and looks up public metadata. Open it to play, or cho
 Downloads are off until the operator authorizes sources for everyone on the server. Only enable material you have permission to download and deliver. Set either or both options and restart the server.
 
 - `VIDEO_DOWNLOAD_HOSTS=media.example.org` allows direct HTTPS MP4, M4V and WebM files on exact, comma-separated public hosts. iPhone downloads require MP4 or M4V.
-- For individually authorized videos, set `YT_DLP_PATH` to the absolute path of [yt-dlp](https://github.com/yt-dlp/yt-dlp) and `VIDEO_DOWNLOAD_IDS` to comma-separated IDs such as `youtube:AbCdEfGhI01,vimeo:12345678`. The server requests a single MP4 with audio, up to 720p by default. Some sources have no compatible stream. Check [YouTube’s download restrictions](https://developers.google.com/youtube/terms/developer-policies) before enabling YouTube.
+- For individually authorized videos, set `YT_DLP_PATH` and `FFMPEG_PATH` to the absolute paths of [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [FFmpeg](https://ffmpeg.org), and `VIDEO_DOWNLOAD_IDS` to comma-separated IDs such as `youtube:AbCdEfGhI01,vimeo:12345678`. The server will not start with a video listed and either tool missing, and `url-keep doctor` runs both. It downloads H.264 video and AAC audio up to 720p and merges them into one MP4. Some sources have no compatible stream. Check [YouTube’s download restrictions](https://developers.google.com/youtube/terms/developer-policies) before enabling YouTube.
 
-The server prepares one video at a time and deletes the temporary file after transfer or 30 minutes unattended. Defaults are `VIDEO_TEMP_GB=5` total and `VIDEO_FILE_GB=2` per file. Under **Settings → Offline video**, choose a device limit (5 GB on iPhone, 2 GB per browser) and remove old downloads without losing bookmarks. iPhone starts with Wi-Fi only. Browser storage may be reclaimed.
+The server prepares one video at a time. It deletes the temporary file after transfer, after 30 minutes without progress, or after two hours. Defaults are `VIDEO_TEMP_GB=5` total and `VIDEO_FILE_GB=2` per file; a merge briefly needs twice the file’s size. Under **Settings → Offline video**, choose a device limit (5 GB on iPhone, 2 GB per browser) and remove old downloads without losing bookmarks. iPhone starts with Wi-Fi only. Browser storage may be reclaimed.
 
 ## Manage access
 
@@ -55,7 +55,7 @@ Use **Settings → Manage access** on the web or run an operator command. Delive
 
 Each account can hold 25,000 bookmarks and 512 MiB of article HTML. Password changes revoke all sessions and integration tokens. Sign out on shared devices. Offline devices can retain downloaded copies until they reconnect.
 
-Public links and narration are off by default. `PUBLIC_SHARING=true` lets readers publish a specific saved copy. Replacing it revokes its link. A copy that stops at a paywall or sign-up prompt is marked as a preview and can't be published. Narration requires `NARRATION_SERVICE_ORIGIN` and `NARRATION_SERVICE_TOKEN`. That service receives article text and stores recordings. Keep it configured until queued deletions finish.
+Public links and narration are off by default. `PUBLIC_SHARING=true` lets readers publish a specific saved copy. Replacing it revokes its link. A copy that seems to stop at a paywall or sign-up prompt is labeled **Possible preview**. The label is a guess, so publishing it stays your call. Narration requires `NARRATION_SERVICE_ORIGIN` and `NARRATION_SERVICE_TOKEN`. That service receives article text and stores recordings. Keep it configured until queued deletions finish.
 
 ## Move, upgrade or recover
 

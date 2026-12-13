@@ -31,7 +31,6 @@ private struct VideoIndex: Codable {
     var copies = [String: VideoCopy]()
     var limitGB = 5.0
     var wifiOnly = true
-    var quality = 720
     var confirmed = false
 }
 
@@ -54,10 +53,6 @@ final class VideoLibrary {
             index.limitGB = newValue
             persist()
         }
-    }
-    var quality: Int {
-        get { index.quality }
-        set { index.quality = newValue; persist() }
     }
     var wifiOnly: Bool {
         get { index.wifiOnly }
@@ -224,7 +219,7 @@ final class VideoLibrary {
 
     private func receive(_ id: String) async throws {
         // Send only the user-selected allowance. Device free space stays local.
-        let body = try JSONEncoder().encode(["quality": quality, "available": available])
+        let body = try JSONEncoder().encode(["available": available])
         let token = api.session.token
         let first = try await api.client.request("bookmarks/\(id)/download", method: "POST", token: token, jsonData: body)
         var job = try JSONDecoder().decode(VideoJob.self, from: first)

@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import UIKit
 
@@ -6,9 +7,9 @@ struct ReaderView<Actions: View>: View {
     let entry: Entry
     @ViewBuilder let actions: () -> Actions
     @AppStorage("readerSize") private var size = 19
-    @AppStorage("typeface") private var typeface = "Serif"
+    @AppStorage("typeface") private var typeface = ReadingStyle.ownFace
     @AppStorage("readerSpacing") private var spacing = "Normal"
-    @AppStorage("readingStyle") private var style = ReadingStyle.press
+    @AppStorage("readingStyle") private var style = ReadingStyle.standard
     @ScaledMetric private var scale = 1.0
     @Environment(\.scenePhase) private var phase
     @Environment(\.colorScheme) private var scheme
@@ -39,7 +40,7 @@ struct ReaderView<Actions: View>: View {
     private var leading: CGFloat { spacing == "Tight" ? 0.2 : spacing == "Loose" ? 0.48 : 0.31 }
 
     private var font: Font {
-        .system(size: CGFloat(size) * scale, design: ReadingStyle.design(typeface))
+        .system(size: CGFloat(size) * scale, design: style.design(typeface))
     }
 
     var body: some View {
@@ -58,11 +59,8 @@ struct ReaderView<Actions: View>: View {
                         render(block).id(block.id)
                     }
                     if entry.preview {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Only a preview was saved.").foregroundStyle(.secondary)
-                            Link(destination: entry.bookmark.url) {
-                                Label("Continue on \(entry.domain)", systemImage: "arrow.up.right.square")
-                            }
+                        Link(destination: entry.bookmark.url) {
+                            Label("Continue on \(entry.domain)", systemImage: "arrow.up.right.square")
                         }.font(.callout)
                     }
                     HStack {
@@ -128,7 +126,7 @@ struct ReaderView<Actions: View>: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(entry.title).font(.title.bold()).fontDesign(ReadingStyle.design(typeface))
+            Text(entry.title).font(.title.bold()).fontDesign(style.design(typeface))
                 .fixedSize(horizontal: false, vertical: true)
             if let article = entry.readable {
                 if let author = article.author, !author.isEmpty {
@@ -136,7 +134,6 @@ struct ReaderView<Actions: View>: View {
                 }
                 HStack {
                     Text("\(entry.minutes) min read")
-                    if entry.preview { Text("· preview") }
                     if let raw = article.published_date, let date = raw.prefix(10).isoDay {
                         Text("·")
                         Text(date, format: .dateTime.month(.abbreviated).day().year())
@@ -146,6 +143,7 @@ struct ReaderView<Actions: View>: View {
                         Label("Offline", systemImage: "arrow.down.circle")
                     }
                 }.font(.caption.monospaced()).foregroundStyle(.secondary)
+                if entry.preview { PossiblePreview() }
                 if library.capabilities.narration && library.player.entry?.id != entry.id {
                     ListenButton(library: library, entry: entry).tint(colors.audio)
                 }
@@ -173,7 +171,7 @@ struct ReaderView<Actions: View>: View {
         switch block.kind {
         case .paragraph: text.font(font)
         case .heading(let level):
-            text.font(level <= 2 ? .title2.bold() : .headline).fontDesign(ReadingStyle.design(typeface)).padding(.top, 8)
+            text.font(level <= 2 ? .title2.bold() : .headline).fontDesign(style.design(typeface)).padding(.top, 8)
         case .caption: text.font(.footnote).foregroundStyle(.secondary)
         case .quote:
             text.font(font.italic()).foregroundStyle(colors.muted).padding(.leading, 16)
@@ -225,6 +223,26 @@ struct ReaderView<Actions: View>: View {
     var fraction = 0.0
 }
 
+// Marks a copy that may stop short. Why stays behind the info button.
+private struct PossiblePreview: View {
+    @Environment(\.pageColors) private var colors
+    @State private var explaining = false
+
+    var body: some View {
+        Button { explaining = true } label: {
+            Label("Possible preview", systemImage: "info.circle")
+        }
+        .font(.caption.monospaced()).foregroundStyle(.secondary)
+        .popover(isPresented: $explaining) {
+            Text("The site may have shown only the start of this article, before a paywall or sign-up prompt.")
+                .font(.footnote).foregroundStyle(colors.ink).fixedSize(horizontal: false, vertical: true)
+                .frame(width: 260).padding()
+                .presentationBackground(colors.page)
+                .presentationCompactAdaptation(.popover)
+        }
+    }
+}
+
 // How far through the article the reader is. Only this line redraws while scrolling.
 private struct ProgressLine: View {
     let progress: ReadingProgress
@@ -271,7 +289,10 @@ private struct ArticlePhoto: View {
         .task(id: url) {
             do {
                 let data = try await library.photo(url, article: article)
-                guard let decoded = await UIImage(data: data)?.byPreparingForDisplay() else { throw KeepError.unavailable }
+                let screen = UIScreen.main.nativeBounds
+                guard let decoded = await downsample(data, side: max(screen.width, screen.height)) else {
+                    throw KeepError.unavailable
+                }
                 image = decoded
             } catch { if !Task.isCancelled { failed = true } }
         }
@@ -279,6 +300,19 @@ private struct ArticlePhoto: View {
             if let image { PhotoViewer(image: image, alt: alt) }
         }
     }
+}
+
+// Decodes a photo no larger than the screen can show, so an original never sits in memory at
+// full size. The same picture serves the page and the full-screen viewer.
+private func downsample(_ data: Data, side: CGFloat) async -> UIImage? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+        return nil
+    }
+    let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceShouldCacheImmediately: true, kCGImageSourceThumbnailMaxPixelSize: side
+    ]
+    return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { UIImage(cgImage: $0) }
 }
 
 private struct PhotoViewer: View {

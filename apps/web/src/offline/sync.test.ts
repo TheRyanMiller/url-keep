@@ -98,6 +98,16 @@ describe("SyncManager", () => {
     expect(remote.getManifest).toHaveBeenCalledWith(undefined, 100);
   });
 
+  it("keeps the video details the server sends, which decide how a video opens", async () => {
+    const talk = item("Talk");
+    talk.bookmark.bucket = "videos";
+    talk.bookmark.video = { provider: "youtube", id: "AbCdEfGhI01", start: 30 };
+    const remote = client({ revisions: [1, 1], pages: [{ items: [talk], next_cursor: null }] });
+    const manager = new SyncManager(remote.api);
+    await manager.syncOnce();
+    expect((await manager.getBookmarks())[0]?.video).toEqual(talk.bookmark.video);
+  });
+
   it("checks a fresh revision when a save completes during foreground sync", async () => {
     await replaceOfflineManifest([], 1);
     const remote = client({

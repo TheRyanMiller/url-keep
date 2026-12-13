@@ -1,7 +1,36 @@
 import SwiftUI
 
+// A new install opens in the Classic style with the Graphite palette, in the system's light or dark.
+enum ReadingStyle: String, CaseIterable {
+    case classic = "Classic", press = "Press", calm = "Calm"
+
+    static let standard = ReadingStyle.classic
+    // The typeface choice that follows the style, so changing style leaves an explicit choice alone.
+    static let ownFace = "Style default"
+
+    var typeface: String {
+        switch self {
+        case .classic: "Mono"
+        case .press: "Serif"
+        case .calm: "Sans"
+        }
+    }
+
+    var radius: CGFloat { self == .classic ? 0 : self == .press ? 2 : 12 }
+
+    func design(_ face: String) -> Font.Design {
+        switch face == Self.ownFace ? typeface : face {
+        case "Serif": .serif
+        case "Mono": .monospaced
+        default: .default
+        }
+    }
+}
+
 enum Palette: String, CaseIterable {
     case graphite = "Graphite", paper = "Paper", sage = "Sage", atlantic = "Atlantic", plum = "Plum"
+
+    static let standard = Palette.graphite
 
     // Match the web reader, including Graphite's distinct audio tint.
     func colors(_ scheme: ColorScheme) -> PageColors {
@@ -45,7 +74,7 @@ struct PageColors {
 }
 
 extension EnvironmentValues {
-    @Entry var pageColors = Palette.graphite.colors(.light)
+    @Entry var pageColors = Palette.standard.colors(.light)
 }
 
 struct KeepAppearance: ViewModifier {
@@ -57,18 +86,8 @@ struct KeepAppearance: ViewModifier {
         return shared
     }()
 
-    static func migrate(from previous: UserDefaults = .standard, to store: UserDefaults = store) {
-        if store.string(forKey: "palette") == nil {
-            let palette: Palette = previous.string(forKey: "readerPage") == "Paper" ? .paper : .graphite
-            store.set(palette.rawValue, forKey: "palette")
-        }
-        if store.string(forKey: "appearance") == nil, let mode = previous.string(forKey: "appearance") {
-            store.set(mode, forKey: "appearance")
-        }
-    }
-
     @AppStorage("appearance", store: store) private var mode = "System"
-    @AppStorage("palette", store: store) private var palette = Palette.graphite
+    @AppStorage("palette", store: store) private var palette = Palette.standard
     @Environment(\.colorScheme) private var system
 
     func body(content: Content) -> some View {

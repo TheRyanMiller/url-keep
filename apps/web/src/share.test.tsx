@@ -5,25 +5,22 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSharing, type Shareable } from "./share";
 
-const refresh = vi.fn();
+const setShareUrl = vi.fn();
 const client = { enableBookmarkShare: vi.fn(), disableBookmarkShare: vi.fn() };
 const session = { sharing: true, online: true };
 
 vi.mock("./session", () => ({
   useAuth: () => ({ client, instance: { capabilities: { public_sharing: session.sharing } } }),
-  useOffline: () => ({ online: session.online, refresh }),
+  useOffline: () => ({ online: session.online, setShareUrl }),
 }));
 
-// Each test gets its own save: links published in a tab are remembered until the next sync.
-let story: Shareable;
-const base: Shareable = {
-  id: "",
+const story: Shareable = {
+  id: "story-1",
   title: "Harbor ferries add night service",
   url: "https://example.com/ferries",
   share_url: null,
   extraction_status: "complete",
   articleId: "copy-1",
-  preview: false,
 };
 const readerUrl = "https://keep.example/s/" + "a".repeat(32);
 
@@ -36,7 +33,7 @@ function Actions({ item }: { item: Shareable }) {
       )}
       <button onClick={() => sharing.shareOriginal(item)}>share original link</button>
       <button onClick={() => void sharing.stopSharing(item)}>stop sharing</button>
-      {sharing.notice}
+      {sharing.confirmation}
     </>
   );
 }
@@ -46,12 +43,10 @@ const writeText = vi.fn();
 const record = (event: Event) => toasts.push((event as CustomEvent<{ text: string }>).detail.text);
 
 beforeEach(() => {
-  story = { ...base, id: crypto.randomUUID() };
   toasts = [];
   window.addEventListener("url-keep:toast", record);
   session.sharing = true;
   session.online = true;
-  localStorage.clear();
   vi.stubGlobal("navigator", { clipboard: { writeText: writeText.mockResolvedValue(undefined) } });
   Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
     configurable: true,
@@ -89,24 +84,25 @@ describe("one-tap sharing", () => {
     expect(toasts).toEqual(["link copied"]);
   });
 
-  it("asks once per device before the first reader link, then publishes and copies it", async () => {
+  it("asks before every new reader link, then publishes it, copies it and adds it to the library", async () => {
     client.enableBookmarkShare.mockResolvedValue({ item: { share_url: readerUrl } });
     const view = render(<Actions item={story} />);
     fireEvent.click(screen.getByRole("button", { name: "share reader view" }));
     expect(screen.getByText(/including subscriber-only text/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "cancel" }));
     expect(client.enableBookmarkShare).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getAllByRole("button", { name: "share reader view" })[1]);
+    fireEvent.click(screen.getByRole("button", { name: "share reader view" }));
+    fireEvent.click(screen.getByRole("button", { name: "publish reader copy" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(readerUrl));
     expect(client.enableBookmarkShare).toHaveBeenCalledWith(story.id, "copy-1");
     expect(toasts).toEqual(["reader link copied"]);
-    expect(refresh).toHaveBeenCalledWith(true);
+    expect(setShareUrl).toHaveBeenCalledWith(story.id, readerUrl);
 
-    const other = { ...story, id: crypto.randomUUID() };
-    view.rerender(<Actions item={other} />);
+    view.rerender(<Actions item={{ ...story, id: "story-2" }} />);
     fireEvent.click(screen.getByRole("button", { name: "share reader view" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    await waitFor(() => expect(client.enableBookmarkShare).toHaveBeenCalledWith(other.id, "copy-1"));
+    expect(screen.getByRole("dialog", { name: "publish reader copy?" })).toBeVisible();
+    expect(client.enableBookmarkShare).toHaveBeenCalledTimes(1);
   });
 
   it("shares a live reader link at once, even offline, without asking or publishing", async () => {
@@ -119,7 +115,7 @@ describe("one-tap sharing", () => {
     expect(toasts).toEqual(["link copied"]);
   });
 
-  it("offers the reader view only for a full copy on a server that publishes", () => {
+  it("offers the reader view only for a complete copy on a server that publishes", () => {
     const offered = (item: Shareable) => {
       const view = render(<Actions item={item} />);
       const found = !!screen.queryByRole("button", { name: "share reader view" });
@@ -127,7 +123,6 @@ describe("one-tap sharing", () => {
       return found;
     };
     expect(offered(story)).toBe(true);
-    expect(offered({ ...story, preview: true })).toBe(false);
     expect(offered({ ...story, extraction_status: "pending" })).toBe(false);
     expect(offered({ ...story, articleId: null })).toBe(false);
     session.online = false;
@@ -138,17 +133,20 @@ describe("one-tap sharing", () => {
   });
 
   it("explains a refused publish and turns a link off", async () => {
-    localStorage.setItem("url-keep:reader-link-notice", "1");
-    client.enableBookmarkShare.mockRejectedValue(new ApiError(409, "preview_only", "Only a preview"));
+    client.enableBookmarkShare.mockRejectedValue(new ApiError(409, "article_changed", "Changed"));
     client.disableBookmarkShare.mockResolvedValue(undefined);
     render(<Actions item={story} />);
     fireEvent.click(screen.getByRole("button", { name: "share reader view" }));
-    await waitFor(() => expect(toasts).toEqual(["only a preview was saved"]));
+    fireEvent.click(screen.getByRole("button", { name: "publish reader copy" }));
+    await waitFor(() =>
+      expect(toasts).toEqual(["the saved copy changed, open it and try again"]),
+    );
     expect(writeText).not.toHaveBeenCalled();
+    expect(setShareUrl).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "stop sharing" }));
     await waitFor(() => expect(toasts).toContain("reader link turned off"));
     expect(client.disableBookmarkShare).toHaveBeenCalledWith(story.id);
-    expect(refresh).toHaveBeenCalledWith(true);
+    expect(setShareUrl).toHaveBeenCalledWith(story.id, null);
   });
 });

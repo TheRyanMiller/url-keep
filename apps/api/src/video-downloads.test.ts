@@ -1,10 +1,18 @@
 import { hash } from "node:crypto";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { testDatabase } from "./test-database";
-import { VideoDownloads, videoConfig } from "./video-downloads";
+import { VideoDownloads, toolVersions, videoConfig } from "./video-downloads";
 import { saveBookmark } from "./save";
 import { createApp } from "./app";
 import { newToken } from "./accounts";
@@ -57,7 +65,6 @@ it("prepares only on request and releases after verified range transfer", async 
   const { source, manager, request, bookmark, login, folder } = fixture();
   expect(source).not.toHaveBeenCalled();
   const prepare = await request("bookmarks/" + bookmark.id + "/download", "POST", {
-    quality: 720,
     available: 1024,
   });
   expect(prepare.status).toBe(202);
@@ -78,9 +85,9 @@ it("prepares only on request and releases after verified range transfer", async 
 });
 it("limits unknown lengths during transfer and rejects simultaneous work", async () => {
   const { manager, bookmark, folder } = fixture();
-  const status = manager.start(bookmark, "a", 720, 12);
-  expect(manager.start(bookmark, "a", 720, 12)).toBe(status);
-  expect(manager.start(bookmark, "other", 720, 12)).toBe("busy");
+  const status = manager.start(bookmark, "a", 12);
+  expect(manager.start(bookmark, "a", 12)).toBe(status);
+  expect(manager.start(bookmark, "other", 12)).toBe("busy");
   await vi.waitFor(() => expect(status).toMatchObject({ state: "failed", error: "device_full" }));
   expect(readdirSync(folder)).toEqual([]);
 });
@@ -96,14 +103,54 @@ it("cancels transfers and removes abandoned files after restart", async () => {
         { headers: { "Content-Type": "video/mp4" } },
       ),
   );
-  const status = manager.start(bookmark, "a", 720, 1024);
+  const status = manager.start(bookmark, "a", 1024);
   if (typeof status === "string") throw Error(status);
   await manager.remove(manager.get(status.id, bookmark.userId, "a")!);
   await manager.close();
   writeFileSync(join(folder, status.id + ".part"), "partial");
+  mkdirSync(join(folder, crypto.randomUUID()));
+  writeFileSync(join(folder, readdirSync(folder).find((name) => !name.includes("."))!, "media.f137.mp4"), "track");
+  writeFileSync(join(folder, "notes.txt"), "not ours");
   const second = new VideoDownloads(folder, config);
-  expect(readdirSync(folder)).toEqual([]);
+  expect(readdirSync(folder)).toEqual(["notes.txt"]);
   await second.close();
+});
+
+it("lets a second device start while a finished file waits, within the temporary budget", async () => {
+  const { manager, bookmark, config } = fixture();
+  const ready = async (token: string, available = 1024) => {
+    const status = manager.start(bookmark, token, available);
+    if (typeof status === "string") return status;
+    await vi.waitFor(() => expect(status.state).not.toBe("preparing"));
+    return status;
+  };
+  expect(await ready("phone")).toMatchObject({ state: "ready", bytes: media.length });
+  expect(await ready("laptop")).toMatchObject({ state: "ready" });
+  // Two copies are held. The budget is what stops a third.
+  config.capacity = media.length * 2 + 10;
+  expect(await ready("tablet")).toMatchObject({ state: "failed", error: "server_full" });
+  config.capacity = media.length * 2;
+  expect(await ready("tablet")).toBe("capacity");
+});
+
+it("keeps a prepared file while its bytes are moving, up to two hours", async () => {
+  const { manager, bookmark } = fixture();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => void vi.useRealTimers());
+  const status = manager.start(bookmark, "a", 1024);
+  if (typeof status === "string") throw Error(status);
+  await vi.waitFor(() => expect(status.state).toBe("ready"));
+  const job = manager.get(status.id, bookmark.userId, "a")!;
+  const start = job.ceiling - 120 * 60000;
+  expect(job.expires).toBe(start + 30 * 60000);
+  for (const minutes of [29, 58, 87, 116]) {
+    vi.setSystemTime(start + minutes * 60000);
+    expect(manager.get(status.id, bookmark.userId, "a")).toBe(job);
+    await manager.stream(job, undefined, false).arrayBuffer();
+    expect(job.expires).toBe(start + Math.min(minutes + 30, 120) * 60000);
+  }
+  vi.setSystemTime(start + 120 * 60000);
+  expect(manager.get(status.id, bookmark.userId, "a")).toBeUndefined();
 });
 
 it("refreshes cached video eligibility when the operator changes the policy", async () => {
@@ -128,7 +175,6 @@ it("refreshes cached video eligibility when the operator changes the policy", as
 it("discards the staged copy as soon as the bookmark is deleted", async () => {
   const { manager, bookmark, folder, request } = fixture();
   const result = await request("bookmarks/" + bookmark.id + "/download", "POST", {
-    quality: 720,
     available: 1024,
   });
   const { id } = await result.json();
@@ -141,4 +187,137 @@ it("discards the staged copy as soon as the bookmark is deleted", async () => {
   expect(readdirSync(folder)).toEqual([]);
   expect(manager.eligible(bookmark.url)).toBe(true);
   expect((await request("downloads/" + id)).status).toBe(404);
+});
+
+// Stands in for yt-dlp and FFmpeg. The server passes it no environment, so the scenario comes
+// from a file beside it.
+const tool = `#!/bin/sh
+here=$(dirname "$0")
+case "$1" in --version|-version) echo "tool 1.0"; exit 0;; esac
+printf '%s\\n' "$@" > "$here/args"
+while [ $# -gt 0 ]; do [ "$1" = "-P" ] && folder=$2; shift; done
+case "$(cat "$here/mode")" in
+  ok) echo ${media.length}; echo track > "$folder/media.f140.m4a"; cp "$here/media" "$folder/media.mp4";;
+  approximate) echo ${media.length - 1}.6; cp "$here/media" "$folder/media.mp4";;
+  announced) echo 5000; exec sleep 30;;
+  skipped) ;;
+  broken) echo NA; echo track > "$folder/media.f137.mp4"; exit 1;;
+  text) echo NA; echo "not a video at all" > "$folder/media.mp4";;
+  growing) echo NA; head -c 400 /dev/zero > "$folder/media.f137.mp4"; exec sleep 30;;
+  merging) echo NA; sleep 300 & echo $! > "$here/child"; wait;;
+esac
+`;
+const youtube = "AbCdEfGhI02";
+function listed(mode: string) {
+  const tools = mkdtempSync(join(tmpdir(), "keep-tools-"));
+  const path = join(tools, "yt-dlp");
+  writeFileSync(path, tool);
+  chmodSync(path, 0o755);
+  writeFileSync(join(tools, "media"), media);
+  writeFileSync(join(tools, "mode"), mode);
+  const store = testDatabase();
+  const folder = mkdtempSync(join(tmpdir(), "keep-video-"));
+  const config = videoConfig({
+    VIDEO_DOWNLOAD_IDS: "youtube:" + youtube,
+    YT_DLP_PATH: path,
+    FFMPEG_PATH: path,
+  });
+  const manager = new VideoDownloads(folder, config);
+  onTestFinished(async () => {
+    await manager.close();
+    rmSync(folder, { recursive: true, force: true });
+    rmSync(tools, { recursive: true, force: true });
+  });
+  const owner = store.accounts.getUserByEmail("test@example.com")!;
+  saveBookmark(store, owner.id, { url: `https://youtu.be/${youtube}?t=90&list=PL123`, saved_via: "web" });
+  const bookmark = store.getBookmarkByNormalizedUrl(owner.id, "https://www.youtube.com/watch?v=" + youtube)!;
+  const run = async (available = 1024) => {
+    const status = manager.start(bookmark, "a", available);
+    if (typeof status === "string") throw Error(status);
+    await vi.waitFor(() => expect(status.state).not.toBe("preparing"), 5000);
+    return status;
+  };
+  return { manager, folder, tools, path, bookmark, config, run };
+}
+
+it("has yt-dlp merge a listed video in a private folder and stages only the result", async () => {
+  const { manager, folder, tools, path, bookmark, run } = listed("ok");
+  const status = await run();
+  expect(status).toMatchObject({
+    state: "ready",
+    bytes: media.length,
+    total: media.length,
+    mime: "video/mp4",
+    sha256: hash("sha256", media),
+  });
+  expect(readdirSync(folder)).toEqual([status.id + ".part"]);
+  const args = readFileSync(join(tools, "args"), "utf8").trim().split("\n");
+  // Only the address built from the validated ID reaches the tool: no timestamp, no playlist.
+  expect(args.slice(-2)).toEqual(["--", "https://www.youtube.com/watch?v=" + youtube]);
+  expect(args.slice(args.indexOf("-P"), args.indexOf("-P") + 4)).toEqual([
+    "-P",
+    join(folder, status.id),
+    "-o",
+    "media.%(ext)s",
+  ]);
+  expect(args[args.indexOf("--ffmpeg-location") + 1]).toBe(path);
+  expect(args).toContain("--no-playlist");
+  const job = manager.get(status.id, bookmark.userId, "a")!;
+  expect(Buffer.from(await manager.stream(job, undefined, false).arrayBuffer())).toEqual(media);
+  await manager.remove(job);
+  expect(readdirSync(folder)).toEqual([]);
+});
+
+it("counts a merge twice against the temporary budget", async () => {
+  const { manager, bookmark, config } = listed("ok");
+  config.capacity = media.length * 2 - 1;
+  const status = manager.start(bookmark, "a", 1024);
+  if (typeof status === "string") throw Error(status);
+  // The bound is half the room, one byte short of this file.
+  await vi.waitFor(() => expect(status).toMatchObject({ state: "failed", error: "server_full" }));
+});
+
+it.each([
+  ["a size announced beyond the device's space", "announced", 1024, "device_full", 5000],
+  ["a finished file beyond the bound", "ok", media.length - 1, "device_full", media.length],
+  ["a folder that outgrows twice the bound", "growing", 100, "device_full", undefined],
+  ["a clean exit that wrote nothing", "skipped", 1024, "unavailable", undefined],
+  ["a failed run that left a track behind", "broken", 1024, "unavailable", undefined],
+  ["a result that is not a video", "text", 1024, "unavailable", undefined],
+])("fails and clears the job folder after %s", async (_name, mode, available, error, total) => {
+  const { folder, run } = listed(mode);
+  const started = Date.now();
+  const status = await run(available);
+  expect(status).toMatchObject({ state: "failed", error, bytes: 0 });
+  expect(status.total).toBe(total);
+  expect(Date.now() - started).toBeLessThan(4000);
+  expect(readdirSync(folder)).toEqual([]);
+});
+
+it("rounds an approximate size up and still requires the real file to fit", async () => {
+  const { run } = listed("approximate");
+  expect(await run(media.length)).toMatchObject({ state: "ready", total: media.length });
+});
+
+it("stops yt-dlp and the merge it started when the download is cancelled", async () => {
+  const { manager, folder, tools, bookmark } = listed("merging");
+  const status = manager.start(bookmark, "a", 1024);
+  if (typeof status === "string") throw Error(status);
+  const child = join(tools, "child");
+  await vi.waitFor(() => expect(readFileSync(child, "utf8")).toMatch(/\d/));
+  const pid = Number(readFileSync(child, "utf8"));
+  expect(process.kill(pid, 0)).toBe(true);
+  await manager.remove(manager.get(status.id, bookmark.userId, "a")!);
+  expect(() => process.kill(pid, 0)).toThrow();
+  expect(readdirSync(folder)).toEqual([]);
+});
+
+it("refuses to start when a video is listed and a tool is missing, and proves both run", () => {
+  const { path, config } = listed("ok");
+  const ids = { VIDEO_DOWNLOAD_IDS: "youtube:" + youtube };
+  expect(() => videoConfig({ ...ids, YT_DLP_PATH: path })).toThrow("FFMPEG_PATH");
+  expect(() => videoConfig({ ...ids, FFMPEG_PATH: path })).toThrow("YT_DLP_PATH");
+  expect(() => videoConfig({ ...ids, YT_DLP_PATH: path, FFMPEG_PATH: "ffmpeg" })).toThrow("FFMPEG_PATH");
+  expect(videoConfig({ YT_DLP_PATH: "/nowhere" }).tools).toBeUndefined();
+  expect(toolVersions(config.tools!)).toEqual({ ytdlp: "tool 1.0", ffmpeg: "tool 1.0" });
 });

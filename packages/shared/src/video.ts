@@ -12,44 +12,61 @@ function seconds(value: string | null) {
   return time <= 604800 ? time : 0;
 }
 
-// Parse only known routes. The original URL retains timestamps and playlist context.
-export function videoInfo(input: string): Video | null {
+// The one place that decides what a video is. Known routes only: the original URL keeps its
+// timestamp and playlist. `id` is null for a watch page this app can't play itself, such as a
+// private Vimeo link. That one is saved as a link and opens at the source.
+function parse(input: string): (Omit<Video, "id"> & { id: string | null }) | null {
   if (!URL.canParse(input)) return null;
   const url = new URL(input);
   if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.port) return null;
-  const host = url.hostname.replace(/^www\./, "");
+  const host = url.hostname.toLowerCase().replace(/^www\./, "");
   const path = url.pathname;
   const start = seconds(
     url.searchParams.get("t") ??
       url.searchParams.get("start") ??
       new URLSearchParams(url.hash.slice(1)).get("t"),
   );
-  let id;
-  if (host === "youtu.be") id = /^\/([^/]+)\/?$/.exec(path)?.[1];
-  if (
-    ["youtube.com", "m.youtube.com", "music.youtube.com", "youtube-nocookie.com"].includes(host)
-  ) {
-    id = /^\/watch\/?$/.test(path)
-      ? url.searchParams.get("v")
-      : /^\/(?:shorts|embed|live|v)\/([^/]+)\/?$/.exec(path)?.[1];
+  if (host === "youtu.be" || /^(?:m\.|music\.)?youtube\.com$|^youtube-nocookie\.com$/.test(host)) {
+    const id =
+      host === "youtu.be"
+        ? /^\/([^/]+)\/?$/.exec(path)?.[1]
+        : /^\/watch\/?$/.test(path)
+          ? (url.searchParams.get("v") ?? "")
+          : /^\/(?:shorts|embed|live|v)\/([^/]+)\/?$/.exec(path)?.[1];
+    if (id === undefined) return null;
+    return { provider: "youtube", id: /^[\w-]{11}$/.test(id) ? id : null, start };
   }
-  if (id && /^[\w-]{11}$/.test(id)) return { provider: "youtube", id, start };
   if (host === "vimeo.com" || host === "player.vimeo.com") {
-    const match = /^\/(?:video\/)?(\d+)\/?$/.exec(path);
-    if (match && !url.searchParams.has("h")) return { provider: "vimeo", id: match[1], start };
+    const id = /^\/(?:video\/)?(\d+)(\/.*)?$/.exec(path);
+    if (!id) return null;
+    const open = (!id[2] || id[2] === "/") && !url.searchParams.has("h");
+    return { provider: "vimeo", id: open ? id[1] : null, start };
   }
   if (host === "loom.com") {
-    const match = /^\/share\/([a-zA-Z0-9_-]+)\/?$/.exec(path);
-    if (match) return { provider: "loom", id: match[1], start };
+    if (!path.startsWith("/share/")) return null;
+    return { provider: "loom", id: /^\/share\/([a-zA-Z0-9_-]+)\/?$/.exec(path)?.[1] ?? null, start };
   }
   if (url.protocol === "https:" && /\.(?:mp4|m4v|webm)$/i.test(path))
     return { provider: "file", id: "", start };
   return null;
 }
 
+// A video this app can play.
+export function videoInfo(input: string): Video | null {
+  const video = parse(input);
+  return video && video.id !== null ? { ...video, id: video.id } : null;
+}
+
+// Any video page, playable here or not. These are never read as articles.
+export function isVideoPage(input: string) {
+  return parse(input) !== null;
+}
+
+// The same video saved from different links is one bookmark.
 export function videoIdentity(input: string) {
   const video = videoInfo(input);
   if (video?.provider === "youtube") return "https://www.youtube.com/watch?v=" + video.id;
   if (video?.provider === "vimeo") return "https://vimeo.com/" + video.id;
+  if (video?.provider === "loom") return "https://www.loom.com/share/" + video.id;
   return null;
 }

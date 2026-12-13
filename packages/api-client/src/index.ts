@@ -272,9 +272,12 @@ export class UrlKeepClient {
     });
   }
 
-  prepareVideo(id: string, quality: number, available: number) {
+  // `available` is the space left on this device, in bytes.
+  prepareVideo(id: string, available: number) {
     return this.request("/bookmarks/" + encodeURIComponent(id) + "/download", {
-      method: "POST", body: {quality, available}, schema: downloadStatusSchema,
+      method: "POST",
+      body: { available },
+      schema: downloadStatusSchema,
     });
   }
   videoStatus(id: string, signal?: AbortSignal) {

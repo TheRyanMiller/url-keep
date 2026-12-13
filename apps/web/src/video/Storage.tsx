@@ -9,24 +9,6 @@ import { toast } from "../toast";
 import { Section, ConfirmButton } from "../settings/controls";
 import { GB, space } from "./files";
 
-function Quality() {
-  const { files } = useVideos();
-  return (
-    <select
-      aria-label="quality"
-      value={files.quality}
-      onChange={(e) => {
-        files.configure({ quality: Number(e.target.value) });
-      }}
-    >
-      {[480, 720, 1080].map((n) => (
-        <option value={n} key={n}>
-          up to {n}p
-        </option>
-      ))}
-    </select>
-  );
-}
 export function DownloadButton({ item, menu = false }: { item: Bookmark; menu?: boolean }) {
   const { files } = useVideos();
   const { online } = useOffline();
@@ -105,7 +87,7 @@ export function DownloadButton({ item, menu = false }: { item: Bookmark; menu?: 
       </button>
       {open && (
         <Dialog
-          title={local ? "remove download?" : "download video"}
+          title={local ? "remove download?" : "download to this device"}
           onClose={() => setOpen(false)}
         >
           {local ? (
@@ -130,10 +112,7 @@ export function DownloadButton({ item, menu = false }: { item: Bookmark; menu?: 
                   {job.error}
                 </p>
               )}
-              <div className="setting-row">
-                <span>{space(free)} available</span>
-                {/\.(mp4|m4v|webm)($|[?#])/i.test(item.url) ? <span>original</span> : <Quality />}
-              </div>
+              <p>{space(free)} available</p>
               <div className="dialog-actions">
                 <Link className="text-action" to="/settings#offline-video">
                   manage storage
@@ -231,10 +210,6 @@ export function VideoSettings() {
           />
         </div>
       )}
-      <div className="setting-row">
-        <span>quality</span>
-        <Quality />
-      </div>
       {busy && (
         <button className="text-action" onClick={() => files.cancel()}>
           cancel download

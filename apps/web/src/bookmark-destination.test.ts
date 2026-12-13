@@ -53,10 +53,30 @@ describe("resolveBookmarkDestination", () => {
   });
 });
 
-it("opens recognized videos in the player and requires a local file offline", () => {
-  const video = bookmark({ bucket: "videos", url: "https://youtu.be/AbCdEfGhI01", extraction_status: null });
-  expect(resolveBookmarkDestination(video, true, false)).toEqual({kind:"watch",href:"/watch/bookmark-1"});
+it("opens a video the server can play in the player and requires a local file offline", () => {
+  const video = bookmark({
+    bucket: "videos",
+    url: "https://youtu.be/AbCdEfGhI01",
+    extraction_status: null,
+    video: { provider: "youtube", id: "AbCdEfGhI01", start: 0 },
+  });
+  expect(resolveBookmarkDestination(video, true, false)).toEqual({
+    kind: "watch",
+    href: "/watch/bookmark-1",
+  });
   expect(resolveBookmarkDestination(video, false, true).kind).toBe("watch");
   expect(resolveBookmarkDestination(video, false, false).kind).toBe("unavailable");
-  expect(resolveBookmarkDestination({...video,url:"https://youtu.be/abc"},true,false).kind).toBe("source");
+});
+
+it("opens a link-only video at its source, however playable its address looks", () => {
+  const video = bookmark({
+    bucket: "videos",
+    url: "https://youtu.be/AbCdEfGhI01",
+    extraction_status: null,
+  });
+  expect(resolveBookmarkDestination(video, true, false)).toEqual({
+    kind: "source",
+    href: "https://youtu.be/AbCdEfGhI01",
+  });
+  expect(resolveBookmarkDestination(video, false, true).kind).toBe("unavailable");
 });

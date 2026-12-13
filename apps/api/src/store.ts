@@ -416,7 +416,7 @@ export class Store {
       WHERE id = ? AND user_id = ? AND EXISTS (
         SELECT 1 FROM article_content WHERE bookmark_id = bookmarks.id
           AND user_id = bookmarks.user_id AND id = ?
-          AND extraction_status = 'complete' AND length(content_html) > 0 AND preview = 0
+          AND extraction_status = 'complete' AND length(content_html) > 0
       )`,
       shareId,
       enabledAt,

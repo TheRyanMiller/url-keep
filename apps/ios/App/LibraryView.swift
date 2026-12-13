@@ -6,12 +6,13 @@ private enum Shelf: String, CaseIterable {
 }
 
 enum LibrarySheet: Identifiable {
-    case add, settings, downloads, rename(Entry)
+    case add, settings, downloads, waiting, rename(Entry)
     var id: String {
         switch self {
         case .add: "add"
         case .settings: "settings"
         case .downloads: "downloads"
+        case .waiting: "waiting"
         case .rename(let entry): "edit-" + entry.id
         }
     }
@@ -29,16 +30,15 @@ struct LibraryView: View {
     @State private var searching = false
     @State private var sheet: LibrarySheet?
     @State private var deleting: Entry?
+    // A reader link makes the saved copy public, so every new one asks.
     @State private var confirmingShare: Entry?
     @State private var publishing: String?
-    // A reader link makes the saved copy public, so the first one on this device asks.
-    @AppStorage("readerLinkNoticeSeen") private var readerLinkNoticeSeen = false
     @FocusState private var focused: Bool
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var scheme
     @Environment(\.pageColors) private var colors
-    @AppStorage("readingStyle") private var style = ReadingStyle.press
-    @AppStorage("typeface") private var typeface = "Serif"
+    @AppStorage("readingStyle") private var style = ReadingStyle.standard
+    @AppStorage("typeface") private var typeface = ReadingStyle.ownFace
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -69,6 +69,7 @@ struct LibraryView: View {
                 switch sheet {
                 case .downloads: VideoSettings(library: library).toolbar { Button("Done") { self.sheet = nil } }
                 case .settings: SettingsView(library: library, signOut: signOut)
+                case .waiting: WaitingView(library: library)
                 case .add: EditView(library: library, entry: nil)
                 case .rename(let entry): EditView(library: library, entry: entry)
                 }
@@ -76,12 +77,12 @@ struct LibraryView: View {
             .preferredColorScheme(scheme)
             .presentationDragIndicator(.visible)
         }
-        .confirmationDialog("Download to this iPhone?", isPresented: .init(
+        .confirmationDialog("Download to this device", isPresented: .init(
             get: { downloadOffer != nil }, set: { if !$0 { downloadOffer = nil } }
         ), titleVisibility: .visible, presenting: downloadOffer) { entry in
             if library.videos.available > 0 { Button("Download") { library.videos.download(entry) } }
             Button("Manage downloads") { sheet = .downloads }
-        } message: { entry in Text(library.videos.offer(for: entry)) }
+        } message: { _ in Text(library.videos.offer) }
         .confirmationDialog("Remove download and keep the bookmark?", isPresented: .init(
             get: { removeCopy != nil }, set: { if !$0 { removeCopy = nil } }
         ), titleVisibility: .visible, presenting: removeCopy) { entry in
@@ -101,14 +102,10 @@ struct LibraryView: View {
             if entry.video { Text("“\(entry.title)” and its downloads will be removed.") }
             else { Text("“\(entry.title)” and its saved copy, audio, and public link will be removed.") }
         }
-        .alert("Share reader view?", isPresented: .init(get: { confirmingShare != nil },
-                                                         set: { if !$0 { confirmingShare = nil } }),
-               presenting: confirmingShare) { entry in
-            Button("Share reader view") {
-                readerLinkNoticeSeen = true
-                publish(entry)
-            }
-            Button("Cancel", role: .cancel) {}
+        .confirmationDialog("Publish reader copy?", isPresented: .init(
+            get: { confirmingShare != nil }, set: { if !$0 { confirmingShare = nil } }
+        ), titleVisibility: .visible, presenting: confirmingShare) { entry in
+            Button("Publish reader copy") { publish(entry) }
         } message: { _ in
             Text("Anyone with the link can read your saved copy, including subscriber-only text.")
         }
@@ -199,9 +196,10 @@ struct LibraryView: View {
                 }
             } else if let problem = library.syncProblem, library.snapshot != nil {
                 HStack {
-                    Label(([problem, "\(library.articles.count) downloaded"] +
-                           (library.waiting > 0 ? ["\(library.waiting) to send"] : [])).joined(separator: " · "),
-                          systemImage: "exclamationmark.circle")
+                    Label("\(problem) · \(library.articles.count) downloaded", systemImage: "exclamationmark.circle")
+                    if library.waiting > 0 {
+                        Button("\(library.waiting) to send") { sheet = .waiting }.underline()
+                    }
                     Spacer()
                     Button("Retry") { Task { await library.refresh(retryDownloads: true) } }.underline()
                 }.font(.caption.monospaced()).padding(.horizontal, 20).frame(minHeight: 44)
@@ -210,8 +208,15 @@ struct LibraryView: View {
                 Text(notice).font(.footnote.monospaced()).frame(maxWidth: .infinity).padding(12)
                     .background(colors.panel)
             } else if library.waiting > 0 {
-                Text("\(library.waiting) waiting to send").font(.footnote.monospaced()).frame(maxWidth: .infinity)
-                    .padding(12).background(colors.panel)
+                // A page held for a decision is marked, since it won't send on its own.
+                Button { sheet = .waiting } label: {
+                    HStack(spacing: 6) {
+                        if library.unsent.contains(where: { $0.held != nil }) {
+                            Image(systemName: "exclamationmark.circle")
+                        }
+                        Text("\(library.waiting) waiting to send")
+                    }.font(.footnote.monospaced()).frame(maxWidth: .infinity).padding(12).background(colors.panel)
+                }
             }
             if library.snapshot == nil && library.syncProblem == nil {
                 Spacer()
@@ -227,7 +232,7 @@ struct LibraryView: View {
                             else { path.append(entry.id) }
                         } label: {
                             LibraryRow(entry: entry, library: library)
-                                .fontDesign(ReadingStyle.design(typeface))
+                                .fontDesign(style.design(typeface))
                                 .foregroundStyle(colors.ink, colors.muted)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
@@ -319,10 +324,9 @@ struct LibraryView: View {
         }
         if let link = library.api.readerLink(entry) {
             ShareLink(item: link) { Label("Share reader view", systemImage: "square.and.arrow.up") }
-        } else if library.capabilities.public_sharing && entry.readable != nil && !entry.preview {
-            Button("Share reader view", systemImage: "square.and.arrow.up") {
-                if readerLinkNoticeSeen { publish(entry) } else { confirmingShare = entry }
-            }.disabled(publishing != nil)
+        } else if library.capabilities.public_sharing && entry.readable != nil {
+            Button("Publish reader copy", systemImage: "square.and.arrow.up") { confirmingShare = entry }
+                .disabled(publishing != nil)
         }
         ShareLink(item: entry.bookmark.url) { Label("Share original", systemImage: "link") }
         if entry.shared {
@@ -408,7 +412,7 @@ private struct LibraryRow: View {
                     if let audio = entry.narration, library.recordings.contains(audio.id) {
                         Image(systemName: "headphones").accessibilityLabel("Audio downloaded")
                     }
-                    if entry.preview { Text("· preview").layoutPriority(1) }
+                    if entry.preview { Text("· possible preview").layoutPriority(1) }
                 } else if entry.pending { Text("· preparing") }
                 else if entry.failed { Text("· link only") }
                 Spacer(minLength: 0)

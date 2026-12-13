@@ -20,6 +20,7 @@ import { useTheme } from "./theme";
 import { TypefacePicker } from "./TypefacePicker";
 import {
   BrandLogo,
+  InfoTip,
   Segmented,
   estimateReadMinutes,
   formatError,
@@ -163,6 +164,7 @@ export function ReaderDocument({
   author,
   publishedDate,
   wordCount,
+  preview,
   contentHtml,
   extractionStatus,
   extractionError,
@@ -179,6 +181,7 @@ export function ReaderDocument({
   author?: string | null;
   publishedDate?: string | null;
   wordCount?: number | null;
+  preview?: boolean;
   contentHtml?: string | null;
   extractionStatus: ExtractionStatus;
   extractionError?: ArticleFailureCode | null;
@@ -334,6 +337,14 @@ export function ReaderDocument({
               <span className="reader-meta-item">{resolvedPublishedDate}</span>
             ) : null}
           </div>
+          {preview ? (
+            <p className="reader-preview">
+              possible preview
+              <InfoTip label="About possible preview">
+                Only the part before a paywall or sign-up may have been saved.
+              </InfoTip>
+            </p>
+          ) : null}
         </header>
 
         {showLeadImage && imageUrl ? <ReaderLeadImage key={imageUrl} src={imageUrl} /> : null}
@@ -525,10 +536,9 @@ function Reader({ id }: { id: string }) {
           id: bookmark.id,
           title: title ?? bookmark.title,
           url: bookmark.url,
-          share_url: bookmark.share_url ?? null,
+          share_url: bookmark.share_url,
           extraction_status: article.status,
           articleId: article.status === "complete" ? article.id : null,
-          preview: article.preview ?? false,
         }
       : null;
   const readerView = shareable ? sharing.canShareReaderView(shareable) : false;
@@ -568,7 +578,7 @@ function Reader({ id }: { id: string }) {
           </p>
         </>
       )}
-      {sharing.notice}
+      {sharing.confirmation}
       {bookmark && article ? (
         <ReaderDocument
           audioControl={
@@ -600,6 +610,7 @@ function Reader({ id }: { id: string }) {
             </>
           }
           imageUrl={bookmark.image_url}
+          preview={article.preview}
           publishedDate={article.published_date}
           moreActions={
             shareable ? (

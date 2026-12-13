@@ -64,7 +64,7 @@ final class ShareTests: XCTestCase {
     }
 
     private func response(_ outcome: String = "queued", base: String? = nil) -> String {
-        let article = base.map { #"{"id":"\#($0)","status":"complete"}"# } ?? "null"
+        let article = base.map { #"{"id":"\#($0)","status":"complete","preview":false}"# } ?? "null"
         return #"{"item":{"bookmark":{"id":"b"},"article":\#(article)},"outcome":"\#(outcome)"}"#
     }
 
@@ -75,8 +75,8 @@ final class ShareTests: XCTestCase {
             guard sent.count < responses.count else { XCTFail("extra request"); throw KeepError.server }
             let body = responses[sent.count]
             sent.append(request)
-            let http = HTTPURLResponse(url: request.url!, statusCode: body == "expired" ? 401 : body == "error" ? 500 : 200,
-                                       httpVersion: nil, headerFields: nil)!
+            let status = ["expired": 401, "error": 500, "gone": 404][body] ?? 200
+            let http = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
             return (Data(body.utf8), http)
         }
         let result = try await client.save(SharedPage(url, html: html)!, token: "fixture", replacing: replacing)
@@ -88,7 +88,8 @@ final class ShareTests: XCTestCase {
         XCTAssertEqual(result, .captured(minutes: nil, preview: false))
         XCTAssertEqual(result.message, "Page saved")
         XCTAssertEqual(SaveResult.captured(minutes: 8, preview: false).message, "Saved · 8 min read")
-        XCTAssertEqual(SaveResult.captured(minutes: 1, preview: true).message, "Saved · preview only")
+        XCTAssertEqual(SaveResult.captured(minutes: 1, preview: true).message, "Saved · possible preview")
+        XCTAssertEqual(SaveResult.waiting.message, "Saved on iPhone · Open URL Keep to send")
         XCTAssertEqual(requests.map { $0.url!.path }, ["/api/bookmarks", "/api/bookmarks/b/capture"])
         XCTAssertEqual(requests.last?.httpMethod, "PUT")
         XCTAssertEqual(requests.last?.httpBody, Data("live".utf8))
@@ -112,7 +113,8 @@ final class ShareTests: XCTestCase {
             (response("stale", base: "new"), .stale),
             (response("failed_preserved", base: "previous"), .failedPreserved),
             (response("unchanged", base: "previous"), .unchanged),
-            ("error", .unconfirmed)
+            // Out of reach: the caller gets the bookmark and the copy it had, to finish the save later.
+            ("error", .unconfirmed(bookmark: "b", base: "previous"))
         ]
         for (server, expected) in cases {
             let (result, requests) = try await runSave([saved, server])
@@ -120,6 +122,11 @@ final class ShareTests: XCTestCase {
             XCTAssertEqual(requests.count, 2)
             XCTAssertEqual(requests.last?.value(forHTTPHeaderField: "X-URL-Keep-Base"), "previous")
         }
+        // A page the server refuses for good is an error, never a save to retry.
+        do { _ = try await runSave([saved, "gone"]); XCTFail("Expected a refusal") }
+        catch KeepError.unavailable {}
+        let (unsaved, _) = try await runSave([response(), "error"])
+        XCTAssertEqual(unsaved, .unconfirmed(bookmark: "b", base: nil))
         let (pending, _) = try await runSave([response(), response("failed_pending")])
         XCTAssertEqual(pending, .failedPending)
         let (video, _) = try await runSave([response("link_saved")])

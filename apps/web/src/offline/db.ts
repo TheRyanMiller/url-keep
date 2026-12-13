@@ -168,7 +168,7 @@ export async function closeOfflineDb() {
 export type LibraryBookmark = Bookmark & {
   wordCount: number;
   articleId: string | null;
-  // Only what a paywall showed. It stays private.
+  // Possibly only the part before a paywall or sign-up.
   preview: boolean;
 };
 
@@ -233,6 +233,20 @@ export async function replaceOfflineManifest(
     key: "state",
     accepted_revision: revision,
   });
+  await tx.done;
+}
+
+// A reader link made or turned off on this device. The next manifest replaces the row.
+export async function setOfflineShareUrl(
+  bookmarkId: string,
+  shareUrl: string | null,
+  generation = privateStorageGeneration,
+) {
+  const db = await getOfflineDb();
+  if (!isPrivateStorageGenerationCurrent(generation)) return;
+  const tx = db.transaction("bookmarks", "readwrite");
+  const bookmark = await tx.store.get(bookmarkId);
+  if (bookmark) await tx.store.put({ ...bookmark, share_url: shareUrl });
   await tx.done;
 }
 

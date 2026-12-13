@@ -10,7 +10,6 @@ import { parseJsonBody, errorResponse, type AppEnv } from "../http";
 import { normalizeUrl, makeId } from "../utils";
 import { sanitizeClientHtml } from "../sanitize";
 import { countWords, utf8ByteLength } from "../extraction";
-import { isPreviewCopy } from "../completeness";
 import { streamLibrary } from "../export";
 import { describeInstance } from "../instance";
 
@@ -75,9 +74,7 @@ transfer.post("/account/import", async (c) => {
     const html = sanitizeClientHtml(article.html);
     if (!autoExtract || !html.trim() || utf8ByteLength(html) > ARTICLE_CONTENT_MAX_BYTES)
       return errorResponse("invalid_article", "Invalid snapshot", 400);
-    const text = html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
-    const words = countWords(text);
-    const markers = { accessibleForFree: null, declaredWords: null };
+    const words = countWords(html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim());
     // The new random bookmark id only exists if the insert above won.
     queries.push([
       `INSERT INTO article_content(id,bookmark_id,user_id,title,content_html,word_count,author,published_date,
@@ -90,7 +87,7 @@ transfer.post("/account/import", async (c) => {
       article.author,
       article.published_date,
       article.updated_at,
-      Number(isPreviewCopy({ text, words, markers })),
+      Number(article.preview),
       article.updated_at,
       article.updated_at,
       bookmark.id,

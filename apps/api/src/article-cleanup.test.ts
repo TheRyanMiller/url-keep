@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseHTML } from "linkedom";
 import { cleanArticleHtml, preparePage } from "./article-cleanup";
+import { extractReadableSnapshot } from "./extraction";
 
 const clean = (html: string, title: string | null = "Ferry night service") =>
   cleanArticleHtml(html, { title, author: "Ana Ruiz" });
@@ -69,5 +70,83 @@ describe("article cleanup", () => {
     );
     preparePage(document);
     expect(document.body.textContent).toContain("A post written without paragraph tags.");
+  });
+});
+
+// The whole path a saved page takes. Each case is text Readability keeps on its own.
+const filler = Array.from(
+  { length: 12 },
+  (_, i) =>
+    `<p>The committee reviewed the harbor proposal in detail and asked for changes before the vote. Part ${i} of the account continues here.</p>`,
+).join("");
+const read = (body: string) =>
+  extractReadableSnapshot({
+    documentHtml: `<!doctype html><html><head><title>Harbor budget</title></head><body><article><h1>Harbor budget</h1>${filler}${body}${filler}</article></body></html>`,
+    baseUrl: "https://example.com/harbor-budget",
+  }).contentHtml;
+
+describe("cleanup of a saved page", () => {
+  it.each([
+    ["a heading whose id starts like an ad slot", '<h2 id="ad-hoc-queries">Ad hoc queries</h2>', "Ad hoc queries"],
+    ["a heading about advertising", '<h2 id="advertising-revenue">Advertising revenue</h2>', "Advertising revenue"],
+    ["a heading about newsletters", '<h2 id="newsletter-economics">Newsletter economics</h2>', "Newsletter economics"],
+    [
+      "prose in a box named for a recommendation",
+      '<div class="recommendation"><p>The panel wants fees capped at two percent, which the agency has resisted for years.</p></div>',
+      "capped at two percent",
+    ],
+    [
+      "a heading inside that box",
+      '<div class="recommendation"><h3>First finding</h3><p>Cap the fees.</p></div>',
+      "First finding",
+    ],
+    ["a short figure in a box named for advertising", '<div class="advertising-revenue"><p>Revenue: $4.2 billion</p></div>', "$4.2 billion"],
+    ["a paragraph with a trending class", '<p class="trending-up">Prices are trending up across the region for the fourth straight quarter.</p>', "fourth straight quarter"],
+    ["prose without paragraph tags", '<div class="trending-topics">Fares rose twice this year and riders noticed both times.</div>', "riders noticed both times"],
+    [
+      "a table named for recommendations",
+      '<table class="recommended-settings"><tr><th>Setting</th><th>Value</th></tr><tr><td>Cache size</td><td>512 MB</td></tr></table>',
+      "512 MB",
+    ],
+    ["code with an ad-like id", '<pre id="ad-hoc-example">select count(*) from fares</pre>', "select count(*) from fares"],
+    ["a sentence that opens with More", "<p>More than half of voters — 56% — said they approve of the plan.</p>", "56%"],
+    ["a sentence that opens with Watch", "<p>Watch: the moment the bridge reopened to traffic.</p>", "bridge reopened"],
+    ["a citation that opens with Read", "<p>Read: the full text of the ruling (PDF).</p>", "full text of the ruling"],
+    [
+      "menu words in a list of commands",
+      "<p>The File menu has four commands.</p><ul><li>Open</li><li>Save</li><li>Print</li><li>Close</li></ul>",
+      "<li>Save</li><li>Print</li>",
+    ],
+    ["a section called Comments", "<h2>Comments</h2><p>A comment starts with two slashes and runs to the end of the line.</p>", "<h2>Comments</h2>"],
+    [
+      "a refrain",
+      "<p>And miles to go before I sleep,</p><p>And miles to go before I sleep.</p>",
+      "<p>And miles to go before I sleep,</p><p>And miles to go before I sleep.</p>",
+    ],
+  ])("keeps %s", (_name, html, kept) => {
+    expect(read(html)).toContain(kept);
+  });
+
+  it("keeps a section heading that starts with By", () => {
+    const html = `<h2>By Design</h2><p>${"The building was planned around its courtyard. ".repeat(8)}</p>`;
+    expect(clean(html)).toBe(html);
+  });
+
+  it.each([
+    [
+      "a list of other stories",
+      '<div class="related-stories"><h3>Related</h3><ul><li><a href="/a">Council delays vote on transit plan</a></li><li><a href="/b">Mayor defends budget</a></li></ul></div>',
+      "Council delays vote",
+    ],
+    [
+      "a sign-up box",
+      '<div class="newsletter-signup"><h3>The Morning</h3><p>Sign up for our newsletter and get the top stories delivered to your inbox.</p><form><input type="email"><button>Subscribe</button></form></div>',
+      "The Morning",
+    ],
+    ["an ad slot", '<div class="ad-container"><span>Advertisement</span><iframe src="https://ads.example/x"></iframe></div>', "Advertisement"],
+    ["a line that only points to another story", '<p>Read more: <a href="/b">Mayor defends the harbor budget</a></p>', "Mayor defends"],
+    ["a prompt where the text stops", "<p>Subscribe to continue reading.</p>", "Subscribe to continue"],
+  ])("removes %s", (_name, html, gone) => {
+    expect(read(html)).not.toContain(gone);
   });
 });

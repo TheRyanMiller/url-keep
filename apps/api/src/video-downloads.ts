@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   createReadStream,
@@ -9,12 +9,15 @@ import {
   constants,
   mkdirSync,
   readdirSync,
+  renameSync,
   rmSync,
   statfsSync,
 } from "node:fs";
+import { rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { videoInfo, videoIdentity, type DownloadStatus } from "@url-keep/shared";
 import { publicHost } from "./network";
 import { fetchPage } from "./node/fetch";
@@ -23,10 +26,17 @@ import type { BookmarkRecord } from "./types";
 
 const GB = 1_000_000_000;
 const reserve = 256_000_000;
+const minute = 60_000;
+// A prepared file waits this long for its device. Bytes still moving reset the wait, up to
+// the ceiling.
+const IDLE = 30 * minute;
+const CEILING = 120 * minute;
+type Tools = { ytdlp: string; ffmpeg: string };
 type Config = {
   hosts: Set<string>;
   videos: Set<string>;
-  binary?: string;
+  // Present whenever a video is listed.
+  tools?: Tools;
   capacity: number;
   maxFile: number;
 };
@@ -42,25 +52,31 @@ function limit(s: string | undefined, defaultGB: number) {
   if (!Number.isSafeInteger(bytes) || bytes < 1) throw new Error("Invalid video storage limit");
   return bytes;
 }
+function executable(path: string | undefined, setting: string) {
+  if (!path || !isAbsolute(path) || !statSync(path, { throwIfNoEntry: false })?.isFile())
+    throw new Error(`Set ${setting} to the installed executable`);
+  accessSync(path, constants.X_OK);
+  return path;
+}
+// An explicit setting fails loudly: listing a video without both tools stops the server.
 export function videoConfig(env: NodeJS.ProcessEnv): Config {
   const hosts = list(env.VIDEO_DOWNLOAD_HOSTS);
   const videos = list(env.VIDEO_DOWNLOAD_IDS);
-  const binary = env.YT_DLP_PATH;
   for (const host of hosts)
     if (!/^[a-z0-9.-]+$/.test(host) || !publicHost(host))
       throw new Error("Use exact public hostnames in VIDEO_DOWNLOAD_HOSTS");
   for (const key of videos)
     if (!/^(youtube:[\w-]{11}|vimeo:\d+|loom:[\w-]+)$/.test(key))
       throw new Error("Invalid VIDEO_DOWNLOAD_IDS entry");
-  if (videos.size) {
-    if (!binary || !isAbsolute(binary) || !statSync(binary, { throwIfNoEntry: false })?.isFile())
-      throw new Error("Set YT_DLP_PATH to the installed executable");
-    accessSync(binary, constants.X_OK);
-  }
   return {
     hosts,
     videos,
-    binary,
+    tools: videos.size
+      ? {
+          ytdlp: executable(env.YT_DLP_PATH, "YT_DLP_PATH"),
+          ffmpeg: executable(env.FFMPEG_PATH, "FFMPEG_PATH"),
+        }
+      : undefined,
     capacity: limit(env.VIDEO_TEMP_GB, 5),
     maxFile: limit(env.VIDEO_FILE_GB, 2),
   };
@@ -70,20 +86,51 @@ type Job = {
   owner: string;
   token: string;
   bookmark: string;
-  quality: number;
   file: string;
   abort: AbortController;
   status: DownloadStatus;
   expires: number;
+  ceiling: number;
   running?: Promise<void>;
 };
 class TooLarge extends Error {}
 
-// The subprocess gets only a canonical provider ID, never a user-supplied URL,
-// inherited credentials, arbitrary command flags or an output filename.
-async function* retrieve(binary: string, url: string, height: number, signal: AbortSignal) {
+// The tools run without a shell and without this server's secrets.
+const toolEnv = () => ({ PATH: process.env.PATH, SystemRoot: process.env.SystemRoot });
+
+// H.264 video and AAC audio over HTTPS, up to 1280x720 either way up, else one file with both.
+const fit = (track: string) =>
+  `(${track}[height>720][height<=1280][width<=720]/${track}[width<=1280][height<=720])`;
+const FORMAT =
+  `${fit("bv[ext=mp4][protocol=https][vcodec^=avc1]")}+ba[ext=m4a][protocol=https][acodec^=mp4a]/` +
+  fit("b[ext=mp4][protocol=https][vcodec^=avc1][acodec^=mp4a]");
+
+// yt-dlp runs FFmpeg as its child for the merge, so both stop together or a merge outlives
+// its job. A process that has already been collected is left alone: its number may be reused.
+function stopTree(child: ChildProcess) {
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+  try {
+    if (process.platform === "win32")
+      spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore" });
+    else process.kill(-child.pid, "SIGKILL");
+  } catch {
+    // Already gone.
+  }
+}
+
+// Downloads the tracks of one video into `folder` and merges them there as media.mp4.
+// yt-dlp gets only an address this server built from a validated ID: never a user-supplied
+// URL, inherited credentials, command flags or an output name. Nothing from the video reaches
+// the filesystem either. Resolves with the exit status once the processes are gone.
+async function retrieve(
+  tools: Tools,
+  url: string,
+  folder: string,
+  signal: AbortSignal,
+  expected: (bytes: number) => void,
+) {
   const child = spawn(
-    binary,
+    tools.ytdlp,
     [
       "--ignore-config",
       "--no-plugin-dirs",
@@ -97,33 +144,103 @@ async function* retrieve(binary: string, url: string, height: number, signal: Ab
       "15",
       "--retries",
       "1",
+      // Finite videos and finished broadcasts only.
+      "--match-filters",
+      "live_status=not_live & duration>0",
+      "--match-filters",
+      "live_status=was_live & duration>0",
       "-f",
-      `best[ext=mp4][protocol=https][vcodec^=avc1][height<=${height}]/best[ext=mp4][protocol=https][height<=${height}]`,
+      FORMAT,
+      "--merge-output-format",
+      "mp4",
+      "--postprocessor-args",
+      "Merger:-movflags +faststart",
+      "--ffmpeg-location",
+      tools.ffmpeg,
+      "--no-simulate",
+      "--print",
+      "before_dl:%(filesize,filesize_approx)s",
+      "-P",
+      folder,
       "-o",
-      "-",
+      "media.%(ext)s",
       "--",
       url,
     ],
     {
-      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+      env: toolEnv(),
+      // Standard output carries one line, the expected size. Errors can hold signed addresses.
       stdio: ["ignore", "pipe", "ignore"],
       windowsHide: true,
+      // Its own process group, so the whole group can be stopped at once.
+      detached: process.platform !== "win32",
     },
   );
-  const exited = new Promise<boolean>((resolve) => {
-    child.once("error", () => resolve(false));
-    child.once("close", (code) => resolve(code === 0));
+  const exited = new Promise<number | null>((resolve) => {
+    child.once("error", () => resolve(null));
+    child.once("exit", (code) => resolve(code));
   });
-  const kill = () => child.kill("SIGKILL");
-  signal.addEventListener("abort", kill, { once: true });
+  const drained = new Promise<void>((resolve) => child.stdout.once("close", resolve));
+  const stop = () => stopTree(child);
+  signal.addEventListener("abort", stop, { once: true });
+  if (signal.aborted) stop();
+  let printed = "";
+  child.stdout.setEncoding("utf8").on("data", (text: string) => {
+    if (printed.length > 64) return;
+    const first = !printed.includes("\n");
+    printed += text;
+    const size = /^(\d+(?:\.\d+)?)\r?\n/.exec(printed);
+    if (first && size && Number(size[1]) >= 1) expected(Math.ceil(Number(size[1])));
+  });
   try {
-    for await (const chunk of child.stdout) yield chunk as Buffer;
-    if (!(await exited)) throw new Error("Download failed");
+    const code = await exited;
+    // The size line normally ends with the process. Whatever still holds the pipe after
+    // that must not hold the job.
+    await Promise.race([drained, sleep(1000)]);
+    return code;
   } finally {
-    signal.removeEventListener("abort", kill);
-    if (child.exitCode === null) kill();
-    await exited;
+    signal.removeEventListener("abort", stop);
+    stop();
+    child.stdout.destroy();
+    // A stopped FFmpeg can outlast yt-dlp by a moment. Signal 0 only asks whether any
+    // member of the group is left.
+    for (let i = 0; i < 30 && child.pid && process.platform !== "win32"; i++) {
+      try {
+        process.kill(-child.pid, 0);
+      } catch {
+        break;
+      }
+      await sleep(100);
+    }
   }
+}
+
+function folderBytes(folder: string) {
+  let bytes = 0;
+  for (const name of readdirSync(folder))
+    bytes += statSync(join(folder, name), { throwIfNoEntry: false })?.size ?? 0;
+  return bytes;
+}
+
+const isMedia = (prefix: Buffer, mime: string) =>
+  prefix.length >= 12 &&
+  (mime === "video/webm"
+    ? prefix.readUInt32BE() === 0x1a45dfa3
+    : prefix.toString("ascii", 4, 8) === "ftyp");
+
+// The server runs both tools by these paths. `doctor` proves they start.
+export function toolVersions(tools: Tools) {
+  const version = (path: string, flag: string) => {
+    const result = spawnSync(path, [flag], {
+      env: toolEnv(),
+      encoding: "utf8",
+      timeout: 15_000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    if (result.status !== 0) throw new Error(`${path} did not run`);
+    return result.stdout.split("\n")[0].trim();
+  };
+  return { ytdlp: version(tools.ytdlp, "--version"), ffmpeg: version(tools.ffmpeg, "-version") };
 }
 
 export class VideoDownloads {
@@ -135,9 +252,10 @@ export class VideoDownloads {
     private fetch: typeof globalThis.fetch = fetchPage,
   ) {
     mkdirSync(folder, { recursive: true, mode: 0o700 });
-    // A restart invalidates unfinished transfers. Never touch unrelated files.
-    for (const file of readdirSync(folder))
-      if (/^[0-9a-f-]{36}\.part$/.test(file)) rmSync(join(folder, file), { force: true });
+    // A restart abandons staged files and job folders. Never touch unrelated files.
+    for (const name of readdirSync(folder))
+      if (/^[0-9a-f-]{36}(\.part)?$/.test(name))
+        rmSync(join(folder, name), { recursive: true, force: true });
     this.timer = setInterval(() => this.sweep(), 30_000).unref();
   }
 
@@ -161,7 +279,7 @@ export class VideoDownloads {
     const info = videoInfo(url);
     if (!info) return false;
     if (info.provider === "file") return this.config.hosts.has(new URL(url).hostname);
-    return !!this.config.binary && this.config.videos.has(info.provider + ":" + info.id);
+    return this.config.videos.has(info.provider + ":" + info.id);
   }
 
   get(id: string, user: string, token: string) {
@@ -174,113 +292,57 @@ export class VideoDownloads {
       if (job.owner === user && job.bookmark === bookmark) await this.remove(job);
   }
 
-  start(bookmark: BookmarkRecord, token: string, quality: number, available: number) {
+  start(bookmark: BookmarkRecord, token: string, available: number) {
     this.sweep();
     if (bookmark.bucket !== "videos" || !this.eligible(bookmark.url)) return "disabled";
     const active = [...this.jobs.values()];
     // Retry a lost response from this session without preparing the same file twice.
-    const previous = active.find((job) => job.owner === bookmark.userId);
-    if (
-      previous?.token === token &&
-      previous.bookmark === bookmark.id &&
-      previous.quality === quality &&
-      previous.status.state !== "failed" &&
-      !previous.abort.signal.aborted
-    )
-      return previous.status;
-    if (active.some((job) => job.running || job.owner === bookmark.userId)) return "busy";
-    const free = this.config.capacity - active.reduce((n, job) => n + job.status.bytes, 0);
+    const previous = active.find(
+      (job) =>
+        job.owner === bookmark.userId &&
+        job.token === token &&
+        job.bookmark === bookmark.id &&
+        job.status.state !== "failed" &&
+        !job.abort.signal.aborted,
+    );
+    if (previous) return previous.status;
+    // One preparation at a time. A finished file waiting for its device holds no slot,
+    // only its bytes of the temporary budget.
+    if (active.some((job) => job.running)) return "busy";
+    const held = active.reduce((n, job) => n + job.status.bytes, 0);
     const disk = statfsSync(this.folder);
-    const max = Math.min(this.config.maxFile, available, free, disk.bavail * disk.bsize - reserve);
+    // A merge holds both tracks and the result at once, so it needs twice its bound.
+    const copies = videoInfo(bookmark.url)!.provider === "file" ? 1 : 2;
+    const room = Math.min(this.config.capacity - held, disk.bavail * disk.bsize - reserve) / copies;
+    const max = Math.floor(Math.min(this.config.maxFile, available, room));
     if (max <= 0) return "capacity";
     const id = randomUUID();
     const job: Job = {
       owner: bookmark.userId,
       token,
       bookmark: bookmark.id,
-      quality,
       file: join(this.folder, id + ".part"),
       abort: new AbortController(),
       status: { id, state: "preparing", bytes: 0 },
-      expires: Date.now() + 30 * 60000,
+      expires: Date.now() + IDLE,
+      ceiling: Date.now() + CEILING,
     };
     this.jobs.set(id, job);
-    job.running = this.prepare(job, bookmark.url, quality, max, available).finally(() => {
+    job.running = this.prepare(job, bookmark.url, max, available).finally(() => {
       job.running = undefined;
     });
     return job.status;
   }
 
-  private async prepare(job: Job, url: string, quality: number, max: number, available: number) {
-    const signal = AbortSignal.any([job.abort.signal, AbortSignal.timeout(20 * 60000)]);
+  private async prepare(job: Job, url: string, max: number, available: number) {
+    const signal = AbortSignal.any([job.abort.signal, AbortSignal.timeout(20 * minute)]);
     const status = job.status;
     try {
-      const info = videoInfo(url)!;
-      let source: AsyncIterable<Uint8Array>;
-      let expected = 0;
-      let mime = "video/mp4";
-      if (info.provider === "file") {
-        const res = await this.fetch(url, { redirect: "error", signal });
-        mime = res.headers.get("content-type")?.split(";")[0] ?? "";
-        expected = Number(res.headers.get("content-length") ?? 0);
-        if (
-          res.status !== 200 ||
-          !res.body ||
-          !["video/mp4", "video/webm", "video/x-m4v"].includes(mime) ||
-          expected > max
-        ) {
-          await res.body?.cancel();
-          if (expected > max) {
-            status.total = expected;
-            throw new TooLarge();
-          }
-          throw new Error("Invalid source");
-        }
-        if (expected > 0) status.total = expected;
-        source = Readable.fromWeb(res.body as import("node:stream/web").ReadableStream<Uint8Array>);
-      } else {
-        source = retrieve(
-          this.config.binary!,
-          videoIdentity(url) ?? "https://www.loom.com/share/" + info.id,
-          quality,
-          signal,
-        );
-      }
-      const hash = createHash("sha256");
-      let prefix = Buffer.alloc(0);
-      // An early quota failure can end the pipeline before an asynchronous
-      // open finishes. Own the file before starting and close it before unlinking.
-      const output = createWriteStream(job.file, { fd: openSync(job.file, "wx", 0o600) });
-      const closed = new Promise<void>((resolve) => output.once("close", resolve));
-      try {
-        await pipeline(
-          source,
-          async function* (chunks) {
-            for await (const chunk of chunks) {
-              if (status.bytes + chunk.byteLength > max) throw new TooLarge();
-              if (prefix.length < 12)
-                prefix = Buffer.concat([prefix, chunk.subarray(0, 12 - prefix.length)]);
-              hash.update(chunk);
-              status.bytes += chunk.byteLength;
-              yield chunk;
-            }
-          },
-          output,
-          { signal },
-        );
-      } finally {
-        output.destroy();
-        await closed;
-      }
-      if (
-        (expected && expected !== status.bytes) ||
-        prefix.length < 12 ||
-        (mime === "video/webm"
-          ? prefix.readUInt32BE() !== 0x1a45dfa3
-          : prefix.toString("ascii", 4, 8) !== "ftyp")
-      )
-        throw new Error("Invalid media");
-      status.sha256 = hash.digest("hex");
+      const { mime, sha256 } =
+        videoInfo(url)!.provider === "file"
+          ? await this.direct(job, url, max, signal)
+          : await this.merged(job, videoIdentity(url)!, max, signal);
+      status.sha256 = sha256;
       status.mime = mime;
       status.state = "ready";
     } catch (error) {
@@ -294,7 +356,105 @@ export class VideoDownloads {
           : "unavailable";
       status.bytes = 0;
     }
-    job.expires = Date.now() + (status.state === "ready" ? 30 : 2) * 60000;
+    job.ceiling = Date.now() + CEILING;
+    job.expires = Date.now() + (status.state === "ready" ? IDLE : 2 * minute);
+  }
+
+  // A direct file is copied as it arrives, hashed and capped in the same pass.
+  private async direct(job: Job, url: string, max: number, signal: AbortSignal) {
+    const status = job.status;
+    const res = await this.fetch(url, { redirect: "error", signal });
+    const mime = res.headers.get("content-type")?.split(";")[0] ?? "";
+    const expected = Number(res.headers.get("content-length") ?? 0);
+    if (
+      res.status !== 200 ||
+      !res.body ||
+      !["video/mp4", "video/webm", "video/x-m4v"].includes(mime) ||
+      expected > max
+    ) {
+      await res.body?.cancel();
+      if (expected > max) {
+        status.total = expected;
+        throw new TooLarge();
+      }
+      throw new Error("Invalid source");
+    }
+    if (expected > 0) status.total = expected;
+    const hash = createHash("sha256");
+    let prefix = Buffer.alloc(0);
+    // An early quota failure can end the pipeline before an asynchronous
+    // open finishes. Own the file before starting and close it before unlinking.
+    const output = createWriteStream(job.file, { fd: openSync(job.file, "wx", 0o600) });
+    const closed = new Promise<void>((resolve) => output.once("close", resolve));
+    try {
+      await pipeline(
+        Readable.fromWeb(res.body as import("node:stream/web").ReadableStream<Uint8Array>),
+        async function* (chunks) {
+          for await (const chunk of chunks) {
+            if (status.bytes + chunk.byteLength > max) throw new TooLarge();
+            if (prefix.length < 12)
+              prefix = Buffer.concat([prefix, chunk.subarray(0, 12 - prefix.length)]);
+            hash.update(chunk);
+            status.bytes += chunk.byteLength;
+            yield chunk;
+          }
+        },
+        output,
+        { signal },
+      );
+    } finally {
+      output.destroy();
+      await closed;
+    }
+    if ((expected && expected !== status.bytes) || !isMedia(prefix, mime))
+      throw new Error("Invalid media");
+    return { mime, sha256: hash.digest("hex") };
+  }
+
+  // A listed video is downloaded and merged by yt-dlp in a folder of its own. Whatever the
+  // run leaves there, a stray track included, goes with the folder.
+  private async merged(job: Job, url: string, max: number, signal: AbortSignal) {
+    const status = job.status;
+    const folder = join(this.folder, status.id);
+    mkdirSync(folder, { mode: 0o700 });
+    const over = new AbortController();
+    // The printed size is a hint, missing or approximate. The folder is the measure.
+    const measure = setInterval(() => {
+      if (folderBytes(folder) > 2 * max) over.abort();
+    }, 1000);
+    try {
+      const code = await retrieve(
+        this.config.tools!,
+        url,
+        folder,
+        AbortSignal.any([signal, over.signal]),
+        (bytes) => {
+          status.total = bytes;
+          if (bytes > max) over.abort();
+        },
+      );
+      if (over.signal.aborted) throw new TooLarge();
+      signal.throwIfAborted();
+      // A clean exit can still leave no file, as when the broadcast filter skips the video.
+      const media = join(folder, "media.mp4");
+      const bytes = statSync(media, { throwIfNoEntry: false })?.size ?? 0;
+      if (code !== 0 || !bytes) throw new Error("Download failed");
+      if (bytes > max) throw new TooLarge();
+      const hash = createHash("sha256");
+      let prefix = Buffer.alloc(0);
+      for await (const chunk of createReadStream(media, { signal })) {
+        if (prefix.length < 12)
+          prefix = Buffer.concat([prefix, chunk.subarray(0, 12 - prefix.length)]);
+        hash.update(chunk);
+      }
+      if (!isMedia(prefix, "video/mp4")) throw new Error("Invalid media");
+      renameSync(media, job.file);
+      status.bytes = bytes;
+      return { mime: "video/mp4", sha256: hash.digest("hex") };
+    } finally {
+      clearInterval(measure);
+      await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   }
 
   stream(job: Job, range: string | undefined, head: boolean) {
@@ -312,12 +472,18 @@ export class VideoDownloads {
       ETag: '"' + sha256 + '"',
     };
     if (match) headers["Content-Range"] = `bytes ${start}-${end}/${bytes}`;
-    const body = head
-      ? null
-      : (Readable.toWeb(createReadStream(job.file, { start, end, signal: job.abort.signal }), {
-          strategy: { highWaterMark: 2 },
-        }) as ReadableStream<Uint8Array>);
-    return new Response(body, { headers, status: match ? 206 : 200 });
+    if (head) return new Response(null, { headers, status: match ? 206 : 200 });
+    const file = Readable.toWeb(createReadStream(job.file, { start, end, signal: job.abort.signal }), {
+      strategy: { highWaterMark: 2 },
+    }) as ReadableStream<Uint8Array>;
+    // A slow transfer keeps its file for as long as bytes keep moving.
+    const moving = new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        job.expires = Math.min(Date.now() + IDLE, job.ceiling);
+        controller.enqueue(chunk);
+      },
+    });
+    return new Response(file.pipeThrough(moving), { headers, status: match ? 206 : 200 });
   }
   async remove(job: Job) {
     job.abort.abort();

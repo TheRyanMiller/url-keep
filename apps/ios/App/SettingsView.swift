@@ -14,7 +14,12 @@ struct SettingsView: View {
                 Text(library.api.session.user.email).textSelection(.enabled)
                 LabeledContent("Server", value: library.api.session.origin.absoluteString)
                     .font(.subheadline).textSelection(.enabled)
-                Button("Sign out", role: .destructive) { signingOut = true }
+                Button("Sign out", role: .destructive) {
+                    Task {
+                        await library.checkOutbox()
+                        signingOut = true
+                    }
+                }
             }.listRowBackground(colors.panel)
             Section("Reading") {
                 ReaderPreferences()
@@ -66,28 +71,14 @@ struct SettingsView: View {
         .toolbar { Button("Done") { dismiss() } }
         .confirmationDialog("Remove this library from your iPhone?", isPresented: $signingOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) { signOut() }
-        } message: { Text("Downloads and reading positions will be removed. Your server keeps your saves.") }
+        } message: {
+            let unsent = library.waiting == 0 ? "" :
+                "\(library.waiting) unsent \(library.waiting == 1 ? "page" : "pages") will be deleted. "
+            Text(unsent + "Downloads and reading positions will be removed. Your server keeps your saves.")
+        }
         .confirmationDialog("Remove all downloaded articles and audio?", isPresented: $clearing, titleVisibility: .visible) {
             Button("Clear downloads", role: .destructive) { Task { await library.clearDownloads() } }
         } message: { Text("Automatic downloads will switch to When opened. Your saves and reading positions stay intact.") }
-    }
-}
-
-enum ReadingStyle: String, CaseIterable {
-    case classic = "Classic", press = "Press", calm = "Calm"
-
-    var typeface: String {
-        switch self {
-        case .classic: "Mono"
-        case .press: "Serif"
-        case .calm: "Sans"
-        }
-    }
-
-    var radius: CGFloat { self == .classic ? 0 : self == .press ? 2 : 12 }
-
-    static func design(_ face: String) -> Font.Design {
-        face == "Serif" ? .serif : face == "Mono" ? .monospaced : .default
     }
 }
 
@@ -108,17 +99,14 @@ extension View {
 
 struct ReaderPreferences: View {
     @AppStorage("appearance", store: KeepAppearance.store) private var mode = "System"
-    @AppStorage("palette", store: KeepAppearance.store) private var palette = Palette.graphite
-    @AppStorage("readingStyle") private var style = ReadingStyle.press
+    @AppStorage("palette", store: KeepAppearance.store) private var palette = Palette.standard
+    @AppStorage("readingStyle") private var style = ReadingStyle.standard
     @AppStorage("readerSize") private var size = 19
-    @AppStorage("typeface") private var typeface = "Serif"
+    @AppStorage("typeface") private var typeface = ReadingStyle.ownFace
     @AppStorage("readerSpacing") private var spacing = "Normal"
 
     var body: some View {
-        Picker("Style", selection: Binding(get: { style }, set: { choice in
-            style = choice
-            typeface = choice.typeface
-        })) {
+        Picker("Style", selection: $style) {
             ForEach(ReadingStyle.allCases, id: \.self) { Text($0.rawValue) }
         }
         Picker("Mode", selection: $mode) {
@@ -126,14 +114,14 @@ struct ReaderPreferences: View {
         }
         PalettePicker(selection: $palette, style: style, face: typeface)
         Picker("Typeface", selection: $typeface) {
-            ForEach(["Serif", "Sans", "Mono"], id: \.self) { Text($0) }
+            ForEach([ReadingStyle.ownFace, "Mono", "Serif", "Sans"], id: \.self) { Text($0) }
         }
         Stepper("Text size · \(size)", value: $size, in: 15...28).tint(nil)
         Picker("Line spacing", selection: $spacing) {
             ForEach(["Tight", "Normal", "Loose"], id: \.self) { Text($0) }
         }
-        Button("Reset typography") { size = 19; typeface = style.typeface; spacing = "Normal" }
-            .disabled(size == 19 && typeface == style.typeface && spacing == "Normal")
+        Button("Reset typography") { size = 19; typeface = ReadingStyle.ownFace; spacing = "Normal" }
+            .disabled(size == 19 && typeface == ReadingStyle.ownFace && spacing == "Normal")
     }
 }
 
@@ -183,7 +171,7 @@ private struct PalettePicker: View {
 
     private func sample(_ colors: PageColors) -> some View {
         VStack(spacing: 5) {
-            Text("Aa").font(.system(size: 17, weight: .semibold, design: ReadingStyle.design(face)))
+            Text("Aa").font(.system(size: 17, weight: .semibold, design: style.design(face)))
                 .lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(colors.ink)
             Rectangle().fill(colors.accent).frame(width: 16, height: 2)
         }.frame(maxWidth: .infinity, minHeight: 48).background(colors.page)

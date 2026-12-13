@@ -1,7 +1,6 @@
 import {
   ARTICLE_TITLE_MAX_CHARS,
   classifyBookmarkUrl,
-  videoInfo,
   toReadableBookmarkUrl,
   type Bookmark,
 } from "@url-keep/shared";
@@ -214,7 +213,6 @@ function BookmarkRow({
   const [failedImage, setFailedImage] = useState<string>();
   const { files, history } = useVideos();
   const video = bookmark.bucket === "videos";
-  const info = video && videoInfo(bookmark.url);
   const local = video && files.has(bookmark.id);
   const watch = history.get(bookmark.id);
   const destination = resolveBookmarkDestination(bookmark, offline.online, video ? local : available);
@@ -257,12 +255,17 @@ function BookmarkRow({
         </span>
         <span className="bookmark-meta">
           <span>{(video && bookmark.site_name) || getDomain(bookmark.url).replace(/^www\./, "")}</span>
-          {info && info.provider === "youtube" && bookmark.site_name && <span>YouTube</span>}
+          {bookmark.video?.provider === "youtube" && bookmark.site_name && <span>YouTube</span>}
           {reader && bookmark.wordCount > 0 && (
             <span>
               {progress
                 ? `${Math.max(1, Math.ceil(minutes * (1 - progress)))} min left`
                 : `${minutes} min read`}
+            </span>
+          )}
+          {bookmark.preview && (
+            <span title="only the part before a paywall or sign-up may have been saved">
+              possible preview
             </span>
           )}
           {video && watch.duration > 0 && <span>{watch.position > 0
@@ -488,10 +491,14 @@ export function Library() {
     }
   });
   const pending = loading || !offline.initialized;
-  const preparing = bookmarks.some((item) =>
-    item.extraction_status === "pending" ||
-    (item.bucket === "videos" && !item.site_name && Date.now() - Date.parse(item.created_at) < 60000
-      && videoInfo(item.url)?.provider !== "file"),
+  // A playable video gets its title and channel from the provider shortly after it is saved.
+  const preparing = bookmarks.some(
+    (item) =>
+      item.extraction_status === "pending" ||
+      (item.video &&
+        item.video.provider !== "file" &&
+        !item.site_name &&
+        Date.now() - Date.parse(item.created_at) < 60000),
   );
   const [positions] = useState(readPositions);
 
@@ -821,7 +828,7 @@ export function Library() {
         />
       )}
       {renaming && <RenameDialog bookmark={renaming} onClose={() => setRenaming(null)} />}
-      {sharing.notice}
+      {sharing.confirmation}
     </div>
   );
 }

@@ -8,17 +8,32 @@ var ExtensionPreprocessingJS = {
       // but omit app state, form values and editable drafts before transport.
       const inert = document.implementation.createHTMLDocument("");
       const root = inert.importNode(document.documentElement, true);
-      // Keep the photo the browser actually chose and loaded, and its shape, which
-      // lazy loaders and responsive markup otherwise hide from the server.
+      // Keep the photo the browser chose and loaded together with its shape, and drop the
+      // alternatives it passed over, so the server cannot pair that shape with another file.
+      // An image still waiting on a lazy loader keeps its markup as the page wrote it.
       const live = document.documentElement.querySelectorAll("img");
       const copies = root.querySelectorAll("img");
+      // Resolves a relative address the way the page does, and never throws.
+      const link = document.createElement("a");
       if (live.length === copies.length) {
         live.forEach((image, index) => {
+          const loaded = image.currentSrc || "";
+          if (!/^https:/.test(loaded) || !image.naturalWidth || !image.naturalHeight) return;
+          const lazy = [...image.attributes].filter(
+            ({ name, value }) => /^data-.*(src|srcset|original|url)$/.test(name) && value.trim(),
+          );
+          const names = (value) =>
+            value.split(/\s+/).some((part) => ((link.href = part.replace(/,$/, "")), link.href === loaded));
+          if (!lazy.every(({ value }) => names(value))) return;
           const copy = copies[index];
-          if (/^https:/.test(image.currentSrc || "")) copy.setAttribute("src", image.currentSrc);
-          if (image.naturalWidth && image.naturalHeight) {
-            copy.setAttribute("width", String(image.naturalWidth));
-            copy.setAttribute("height", String(image.naturalHeight));
+          copy.setAttribute("src", loaded);
+          copy.setAttribute("width", String(image.naturalWidth));
+          copy.setAttribute("height", String(image.naturalHeight));
+          for (const name of ["srcset", "sizes", "loading", ...lazy.map(({ name }) => name)]) {
+            copy.removeAttribute(name);
+          }
+          if (copy.parentElement?.tagName === "PICTURE") {
+            copy.parentElement.querySelectorAll("source").forEach((source) => source.remove());
           }
         });
       }

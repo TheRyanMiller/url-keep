@@ -4,8 +4,6 @@ import AVFoundation
 
 @main
 struct URLKeepApp: App {
-    init() { KeepAppearance.migrate() }
-
     var body: some Scene {
         WindowGroup {
             AccountView().modifier(KeepAppearance())
@@ -84,7 +82,7 @@ struct AccountView: View {
         do { try await current.close() }
         catch { message = "Couldn’t remove all downloads. Restart the app to finish cleanup." }
         if !expired {
-            Outbox.shared?.clear()
+            await Outbox.shared?.discardAll(for: session)
             do { try await current.api.client.logout(session.token) }
             catch KeepError.signIn { return }
             catch { message = "Signed out on this iPhone. Revoke the session in web settings when online." }

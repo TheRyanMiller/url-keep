@@ -2,30 +2,17 @@ import SwiftUI
 import XCTest
 
 final class LibraryTests: XCTestCase {
-    @MainActor
-    func testPaletteMigrationPreservesModeAndLeavesLaterSelectionsAlone() throws {
-        let name = "appearance-tests-" + UUID().uuidString
-        let previous = try XCTUnwrap(UserDefaults(suiteName: name))
-        let shared = try XCTUnwrap(UserDefaults(suiteName: name + "-shared"))
-        defer {
-            previous.removePersistentDomain(forName: name)
-            shared.removePersistentDomain(forName: name + "-shared")
+    func testNewInstallIsClassicAndGraphiteAndTheTypefaceFollowsTheStyle() {
+        XCTAssertEqual(ReadingStyle.standard, .classic)
+        XCTAssertEqual(Palette.standard, .graphite)
+        let own: [(ReadingStyle, Font.Design)] = [(.classic, .monospaced), (.press, .serif), (.calm, .default)]
+        for (style, design) in own {
+            XCTAssertEqual(style.design(ReadingStyle.ownFace), design)
+            // A typeface the user picked survives a change of style.
+            XCTAssertEqual(style.design("Mono"), .monospaced)
+            XCTAssertEqual(style.design("Serif"), .serif)
+            XCTAssertEqual(style.design("Sans"), .default)
         }
-        previous.set("Dark", forKey: "appearance")
-        previous.set("Paper", forKey: "readerPage")
-        KeepAppearance.migrate(from: previous, to: shared)
-        XCTAssertEqual(shared.string(forKey: "palette"), Palette.paper.rawValue)
-        XCTAssertEqual(shared.string(forKey: "appearance"), "Dark")
-
-        shared.set(Palette.atlantic.rawValue, forKey: "palette")
-        shared.set("System", forKey: "appearance")
-        KeepAppearance.migrate(from: previous, to: shared)
-        XCTAssertEqual(shared.string(forKey: "palette"), Palette.atlantic.rawValue)
-        XCTAssertEqual(shared.string(forKey: "appearance"), "System")
-
-        previous.set("Plain", forKey: "readerPage")
-        KeepAppearance.migrate(from: previous, to: previous)
-        XCTAssertEqual(previous.string(forKey: "palette"), Palette.graphite.rawValue)
     }
 
     func testPaletteColorsKeepTextLegibleInBothModes() {
@@ -55,7 +42,6 @@ final class LibraryTests: XCTestCase {
     private let origin = URL(string: "https://library.example")!
     private let id = "12345678-1234-4234-8234-123456789abc"
     private let article = "22345678-1234-4234-8234-123456789abc"
-    private static let previewOnly = #"{"error":{"code":"preview_only","message":"Only a preview was saved"}}"#
     private let info = Instance(capabilities: .init(narration: true, public_sharing: true),
                                 id: String(repeating: "a", count: 32), epoch: String(repeating: "b", count: 32),
                                 protocol: 1, setup_required: false, limits: .init(capture_bytes: 5242880))
@@ -65,8 +51,10 @@ final class LibraryTests: XCTestCase {
     }
     private var entry: Entry {
         Entry(bookmark: .init(id: id, title: "Tides", url: URL(string: "https://news.test/a|b?[x]=a+b&ref=1")!,
-                              bucket: "reading", created_at: "2026-12-12T00:00:00.000Z", extraction_status: "complete"),
-              article: .init(id: article, status: "complete", word_count: 360, author: "Jane", published_date: nil),
+                              bucket: "reading", created_at: "2026-12-12T00:00:00.000Z", extraction_status: "complete",
+                              share_url: nil),
+              article: .init(id: article, status: "complete", word_count: 360, author: "Jane", published_date: nil,
+                             preview: false),
               narration: nil)
     }
 
@@ -76,8 +64,8 @@ final class LibraryTests: XCTestCase {
             inspect(request)
             guard !remaining.isEmpty else { XCTFail("Unexpected request"); throw KeepError.server }
             let text = remaining.removeFirst()
-            let status = ["expired": 401, "limit": 429, "down": 503, "missing": 404, "bad": 400, "conflict": 409,
-                          Self.previewOnly: 409][text] ?? 200
+            let status = ["expired": 401, "limit": 429, "down": 503, "missing": 404, "bad": 400,
+                          "conflict": 409][text] ?? 200
             let reply = HTTPURLResponse(url: request.url!, statusCode: status,
                                         httpVersion: nil, headerFields: nil)!
             return (Data(text.utf8), reply)
@@ -141,14 +129,15 @@ final class LibraryTests: XCTestCase {
                 return (Data(), response)
             }
             let body = try JSONDecoder().decode([String: Int].self, from: XCTUnwrap(request.httpBody))
-            XCTAssertEqual(body, ["quality": 720, "available": 100_000_000])
+            XCTAssertEqual(body, ["available": 100_000_000])
             prepared.fulfill()
             return (Data(#"{"id":"\#(id)","state":"preparing","bytes":0}"#.utf8), response)
         }
         let library = VideoLibrary(api: LibraryAPI(session, client: client), root: root)
         library.open()
         let saved = Entry(bookmark: .init(id: id, title: "Test", url: URL(string: "https://example.com/movie.mp4")!,
-                                          bucket: "videos", created_at: "", extraction_status: nil, downloadable: true),
+                                          bucket: "videos", created_at: "", extraction_status: nil, share_url: nil,
+                                          downloadable: true),
                           article: nil, narration: nil)
         library.reconcile([saved])
         XCTAssertTrue(calls.isEmpty)
@@ -300,43 +289,249 @@ final class LibraryTests: XCTestCase {
         XCTAssertNil(api([]).readerLink(foreign))
     }
 
-    func testPreviewCopyIsNotPublished() async throws {
-        do { _ = try await api([Self.previewOnly]).share(entry, publish: true); XCTFail("Unexpected public link") }
-        catch KeepError.previewOnly {}
+    func testPossiblePreviewCanBePublishedButAChangedCopyCannot() async throws {
+        let preview = Entry(bookmark: entry.bookmark,
+                            article: .init(id: article, status: "complete", word_count: 40, author: nil,
+                                           published_date: nil, preview: true),
+                            narration: nil)
+        let live = #"{"item":{"enabled":true,"share_url":"https://library.example/s/0123456789abcdef0123456789abcdef"}}"#
+        let link = try await api([live]).share(preview, publish: true)
+        XCTAssertEqual(link?.path, "/s/0123456789abcdef0123456789abcdef")
         do { _ = try await api(["conflict"]).share(entry, publish: true); XCTFail("Unexpected public link") }
         catch KeepError.changed {}
     }
 
-    func testOfflineSavesWaitAndThenSendInOrder() async throws {
+    private func newOutbox() -> Outbox {
         let outbox = Outbox(folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
-        defer { outbox.clear() }
+        addTeardownBlock { try? FileManager.default.removeItem(at: outbox.folder) }
+        return outbox
+    }
+
+    private func page(_ name: String, html: String? = "<p>Page</p>") -> SharedPage {
+        SharedPage(URL(string: "https://news.test/" + name)!, title: name, html: html)!
+    }
+
+    // A server answer about a bookmark and the complete copy it holds, if any.
+    private func saved(_ outcome: String, copy: String? = nil, bookmark: String = "b") -> String {
+        let article = copy.map { #"{"id":"\#($0)","status":"complete","preview":false}"# } ?? "null"
+        return #"{"item":{"bookmark":{"id":"\#(bookmark)"},"article":\#(article)},"outcome":"\#(outcome)"}"#
+    }
+
+    private let shorter = #"{"item":{"bookmark":{"id":"b"},"article":null},"outcome":"review","review":{"text":"teaser","saved_chars":900,"approval":"proof"}}"#
+
+    func testRetrySendsOnlyTheCopyRecordedWithThePage() async throws {
+        let outbox = newOutbox()
+        // The first request reached the server, so the bookmark and the copy it had are on record.
+        try outbox.add(page("known"), for: session, bookmark: "b", base: "old")
+        var requests = [URLRequest]()
+        var sent = await outbox.deliver(as: session, client: api([saved("captured", copy: "new")]) { requests.append($0) }.client)
+        XCTAssertEqual(sent, 1)
+        XCTAssertEqual(requests.map { $0.httpMethod! + " " + $0.url!.path }, ["PUT /api/bookmarks/b/capture"])
+        XCTAssertEqual(requests[0].value(forHTTPHeaderField: "X-URL-Keep-Base"), "old")
+        XCTAssertNil(requests[0].value(forHTTPHeaderField: "X-URL-Keep-Replace"))
+        var left = await outbox.items(for: session)
+        XCTAssertTrue(left.isEmpty)
+
+        // Nothing reached the server. The bookmark is found now, but the copy it holds may be
+        // newer than the page, so it is never named and the page can't replace it.
+        try outbox.add(page("unknown"), for: session)
+        requests = []
+        sent = await outbox.deliver(as: session, client: api([saved("preserved", copy: "newer"), saved("stale", copy: "newer")]) {
+            requests.append($0)
+        }.client)
+        XCTAssertEqual(sent, 0)
+        XCTAssertEqual(requests.map(\.httpMethod), ["POST", "PUT"])
+        XCTAssertNil(requests[1].value(forHTTPHeaderField: "X-URL-Keep-Base"))
+        left = await outbox.items(for: session)
+        XCTAssertEqual(left.map(\.held), [.conflict])
+        XCTAssertEqual(left.first?.html, "<p>Page</p>")
+        XCTAssertEqual(left.first?.bookmark, "b")
+        XCTAssertNil(left.first?.base)
+
+        // A held page waits for the user. The automatic sender makes no request for it.
+        sent = await outbox.deliver(as: session, client: api([]).client)
+        XCTAssertEqual(sent, 0)
+    }
+
+    func testPagesThatNeedADecisionAreHeldWithoutBlockingLaterOnes() async throws {
+        let outbox = newOutbox()
+        for name in ["shorter", "failed", "gone", "fine"] {
+            try outbox.add(page(name), for: session, bookmark: name, base: "copy")
+        }
+        var requests = [URLRequest]()
+        let replies = [shorter, saved("failed_preserved", copy: "copy"), "missing", saved("captured", copy: "next")]
+        let sent = await outbox.deliver(as: session, client: api(replies) { requests.append($0) }.client)
+        XCTAssertEqual(sent, 1)
+        XCTAssertEqual(requests.map { $0.url!.pathComponents[3] }, ["shorter", "failed", "gone", "fine"])
+        XCTAssertTrue(requests.allSatisfy { $0.value(forHTTPHeaderField: "X-URL-Keep-Replace") == nil },
+                      "No approval is sent automatically")
+        let left = await outbox.items(for: session)
+        XCTAssertEqual(left.map(\.title), ["shorter", "failed", "gone"])
+        XCTAssertEqual(left.map(\.held), [.conflict, .rejected, .rejected])
+        XCTAssertTrue(left.allSatisfy { $0.html == "<p>Page</p>" })
+    }
+
+    func testALostUploadKeepsThePageAndWhatTheServerSaid() async throws {
+        let outbox = newOutbox()
+        try outbox.add(page("first"), for: session)
+        try outbox.add(page("second"), for: session)
+        // The bookmark is created, then the upload times out. This once deleted the only copy.
+        var requests = [URLRequest]()
+        let created = saved("queued")
+        let timeout = KeepClient(origin: origin) { request in
+            requests.append(request)
+            if request.httpMethod == "PUT" { throw URLError(.timedOut) }
+            return (Data(created.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        var sent = await outbox.deliver(as: session, client: timeout)
+        XCTAssertEqual(sent, 0)
+        XCTAssertEqual(requests.map(\.httpMethod), ["POST", "PUT"], "The run stops, so saves arrive in order")
+        // Offline, a server that is down or busy, and an expired session decide nothing either.
+        let offline = KeepClient(origin: origin) { _ in throw URLError(.notConnectedToInternet) }
+        for client in [offline, api(["down"]).client, api(["limit"]).client, api(["expired"]).client] {
+            sent = await outbox.deliver(as: session, client: client)
+            XCTAssertEqual(sent, 0)
+        }
+        let left = await outbox.items(for: session)
+        XCTAssertEqual(left.map(\.title), ["first", "second"])
+        XCTAssertEqual(left.map(\.held), [nil, nil])
+        XCTAssertEqual(left.map(\.bookmark), ["b", nil])
+        XCTAssertEqual(left.map(\.html), ["<p>Page</p>", "<p>Page</p>"])
+
+        // The next run doesn't ask for the first bookmark again and still names no copy.
+        requests = []
+        let replies = [saved("captured", copy: "one"), saved("queued", bookmark: "c"), saved("captured", copy: "two", bookmark: "c")]
+        sent = await outbox.deliver(as: session, client: api(replies) { requests.append($0) }.client)
+        XCTAssertEqual(sent, 2)
+        XCTAssertEqual(requests.map { $0.httpMethod! + " " + $0.url!.path },
+                       ["PUT /api/bookmarks/b/capture", "POST /api/bookmarks", "PUT /api/bookmarks/c/capture"])
+        XCTAssertTrue(requests.allSatisfy { $0.value(forHTTPHeaderField: "X-URL-Keep-Base") == nil })
+    }
+
+    func testOtherAccountsAndUnreadableFilesAreLeftAlone() async throws {
+        let outbox = newOutbox()
         let other = Session(origin: origin, instance: info, libraryID: UUID(), token: "other",
                             user: .init(id: article, email: "other@example.test"))
-        try outbox.add(SharedPage(URL(string: "https://news.test/first")!, title: "First", html: "<p>One</p>")!,
-                       for: session)
-        try outbox.add(SharedPage(URL(string: "https://news.test/elsewhere")!)!, for: other)
-        try outbox.add(SharedPage(URL(string: "https://news.test/second")!, title: "Second")!, for: session)
-        XCTAssertEqual(outbox.items().map(\.url.path), ["/first", "/elsewhere", "/second"])
-        XCTAssertEqual(outbox.items().first?.html, "<p>One</p>")
-
-        // Still offline, or the server is down: nothing is sent and nothing is lost.
-        let offline = KeepClient(origin: origin) { _ in throw URLError(.notConnectedToInternet) }
-        for client in [offline, api(["down"]).client] {
-            let result = await outbox.deliver(as: session, client: client)
-            XCTAssertEqual(result.waiting, 2)
-            XCTAssertEqual(result.refused, [])
-        }
-        // Another account's save is never sent.
-        XCTAssertEqual(outbox.items().map(\.url.path), ["/first", "/second"])
+        try outbox.add(page("mine", html: nil), for: session)
+        try outbox.add(page("theirs"), for: other)
+        let unreadable = outbox.folder.appending(path: "unreadable.json")
+        try Data("not a queued page".utf8).write(to: unreadable)
 
         var requests = [URLRequest]()
-        let queued = #"{"item":{"bookmark":{"id":"b"},"article":null},"outcome":"queued"}"#
-        let online = await outbox.deliver(as: session, client: api(["bad", queued]) { requests.append($0) }.client)
-        XCTAssertEqual(online.waiting, 0)
-        XCTAssertEqual(online.refused, ["First"])
+        let sent = await outbox.deliver(as: session, client: api([saved("queued")]) { requests.append($0) }.client)
+        XCTAssertEqual(sent, 1)
         XCTAssertEqual(try requests.map { try JSONDecoder().decode([String: String].self, from: $0.httpBody!)["url"] },
-                       ["https://news.test/first", "https://news.test/second"])
-        XCTAssertTrue(outbox.items().isEmpty)
+                       ["https://news.test/mine"])
+
+        // A voluntary sign-out removes this account's pages and nothing else.
+        try outbox.add(page("again"), for: session)
+        var mine = await outbox.items(for: session)
+        XCTAssertEqual(mine.map(\.title), ["again"], "Another account's page is never shown")
+        await outbox.discardAll(for: session)
+        mine = await outbox.items(for: session)
+        XCTAssertTrue(mine.isEmpty)
+        let theirs = await outbox.items(for: other)
+        XCTAssertEqual(theirs.map(\.title), ["theirs"])
+        XCTAssertEqual(theirs.first?.html, "<p>Page</p>")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unreadable.path))
+    }
+
+    func testRestoredServerNeedsAFreshDecision() async throws {
+        let outbox = newOutbox()
+        try outbox.add(page("before"), for: session, bookmark: "b", base: "old")
+        let instance = Instance(capabilities: info.capabilities, id: info.id, epoch: String(repeating: "c", count: 32),
+                                protocol: 1, setup_required: false, limits: info.limits)
+        let restored = Session(origin: origin, instance: instance, libraryID: UUID(), token: "fixture",
+                               user: .init(id: id, email: "person@example.test"))
+        var sent = await outbox.deliver(as: restored, client: api([]).client)
+        XCTAssertEqual(sent, 0)
+        let left = await outbox.items(for: restored)
+        XCTAssertEqual(left.map(\.held), [.restored])
+        XCTAssertEqual(left.first?.html, "<p>Page</p>")
+
+        // The user asks for it again: the save starts over without the old server's bookmark or copy.
+        await outbox.release(left[0], for: restored)
+        var requests = [URLRequest]()
+        let replies = [saved("queued", bookmark: "n"), saved("captured", copy: "x", bookmark: "n")]
+        sent = await outbox.deliver(as: restored, client: api(replies) { requests.append($0) }.client)
+        XCTAssertEqual(sent, 1)
+        XCTAssertEqual(requests.map { $0.url!.path }, ["/api/bookmarks", "/api/bookmarks/n/capture"])
+        XCTAssertNil(requests[1].value(forHTTPHeaderField: "X-URL-Keep-Base"))
+    }
+
+    func testPageQueuedByAnEarlierVersionStillSends() async throws {
+        let outbox = newOutbox()
+        try FileManager.default.createDirectory(at: outbox.folder, withIntermediateDirectories: true)
+        let name = UUID().uuidString
+        let old = #"{"id":"\#(name)","owner":"\#(Outbox.owner(session))","url":"https://news.test/old","title":"Old","html":"<p>Old</p>","queued":700000000}"#
+        try Data(old.utf8).write(to: outbox.folder.appending(path: name + ".json"))
+        var requests = [URLRequest]()
+        let sent = await outbox.deliver(as: session, client: api([saved("queued"), saved("captured", copy: "x")]) {
+            requests.append($0)
+        }.client)
+        XCTAssertEqual(sent, 1)
+        XCTAssertEqual(requests.last?.httpBody, Data("<p>Old</p>".utf8))
+        XCTAssertNil(requests.last?.value(forHTTPHeaderField: "X-URL-Keep-Base"))
+        let left = await outbox.items(for: session)
+        XCTAssertTrue(left.isEmpty)
+    }
+
+    func testUsingTheNewCopyIsAnExplicitReplacement() async throws {
+        let outbox = newOutbox()
+        try outbox.add(page("held"), for: session, bookmark: "b", base: "old")
+        _ = await outbox.deliver(as: session, client: api([saved("stale", copy: "newer")]).client)
+        let held = await outbox.items(for: session)
+        XCTAssertEqual(held.map(\.held), [.conflict])
+
+        // Unreachable: the page stays held.
+        let lost = try await outbox.replace(held[0], as: session, client: api([saved("preserved", copy: "newer"), "down"]).client)
+        XCTAssertEqual(lost, .unconfirmed(bookmark: "b", base: "newer"))
+        var left = await outbox.items(for: session)
+        XCTAssertEqual(left, held)
+
+        // The copy saved now is the base, and the approval the server asks for is given.
+        var requests = [URLRequest]()
+        let replies = [saved("preserved", copy: "newer"), shorter, saved("captured", copy: "mine")]
+        let result = try await outbox.replace(held[0], as: session, client: api(replies) { requests.append($0) }.client)
+        XCTAssertEqual(result, .captured(minutes: nil, preview: false))
+        XCTAssertEqual(requests.map(\.httpMethod), ["POST", "PUT", "PUT"])
+        XCTAssertEqual(requests.map { $0.value(forHTTPHeaderField: "X-URL-Keep-Base") }, [nil, "newer", "newer"])
+        XCTAssertEqual(requests.map { $0.value(forHTTPHeaderField: "X-URL-Keep-Replace") }, [nil, nil, "proof"])
+        left = await outbox.items(for: session)
+        XCTAssertTrue(left.isEmpty)
+    }
+
+    @MainActor func testUnsentPagesGoOnlyAfterTheServerIsVerified() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let outbox = newOutbox()
+        let current = session
+        try outbox.add(page("link", html: nil), for: current)
+        let server = try json(info)
+        let version = #"{"revision":1}"#
+
+        // A server restored from a backup answers with another epoch. The session ends and
+        // the page stays on the phone.
+        var requests = [URLRequest]()
+        let restored = api([server.replacingOccurrences(of: info.epoch, with: info.id)]) { requests.append($0) }
+        var library = Library(current, client: restored.client, root: root, outbox: outbox)
+        await library.refresh()
+        XCTAssertTrue(library.expired)
+        XCTAssertEqual(library.waiting, 1)
+        XCTAssertEqual(requests.map { $0.url!.path }, ["/api/instance"])
+        try await library.close()
+
+        requests = []
+        let online = api([server, version, #"{"items":[],"next_cursor":null}"#, version, saved("queued"), server, version]) {
+            requests.append($0)
+        }
+        library = Library(current, client: online.client, root: root, outbox: outbox)
+        await library.refresh()
+        XCTAssertEqual(library.waiting, 0)
+        XCTAssertEqual(requests.map { $0.url!.path },
+                       ["/api/instance", "/api/sync/revision", "/api/sync/manifest", "/api/sync/revision",
+                        "/api/bookmarks", "/api/instance", "/api/sync/revision"])
+        try await library.close()
     }
 
     func testConnectExplainsAnAddressWithoutURLKeep() async throws {
@@ -508,8 +703,11 @@ final class LibraryTests: XCTestCase {
         let library = Library(current, client: KeepClient(origin: origin) { _ in throw URLError(.notConnectedToInternet) },
                               root: root, outbox: nil) { request in
             fetched.append(request)
-            let body = request.url?.lastPathComponent == "photo.png" ? png : Data("<html>Not found</html>".utf8)
-            return (body, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            let name = request.url?.lastPathComponent
+            let body = name == "gone" ? Data("<html>Not found</html>".utf8) : png
+            let length = name == "huge.png" ? ["Content-Length": String(Library.photoLimit + 1)] : nil
+            return (try await self.arriving(body),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: length)!)
         }
         await library.refresh()
         XCTAssertEqual(library.articles, [article])
@@ -524,6 +722,8 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(fetched.count, 1, "The second read comes from the phone")
         do { _ = try await library.photo(URL(string: "https://img.example/gone")!, article: article); XCTFail("Kept a page as a photo") }
         catch KeepError.unavailable {}
+        do { _ = try await library.photo(URL(string: "https://img.example/huge.png")!, article: article); XCTFail("Kept an oversized photo") }
+        catch KeepError.unavailable {}
 
         let folder = root.appending(path: current.libraryID.uuidString).appending(path: article + ".photos")
         XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
@@ -532,15 +732,41 @@ final class LibraryTests: XCTestCase {
         try await library.close()
     }
 
+    // A response body the way a photo arrives: one byte after another.
+    private func arriving(_ body: Data) async throws -> URLSession.AsyncBytes {
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        try body.write(to: file)
+        addTeardownBlock { try? FileManager.default.removeItem(at: file) }
+        return try await URLSession.shared.bytes(from: file).0
+    }
+
+    func testPhotoStopsArrivingOnceItIsTooLarge() async throws {
+        func reply(_ status: Int = 200, length: Int? = nil) -> HTTPURLResponse {
+            HTTPURLResponse(url: origin, statusCode: status, httpVersion: nil,
+                            headerFields: length.map { ["Content-Length": String($0)] })!
+        }
+        let whole = try await Library.read(arriving(Data(count: 1_000)), reply(), limit: 1_000)
+        XCTAssertEqual(whole.count, 1_000)
+        // One byte over, with no length announced: only reading it shows.
+        do { _ = try await Library.read(arriving(Data(count: 1_001)), reply(), limit: 1_000); XCTFail("Kept an oversized photo") }
+        catch KeepError.unavailable {}
+        // A length over the limit is refused up front, whatever then arrives.
+        do { _ = try await Library.read(arriving(Data(count: 10)), reply(length: 1_001), limit: 1_000); XCTFail("Kept an oversized photo") }
+        catch KeepError.unavailable {}
+        do { _ = try await Library.read(arriving(Data(count: 10)), reply(404), limit: 1_000); XCTFail("Kept an error page") }
+        catch KeepError.unavailable {}
+    }
+
     @MainActor func testRecentArticlesArePreparedToOpenComplete() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let current = session
         let elsewhere = Entry(bookmark: .init(id: "32345678-1234-4234-8234-123456789abc", title: "Elsewhere",
                                               url: URL(string: "https://news.test/b")!, bucket: "reading",
-                                              created_at: "2026-12-12T00:00:00.000Z", extraction_status: "complete"),
+                                              created_at: "2026-12-12T00:00:00.000Z", extraction_status: "complete",
+                                              share_url: nil),
                               article: .init(id: "42345678-1234-4234-8234-123456789abc", status: "complete",
-                                             word_count: 10, author: nil, published_date: nil),
+                                             word_count: 10, author: nil, published_date: nil, preview: false),
                               narration: nil)
         let files = LibraryFiles(id: current.libraryID, root: root)
         _ = try await files.open()

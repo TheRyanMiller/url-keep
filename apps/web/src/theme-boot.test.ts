@@ -33,7 +33,7 @@ it("starts in the classic style with light bars when nothing is saved", () => {
   expect(bars()).toEqual(["#fafaf9", "#fafaf9"]);
 });
 
-it("gives a saved style its own typeface, as the app will, and colors the bars to match", () => {
+it("gives a saved style its own typeface, as the app will, and leaves the palette alone", () => {
   localStorage.setItem("url_keep_theme", "dark");
   localStorage.setItem("url_keep_style", "press");
   new Function(boot)();
@@ -41,9 +41,9 @@ it("gives a saved style its own typeface, as the app will, and colors the bars t
     theme: "dark",
     style: "press",
     typeface: "serif",
-    palette: "paper",
+    palette: "graphite",
   });
-  expect(bars()).toEqual(["#292724", "#292724"]);
+  expect(bars()).toEqual(["#24262b", "#24262b"]);
 });
 
 it("paints both browser bars with the selected palette in either mode before React starts", () => {
@@ -68,7 +68,7 @@ it("keeps a typeface chosen apart from the style and ignores values it does not 
   localStorage.setItem("url_keep_palette", "constructor");
   localStorage.setItem("url_keep_typeface", "mono");
   new Function(boot)();
-  expect(root.dataset).toMatchObject({ style: "calm", typeface: "mono", palette: "sage" });
+  expect(root.dataset).toMatchObject({ style: "calm", typeface: "mono", palette: "graphite" });
 
   localStorage.setItem("url_keep_style", "other");
   localStorage.setItem("url_keep_typeface", "other");

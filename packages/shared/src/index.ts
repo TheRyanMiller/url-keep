@@ -78,8 +78,8 @@ export const bookmarkSchema = z.object({
   created_at: z.string(),
   updated_at: z.string(),
   extraction_status: extractionStatusSchema.nullable(),
-  // The live public reader link. Older servers leave it out.
-  share_url: z.string().url().nullable().default(null),
+  // The live public reader link.
+  share_url: z.string().url().nullable(),
 });
 
 export const contentSourceSchema = z.enum(["client", "server"]);
@@ -107,8 +107,8 @@ export const articleMetadataSchema = z.object({
   author: z.string().nullable(),
   published_date: z.string().nullable(),
   content_source: contentSourceSchema.nullable(),
-  // Only what a paywall or sign-up wall showed. Older servers leave it out.
-  preview: z.boolean().default(false),
+  // Possibly only what a paywall or sign-up wall showed.
+  preview: z.boolean(),
   updated_at: z.string(),
 });
 
@@ -235,6 +235,7 @@ export const transferRecordSchema = z.object({
       author: z.string().max(ARTICLE_AUTHOR_MAX_CHARS).nullable(),
       published_date: z.string().max(ARTICLE_PUBLISHED_DATE_MAX_CHARS).nullable(),
       updated_at: z.iso.datetime(),
+      preview: z.boolean(),
       html: z.string().min(1).max(ARTICLE_CONTENT_MAX_BYTES),
     })
     .nullable(),
@@ -322,14 +323,15 @@ export type UpdateBookmarkTitleRequest = z.infer<typeof updateBookmarkTitleReque
 export type ContentSource = z.infer<typeof contentSourceSchema>;
 export type ChangePasswordRequest = z.infer<typeof changePasswordRequestSchema>;
 
-export const downloadRequestSchema=z.object({
-  quality:z.union([z.literal(480),z.literal(720),z.literal(1080)]),
-  available:z.number().int().positive()
+// The space left on the device that asks. The server never prepares a larger file.
+export const downloadRequestSchema = z.object({ available: z.number().int().positive() });
+export const downloadStatusSchema = z.object({
+  id: z.uuid(),
+  state: z.enum(["preparing", "ready", "failed"]),
+  bytes: z.number().int().nonnegative(),
+  total: z.number().int().positive().optional(),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  mime: z.string().optional(),
+  error: z.enum(["device_full", "server_full", "unavailable"]).optional(),
 });
-export const downloadStatusSchema=z.object({
-  id:z.uuid(), state:z.enum(["preparing","ready","failed"]),
-  bytes:z.number().int().nonnegative(), total:z.number().int().positive().optional(),
-  sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),mime:z.string().optional(),
-  error:z.enum(["device_full","server_full","unavailable"]).optional(),
-});
-export type DownloadStatus=z.infer<typeof downloadStatusSchema>;
+export type DownloadStatus = z.infer<typeof downloadStatusSchema>;

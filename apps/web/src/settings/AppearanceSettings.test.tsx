@@ -21,10 +21,11 @@ afterEach(() => {
   delete root.dataset.typeface;
 });
 
-it("applies a matching face with each style and keeps color and list density independent", () => {
+it("lets the typeface follow the style until one is chosen, apart from color and list density", () => {
   const settings = render(<AppearanceSettings />);
   expect(option("classic")).toHaveAttribute("aria-pressed", "true");
-  expect(option("mono")).toHaveAttribute("aria-pressed", "true");
+  expect(option("style default")).toHaveAttribute("aria-pressed", "true");
+  expect(root.dataset.typeface).toBe("mono");
   expect(compact()).not.toBeChecked();
 
   fireEvent.click(option("dark"));
@@ -33,36 +34,42 @@ it("applies a matching face with each style and keeps color and list density ind
   expect(root.dataset).toMatchObject({ style: "press", typeface: "serif", theme: "dark" });
   fireEvent.click(option("calm"));
   expect(root.dataset).toMatchObject({ style: "calm", typeface: "sans", theme: "dark" });
+  expect(localStorage.getItem("url_keep_typeface")).toBeNull();
+
   fireEvent.click(option("mono"));
+  fireEvent.click(option("press"));
+  expect(root.dataset).toMatchObject({ style: "press", typeface: "mono" });
   settings.unmount();
 
   render(<AppearanceSettings />);
-  expect(root.dataset).toMatchObject({ style: "calm", typeface: "mono", theme: "dark" });
+  expect(root.dataset).toMatchObject({ style: "press", typeface: "mono", theme: "dark" });
+  expect(option("mono")).toHaveAttribute("aria-pressed", "true");
   expect(compact()).toBeChecked();
+  fireEvent.click(option("style default"));
+  expect(root.dataset.typeface).toBe("serif");
+  expect(localStorage.getItem("url_keep_typeface")).toBeNull();
   fireEvent.click(compact());
   expect(compact()).not.toBeChecked();
-  expect(option("calm")).toHaveAttribute("aria-pressed", "true");
+  expect(option("press")).toHaveAttribute("aria-pressed", "true");
 });
 
-it("preserves existing colors across the first style change, then remembers an independent palette", () => {
+it("starts every style on graphite and remembers a palette chosen apart from the style", () => {
   localStorage.setItem("url_keep_style", "press");
   const settings = render(<AppearanceSettings />);
-  expect(option("paper")).toHaveAttribute("aria-pressed", "true");
+  expect(option("graphite")).toHaveAttribute("aria-pressed", "true");
   fireEvent.click(option("calm"));
-  expect(localStorage.getItem("url_keep_palette")).toBe("paper");
-  fireEvent.click(option("mono"));
-  fireEvent.click(option("dark"));
-  fireEvent.click(compact());
+  expect(option("graphite")).toHaveAttribute("aria-pressed", "true");
+  expect(localStorage.getItem("url_keep_palette")).toBeNull();
   fireEvent.click(option("atlantic"));
+  fireEvent.click(option("dark"));
   settings.unmount();
   render(<AppearanceSettings />);
   expect(root.dataset).toMatchObject({
     palette: "atlantic",
     theme: "dark",
-    typeface: "mono",
+    typeface: "sans",
     style: "calm",
   });
-  expect(compact()).toBeChecked();
   fireEvent.click(option("press"));
   fireEvent.click(option("light"));
   expect(option("atlantic")).toHaveAttribute("aria-pressed", "true");
@@ -73,13 +80,14 @@ it("responds to other tabs and falls back safely for unknown values", () => {
   localStorage.setItem("url_keep_typeface", "other");
   localStorage.setItem("url_keep_palette", "unknown");
   render(<AppearanceSettings />);
-  expect(root.dataset).toMatchObject({ style: "classic", typeface: "mono" });
+  expect(root.dataset).toMatchObject({ style: "classic", typeface: "mono", palette: "graphite" });
 
   localStorage.setItem("url_keep_style", "press");
   localStorage.setItem("url_keep_compact", "true");
   fireEvent(window, new StorageEvent("storage", { key: "url_keep_style" }));
   expect(option("press")).toHaveAttribute("aria-pressed", "true");
-  expect(option("serif")).toHaveAttribute("aria-pressed", "true");
+  expect(option("style default")).toHaveAttribute("aria-pressed", "true");
+  expect(root.dataset.typeface).toBe("serif");
   expect(compact()).toBeChecked();
   localStorage.setItem("url_keep_palette", "plum");
   fireEvent(window, new StorageEvent("storage", { key: "url_keep_palette" }));
