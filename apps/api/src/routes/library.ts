@@ -75,7 +75,11 @@ function bookmarkMutationItem(
   content: ArticleContentRecord | null,
 ) {
   return {
-    bookmark: bookmarkToApi(bookmark, shareOrigin(c)),
+    bookmark: {
+      ...bookmarkToApi(bookmark, shareOrigin(c)),
+      ...(bookmark.bucket === "videos" && c.env.DOWNLOADS?.eligible(bookmark.url)
+        ? { downloadable: true } : {}),
+    },
     article: articleMetadataToApi(content),
   };
 }

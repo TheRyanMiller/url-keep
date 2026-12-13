@@ -5,13 +5,16 @@ import { Hono } from "hono";
 import { api } from "../app";
 import { startJobs } from "../jobs";
 import { issueSetup } from "../accounts";
-import { runtime, port, host } from "./runtime";
+import { join } from "node:path";
+import { VideoDownloads, videoConfig } from "../video-downloads";
+import { runtime, port, host, directory } from "./runtime";
 import { fetchPage } from "./fetch";
 import { describeInstance } from "../instance";
 import { findSharePreview, withSharePreview } from "../share-preview";
 
 export function start(interactive: boolean) {
-  const env = runtime();
+  const downloads = new VideoDownloads(join(directory, "video-tmp"), videoConfig(process.env));
+  const env = { ...runtime(), DOWNLOADS: downloads };
   const info = describeInstance(env);
   const reader = new Hono();
   const asset = readerAssets();
@@ -70,7 +73,7 @@ export function start(interactive: boolean) {
   async function shutdown() {
     // Unfinished leases and cleanup requests are durable on the next start.
     setTimeout(() => process.exit(1), 20000).unref();
-    await Promise.all([stopJobs(), new Promise<void>((resolve) => server.close(() => resolve()))]);
+    await Promise.all([stopJobs(), downloads.close(), new Promise<void>((resolve) => server.close(() => resolve()))]);
     env.DB.close();
     process.exit(0);
   }

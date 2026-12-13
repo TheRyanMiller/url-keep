@@ -11,6 +11,7 @@ import type {
 
 export type ServerContext = {
   DB: Database;
+  DOWNLOADS?: import("./video-downloads").VideoDownloads;
   PUBLIC_ORIGIN: string;
   PUBLIC_SHARING?: string;
   FETCH_PAGE?: typeof fetch;

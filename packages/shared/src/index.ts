@@ -64,6 +64,7 @@ export const bookmarkSchema = z.object({
   url: z.string().url(),
   normalized_url: z.string().url(),
   bucket: bookmarkBucketSchema,
+  downloadable: z.boolean().optional(),
   title: z.string(),
   title_source: internalTitleSourceSchema,
   image_url: z.string().url().nullable(),
@@ -315,3 +316,15 @@ export type CreateBookmarkRequest = z.infer<typeof createBookmarkRequestSchema>;
 export type UpdateBookmarkTitleRequest = z.infer<typeof updateBookmarkTitleRequestSchema>;
 export type ContentSource = z.infer<typeof contentSourceSchema>;
 export type ChangePasswordRequest = z.infer<typeof changePasswordRequestSchema>;
+
+export const downloadRequestSchema=z.object({
+  quality:z.union([z.literal(480),z.literal(720),z.literal(1080)]),
+  available:z.number().int().positive()
+});
+export const downloadStatusSchema=z.object({
+  id:z.uuid(), state:z.enum(["preparing","ready","failed"]),
+  bytes:z.number().int().nonnegative(), total:z.number().int().positive().optional(),
+  sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),mime:z.string().optional(),
+  error:z.enum(["device_full","server_full","unavailable"]).optional(),
+});
+export type DownloadStatus=z.infer<typeof downloadStatusSchema>;

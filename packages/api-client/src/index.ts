@@ -1,5 +1,6 @@
 import {
   instanceSchema,
+  downloadStatusSchema,
   watchChangesSchema,
   watchResultSchema,
   type Checkpoint,
@@ -269,6 +270,25 @@ export class UrlKeepClient {
       token: null,
       schema: publicShareArticleResponseSchema,
     });
+  }
+
+  prepareVideo(id: string, quality: number, available: number) {
+    return this.request("/bookmarks/" + encodeURIComponent(id) + "/download", {
+      method: "POST", body: {quality, available}, schema: downloadStatusSchema,
+    });
+  }
+  videoStatus(id: string) {
+    return this.request("/downloads/" + encodeURIComponent(id), { schema: downloadStatusSchema });
+  }
+  async videoFile(id: string, signal: AbortSignal, offset: number) {
+    const res = await this.fetchResponse("/downloads/" + encodeURIComponent(id) + "/file", {
+      signal, headers: offset ? { Range: "bytes=" + offset + "-" } : {},
+    });
+    if (!res.ok) await this.throwResponseError(res, true);
+    return res;
+  }
+  async releaseVideo(id: string) {
+    await this.request("/downloads/" + encodeURIComponent(id), {method:"DELETE"});
   }
 
   watchChanges(after: number) {
