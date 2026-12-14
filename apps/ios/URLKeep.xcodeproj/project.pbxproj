@@ -36,6 +36,7 @@
         B9A71120A9EA46A69B321124 /* protocol.json in Resources */ = {isa = PBXBuildFile; fileRef = B9A71120A9EA46A69B321123; };
 		01972D37413418ACDD66BF79 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C012F84600D7CACBC6B9731 /* ShareViewController.swift */; };
 		05DD00DBDE856B207D1E7726 /* Input.swift in Sources */ = {isa = PBXBuildFile; fileRef = 321FC46B7AF0B27C3E3DE544 /* Input.swift */; };
+		7C1E5A9D3B2F4E6081A4C502 /* PageCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C1E5A9D3B2F4E6081A4C501 /* PageCapture.swift */; };
 		0D7C64EA2F3D387FC9D11FF5 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 062B35756606860BDE24725A /* Assets.xcassets */; };
 		0C0A8EA89E9B48149FF7F26E /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 3FDED759F8304AA99D49150C /* PrivacyInfo.xcprivacy */; };
 		21E33905BDFDA3CA8ED5DA83 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1A9FBC135237912A90BB451B /* Foundation.framework */; };
@@ -49,6 +50,7 @@
 		8116FBF2BB26E3A9BC8E0707 /* Capture.js in Resources */ = {isa = PBXBuildFile; fileRef = E0670DB2E845020C00ABE0DD /* Capture.js */; };
 		950EC41AF333D88B2632B238 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1A9FBC135237912A90BB451B /* Foundation.framework */; };
 		A5568A9CAD3E99E4056D4E00 /* Input.swift in Sources */ = {isa = PBXBuildFile; fileRef = 321FC46B7AF0B27C3E3DE544 /* Input.swift */; };
+		7C1E5A9D3B2F4E6081A4C503 /* PageCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C1E5A9D3B2F4E6081A4C501 /* PageCapture.swift */; };
 		AE406E48B764817D979589DE /* SessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FEE4587E6F69D2A83B1D63C /* SessionStore.swift */; };
 		A30FC63650EA10E7AA936E9F /* Outbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD28FD672263EEBE45A2A23B /* Outbox.swift */; };
 		C186FE11BADB346EEFD3244E /* URLKeepApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51E152E8D4EDAEB173A29517 /* URLKeepApp.swift */; };
@@ -108,6 +110,7 @@
 		CD28FD672263EEBE45A2A23B /* Outbox.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = Outbox.swift; path = Shared/Outbox.swift; sourceTree = "<group>"; };
 		310FB740364C3EA5B7B66D89 /* ShareTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ShareTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		321FC46B7AF0B27C3E3DE544 /* Input.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = Input.swift; path = Share/Input.swift; sourceTree = "<group>"; };
+		7C1E5A9D3B2F4E6081A4C501 /* PageCapture.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = PageCapture.swift; path = Share/PageCapture.swift; sourceTree = "<group>"; };
 		5019E76BFA1B866575BFA351 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; name = Info.plist; path = Share/Info.plist; sourceTree = "<group>"; };
 		51E152E8D4EDAEB173A29517 /* URLKeepApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = URLKeepApp.swift; path = App/URLKeepApp.swift; sourceTree = "<group>"; };
 		5838E91573383627D1211A78 /* URLKeep.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; name = URLKeep.entitlements; path = Shared/URLKeep.entitlements; sourceTree = "<group>"; };
@@ -179,6 +182,7 @@
 				51E152E8D4EDAEB173A29517 /* URLKeepApp.swift */,
 				5019E76BFA1B866575BFA351 /* Info.plist */,
 				321FC46B7AF0B27C3E3DE544 /* Input.swift */,
+				7C1E5A9D3B2F4E6081A4C501 /* PageCapture.swift */,
 				2C012F84600D7CACBC6B9731 /* ShareViewController.swift */,
 				4BE35AB19B204171A62FD170 /* Appearance.swift */,
 				EE25CC1B5BC345CE97F79800 /* CaptureReviewView.swift */,
@@ -335,6 +339,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				05DD00DBDE856B207D1E7726 /* Input.swift in Sources */,
+				7C1E5A9D3B2F4E6081A4C502 /* PageCapture.swift in Sources */,
 				01972D37413418ACDD66BF79 /* ShareViewController.swift in Sources */,
 				C2042012A8686D0FCD769E3F /* Brand.swift in Sources */,
 				4BE35AB19B204171A62FD171 /* Appearance.swift in Sources */,
@@ -385,6 +390,7 @@
 				B9A71120A9EA46A69B321130 /* SessionStore.swift in Sources */,
 				5D127DD4ADCC32408D86C0C4 /* Outbox.swift in Sources */,
 				A5568A9CAD3E99E4056D4E00 /* Input.swift in Sources */,
+				7C1E5A9D3B2F4E6081A4C503 /* PageCapture.swift in Sources */,
 				7A6DF8AFF4A1EA0DC7681B0F /* KeepClient.swift in Sources */,
 				7DA018CE650EB607A26F4960 /* ShareTests.swift in Sources */,
 			);

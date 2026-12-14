@@ -1,9 +1,98 @@
+import Network
 import WebKit
 import XCTest
 import UniformTypeIdentifiers
 
+/// A site on this machine: each path answers with a status, headers and a body.
+private final class Site {
+    typealias Answer = (status: Int, headers: [String: String], body: String)
+    private let listener: NWListener
+
+    init(_ pages: [String: Answer]) async throws {
+        listener = try NWListener(using: .tcp)
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .global())
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, _, _ in
+                let request = String(decoding: data ?? Data(), as: UTF8.self).split(separator: " ")
+                let answer = pages[request.count > 1 ? String(request[1]) : ""] ?? (404, [:], "missing")
+                let head = (["HTTP/1.1 \(answer.status) -", "Content-Length: \(answer.body.utf8.count)",
+                             "Connection: close"] + answer.headers.map { "\($0): \($1)" }).joined(separator: "\r\n")
+                connection.send(content: Data((head + "\r\n\r\n" + answer.body).utf8),
+                                completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        listener.start(queue: .global())
+        for _ in 0..<100 where listener.port == nil { try await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    func url(_ path: String) -> URL { URL(string: "http://127.0.0.1:\(listener.port!.rawValue)\(path)")! }
+    deinit { listener.cancel() }
+}
+
 final class ShareTests: XCTestCase {
     let url = URL(string: "https://example.com/story")!
+
+    @MainActor
+    func testAnAddressIsOpenedHereAndSentAsThePageItLeadsTo() async throws {
+        let html = ["Content-Type": "text/html; charset=utf-8"]
+        let story = """
+        <html><head><title>Loaded story</title></head><body><article><h1>Loaded story</h1><p id="late"></p>
+        <input value="secret-draft"></article><script>setTimeout(() => {
+          document.getElementById("late").textContent = "Text the page fetched after it arrived. ".repeat(40)
+        }, 600)</script></body></html>
+        """
+        let site = try await Site([
+            "/short": (302, ["Location": "/story"], ""),
+            "/written": (200, html, "<html><body><script>location.replace('/story')</script></body></html>"),
+            "/story": (200, html, story),
+            "/wall": (403, html, "<html><head><title>Check</title></head><body><p>Are you a person?</p></body></html>"),
+            "/paper.pdf": (200, ["Content-Type": "application/pdf"], "%PDF-1.4\n" + String(repeating: "% filler\n", count: 300)),
+        ])
+        // The simulator takes seconds to start its first web view, so these wait longer than the app does.
+        // A redirect from the site, and one written into a page, both show the story, at its own address.
+        for start in ["/story", "/short", "/written"] {
+            let capture = PageCapture()
+            capture.open(site.url(start))
+            let loaded = await capture.page(within: 40)
+            let page = try XCTUnwrap(loaded, start)
+            XCTAssertEqual(page.url, site.url("/story"), start)
+            XCTAssertEqual(page.title, "Loaded story")
+            XCTAssertTrue(page.html?.contains("Text the page fetched after it arrived.") == true)
+            XCTAssertFalse(page.html?.contains("secret-draft") == true)
+            XCTAssertFalse(capture.refused)
+            // Only a page that loaded at the shared address is sent as that address.
+            XCTAssertEqual(page.at(site.url(start)) != nil, start == "/story", start)
+        }
+        // A site that answers with an error is not read, until the person has seen to it.
+        let wall = PageCapture()
+        wall.open(site.url("/wall"))
+        let unread = await wall.page(within: 40)
+        XCTAssertNil(unread)
+        XCTAssertTrue(wall.refused)
+        let shown = await wall.capture()
+        XCTAssertEqual(shown?.title, "Check")
+        // A file stays a link, and so does an address nothing answers at.
+        for address in [site.url("/paper.pdf"), URL(string: "http://127.0.0.1:9/")!] {
+            let capture = PageCapture()
+            capture.open(address)
+            let nothing = await capture.page(within: 40)
+            XCTAssertNil(nothing, address.path)
+            XCTAssertFalse(capture.refused)
+        }
+    }
+
+    func testAPageIsSentOnlyUnderTheAddressItLoadedAt() throws {
+        let page = try XCTUnwrap(SharedPage(URL(string: "https://www.example.com/story/?seen=1#top")!, title: "T", html: "<p>x</p>"))
+        for same in ["https://www.example.com/story/?seen=1#top", "https://example.com/story?ref=share", "http://EXAMPLE.com/story/"] {
+            let shared = URL(string: same)!
+            XCTAssertEqual(page.at(shared)?.url, shared)
+            XCTAssertEqual(page.at(shared)?.html, "<p>x</p>")
+        }
+        // Sent off to sign in, or led on from a short link: some other page.
+        for other in ["https://www.example.com/login?next=/story", "https://accounts.example.com/story", "https://short.example/story"] {
+            XCTAssertNil(page.at(URL(string: other)!), other)
+        }
+    }
 
 
     @MainActor
