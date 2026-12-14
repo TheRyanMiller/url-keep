@@ -9,12 +9,10 @@ import {
   BookOpen,
   CircleCheck,
   Ellipsis,
-  FileText,
   Globe,
   Link2,
   Link2Off,
   PencilLine,
-  Play,
   RefreshCw,
   Search,
   Share2,
@@ -53,7 +51,7 @@ let lastListPosition: { key: string; top: number; count: number } | undefined;
 // The list as last read, per session, so coming back to it shows it at once and in place.
 const lastList = new WeakMap<object, { items: LibraryBookmark[]; ids: Set<string> }>();
 const tabs = ["all", "reading", "videos"] as const;
-const tabIcons = { reading: BookOpen, videos: SquarePlay };
+const bucketIcons = { reading: BookOpen, videos: SquarePlay };
 const sources = {
   web: "web",
   mobile_web: "mobile web",
@@ -217,7 +215,7 @@ function BookmarkRow({
   const canRetry =
     classifyBookmarkUrl(bookmark.normalized_url).autoExtract &&
     bookmark.extraction_status !== "complete";
-  const Icon = video ? watch.watched ? CircleCheck : Play : reader ? FileText : Link2;
+  const Icon = bucketIcons[bookmark.bucket];
   const minutes = estimateReadMinutes(bookmark.wordCount);
 
   useDismiss(open, menu, (reason) => {
@@ -244,8 +242,14 @@ function BookmarkRow({
 
   const content = (
     <>
-      <Icon className="item-type" aria-hidden="true" size={17} strokeWidth={1.6} />
       <span className="bookmark-copy">
+        <Icon
+          className="item-type"
+          role="img"
+          aria-label={video ? "video" : "reading"}
+          size={18}
+          strokeWidth={1.7}
+        />
         <span className="bookmark-title">
           {bookmark.title}
           {destination.kind === "source" && <ArrowUpRight aria-label="opens original" size={14} />}
@@ -641,7 +645,7 @@ export function Library() {
         <div className={`toolbar${searchOpen || query ? " searching" : ""}`}>
           <nav aria-label="bookmark filters" className="list-tabs">
             {tabs.map((tab) => {
-              const Icon = tab === "all" ? null : tabIcons[tab];
+              const Icon = tab === "all" ? null : bucketIcons[tab];
               const next = new URLSearchParams(shared ? undefined : params);
               next.delete("show");
               if (tab === "all") next.delete("tab");
