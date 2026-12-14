@@ -157,7 +157,7 @@ struct ReaderView<Actions: View>: View {
             if entry.pending {
                 HStack { ProgressView(); Text("Preparing the reader…") }
             } else if entry.failed {
-                Text("The link is saved, but the server couldn’t prepare a readable copy. Try sharing the loaded page from Safari.")
+                Text("The link is saved, but no readable copy arrived. Share it to URL Keep again to open the page and sign in, or share it from Safari.")
                 Button("Retry reader", systemImage: "arrow.clockwise") {
                     Task { _ = await library.mutate { try await library.api.retry(entry) } }
                 }
@@ -234,7 +234,7 @@ private struct PossiblePreview: View {
         }
         .font(.caption.monospaced()).foregroundStyle(.secondary)
         .popover(isPresented: $explaining) {
-            Text("The site may have shown only the start of this article, before a paywall or sign-up prompt.")
+            Text("The site may have shown only the start of this article, before a paywall or sign-up prompt. Share it to URL Keep again to open the page and sign in, or share it from Safari.")
                 .font(.footnote).foregroundStyle(colors.ink).fixedSize(horizontal: false, vertical: true)
                 .frame(width: 260).padding()
                 .presentationBackground(colors.page)

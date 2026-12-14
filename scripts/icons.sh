@@ -19,6 +19,14 @@ globe() {
   echo '</svg>'
 }
 
+# The iPhone share sheet's save moment: the globe without its bookmark, and the bookmark that slips into it.
+moment() {
+  { echo '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="#111">'; cat; echo '</svg>'; } |
+    magick -background none -density 1152 MSVG:- -resize 300x -strip "PNG32:apps/ios/Share/url-keep-$1.png"
+}
+sed -n '/<g id="globe">/,/<\/g>/p' "$logo" | grep -v 'id="bookmark"' | moment globe
+grep 'id="bookmark"' "$logo" | moment bookmark
+
 cp "$logo" "$kit/url-keep-logo.svg"
 globe "0 0 100 100" > "$kit/url-keep-icon.svg"
 for asset in logo icon; do

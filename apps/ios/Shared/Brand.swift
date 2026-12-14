@@ -10,6 +10,8 @@ struct Brand: View {
                 .resizable()
                 .scaledToFit()
                 .frame(width: width)
+                // Its own size however little height it is offered, so it never shrinks in a full card.
+                .fixedSize()
                 .foregroundStyle(colors.ink)
                 .accessibilityLabel("URL Keep")
         } else {

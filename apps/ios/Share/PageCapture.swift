@@ -1,7 +1,7 @@
 import WebKit
 
 /// Opens a shared address the way a browser would, so a share that brought only the address can
-/// still send the page. Sign-ins made here stay in this extension's own web data on the iPhone.
+/// still send the page.
 @MainActor
 final class PageCapture: NSObject, WKNavigationDelegate {
     // The script Safari and the Chrome extension run, so every client sends the same page.
@@ -9,14 +9,21 @@ final class PageCapture: NSObject, WKNavigationDelegate {
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
 
     let web: WKWebView
+    // Where the page on screen was served from, after the site's own redirects.
+    private var served: URL?
+    // On the way to another page, so what is on screen is about to go.
+    private var moving = false
     // The site answered with an error, such as a sign-in wall or a check for people.
     private(set) var refused = false
     // Nothing to read: the load failed, or the address is a file and not a page.
     private var unreadable = false
 
-    override init() {
+    init(sites: WKWebsiteDataStore) {
         let options = WKWebViewConfiguration()
+        options.websiteDataStore = sites
         options.mediaTypesRequiringUserActionForPlayback = .all
+        // The share sheet closes before the page has loaded. The page goes on loading on no screen.
+        options.preferences.inactiveSchedulingPolicy = .none
         // The size of a phone screen, so the page lays out and loads photos as it would in a browser.
         web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: options)
         super.init()
@@ -29,30 +36,35 @@ final class PageCapture: NSObject, WKNavigationDelegate {
         web.load(URLRequest(url: url))
     }
 
-    /// Waits for the page to finish arriving, then returns it as the capture script sees it.
-    func page(within seconds: TimeInterval = 12) async -> SharedPage? {
+    /// Waits for the page to arrive and returns it under the shared address, when that is the page it is.
+    func page(at shared: URL, within seconds: TimeInterval = 12) async -> SharedPage? {
         let limit = Date.now.addingTimeInterval(seconds)
         var last = -1
+        var still = 0
         while true {
             if unreadable || refused || Task.isCancelled { return nil }
             let state = try? await web.evaluateJavaScript(
                 "[document.readyState, document.body ? document.body.innerText.length : 0]",
                 in: nil, contentWorld: .defaultClient) as? [Any]
+            let ready = state?.first as? String
             let length = state?.last as? Int ?? 0
-            // Loaded, with no redirect under way, and the text stopped growing between two looks.
-            if !web.isLoading, state?.first as? String == "complete", length > 0, length == last { break }
+            still = length > 0 && length == last ? still + 1 : 0
+            // A finished page is taken once its text holds still between two looks. One still fetching
+            // extras, as pages heavy with ads do for many seconds, has to hold still for three.
+            if !moving, ready != "loading", still >= (ready == "complete" && !web.isLoading ? 1 : 2) { break }
             if Date.now >= limit {
-                // A page still fetching extras is worth taking once it has something to read.
+                // Still changing, but worth taking once it has something to read.
                 if length > 0 { break }
                 return nil
             }
             last = length
             try? await Task.sleep(for: .milliseconds(400))
         }
-        return await capture()
+        guard let shown = await capture() else { return nil }
+        return page(shown, at: shared)
     }
 
-    /// The page as it stands now.
+    /// The page as it stands now, under its own address.
     func capture() async -> SharedPage? {
         guard let values = try? await web.evaluateJavaScript(
             Self.script + "\nExtensionPreprocessingJS.capture()",
@@ -61,8 +73,38 @@ final class PageCapture: NSObject, WKNavigationDelegate {
         return SharedPage(url, title: values["title"] as? String, html: values["html"] as? String)
     }
 
+    /// A captured page under the address that was shared, when that is the page it is: served from
+    /// that address, and not moved on since. A site that sends a visitor elsewhere, to sign in for
+    /// one, is showing some other page, and gets nil.
+    func page(_ shown: SharedPage, at shared: URL) -> SharedPage? {
+        guard let served, Self.same(shared, servedFrom: served),
+              Self.place(shown.url) == Self.place(shared) else { return nil }
+        return SharedPage(shared, title: shown.title, html: shown.html)
+    }
+
+    /// Whether a page served from one address is the page asked for at another: the same place, with
+    /// nothing that was asked for in the query changed or left out. What the site adds to the query
+    /// does not make it another page.
+    static func same(_ shared: URL, servedFrom served: URL) -> Bool {
+        func query(_ url: URL) -> Set<URLQueryItem> {
+            Set(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? [])
+        }
+        return place(shared) == place(served) && query(shared).isSubset(of: query(served))
+    }
+
+    // The host and path, with or without "www." and a closing slash.
+    private static func place(_ url: URL) -> String {
+        let host = url.host?.lowercased() ?? ""
+        let path = url.path.hasSuffix("/") ? String(url.path.dropLast()) : url.path
+        return (host.hasPrefix("www.") ? String(host.dropFirst(4)) : host) + path
+    }
+
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        unreadable = false
+        (moving, unreadable) = (true, false)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        moving = false
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -79,7 +121,7 @@ final class PageCapture: NSObject, WKNavigationDelegate {
 
     // One load giving way to the next is a redirect, not a failure.
     private func failed(_ error: Error) {
-        if (error as? URLError)?.code != .cancelled { unreadable = true }
+        if (error as? URLError)?.code != .cancelled { (moving, unreadable) = (false, true) }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
@@ -95,27 +137,30 @@ final class PageCapture: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, decidePolicyFor answer: WKNavigationResponse) async -> WKNavigationResponsePolicy {
         guard answer.isForMainFrame else { return .allow }
+        served = answer.response.url
         refused = ((answer.response as? HTTPURLResponse)?.statusCode ?? 200) >= 400
         // A file is saved as a link. Only a page can be read here.
         guard let type = answer.response.mimeType?.lowercased(),
               ["text/html", "application/xhtml+xml"].contains(type) else {
-            unreadable = true
+            (moving, unreadable) = (false, true)
             return .cancel
         }
         return .allow
     }
 }
 
-extension SharedPage {
-    /// This page under the address that was shared, when that is where it loaded. A site that sends
-    /// a visitor elsewhere, to sign in for one, is showing some other page, and gets nil.
-    func at(_ shared: URL) -> SharedPage? {
-        // The same place with or without "www.", a closing slash, or anything after the path.
-        func place(_ url: URL) -> String {
-            let host = url.host?.lowercased() ?? ""
-            let path = url.path.hasSuffix("/") ? String(url.path.dropLast()) : url.path
-            return (host.hasPrefix("www.") ? String(host.dropFirst(4)) : host) + path
+extension WKWebsiteDataStore {
+    /// Where sites keep a visitor signed in between shares. It belongs to one sign-in to URL Keep,
+    /// as the downloads in the app do, and is emptied once the person asks in Settings.
+    static func sites(for library: UUID, settings: UserDefaults = KeepAppearance.store) async -> WKWebsiteDataStore {
+        // Made first: WebKit crashes when asked to list what it holds before anything of its is in use.
+        let sites = WKWebsiteDataStore(forIdentifier: library)
+        // Another sign-in's sites are never opened again, so removing them is only tidying up.
+        for id in await allDataStoreIdentifiers where id != library { try? await remove(forIdentifier: id) }
+        if settings.bool(forKey: KeepAppearance.forgetSites) {
+            await sites.removeData(ofTypes: allWebsiteDataTypes(), modifiedSince: .distantPast)
+            settings.removeObject(forKey: KeepAppearance.forgetSites)
         }
-        return place(url) == place(shared) ? SharedPage(shared, title: title, html: html) : nil
+        return sites
     }
 }

@@ -346,6 +346,34 @@ struct KeepClient {
         }
     }
 
+    // What the server said to a share's link.
+    struct Linked {
+        // How the save ended when the link is all there is to it, such as a video. Nil when the
+        // page should follow.
+        let ended: SaveResult?
+        // The copy saved before is a possible preview, or none could be made from the link.
+        let attention: Bool
+    }
+
+    // A share's first request, made as the sheet opens. It saves the link and records the bookmark
+    // with the copy it has at this moment, the only one this share's page may replace, so a copy
+    // saved from another device while the page loads here is never replaced.
+    func link(_ item: inout QueuedSave, token: String) async throws -> Linked {
+        guard let page = item.page else { throw KeepError.unsupported }
+        let saved = try await find(page, token: token)
+        item.bookmark = saved.item.bookmark.id
+        item.base = saved.item.completeID
+        let article = saved.item.article
+        switch saved.outcome {
+        case .link_saved:
+            return Linked(ended: saved.item.bookmark.bucket == "videos" ? .video : .link, attention: false)
+        case .queued, .preserved:
+            return Linked(ended: nil, attention: article?.status == "failed" ||
+                          (saved.item.completeID != nil && article?.preview == true))
+        default: throw KeepError.incompatible
+        }
+    }
+
     // Finishes a queued save as it stood when it was shared. It names the copy recorded then, or
     // none, and never the one the server holds now, so it can't replace a copy that came later.
     // No approval is sent. The item learns its bookmark once the server has answered.
@@ -353,6 +381,8 @@ struct KeepClient {
         guard let page = item.page else { throw KeepError.unsupported }
         let bookmark: String
         if let known = item.bookmark {
+            // The link reached the server and the page never arrived here. The server reads it itself.
+            guard page.html != nil else { return .queued }
             bookmark = known
         } else {
             let saved = try await find(page, token: token)

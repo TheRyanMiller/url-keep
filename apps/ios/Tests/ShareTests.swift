@@ -22,7 +22,8 @@ private final class Site {
             }
         }
         listener.start(queue: .global())
-        for _ in 0..<100 where listener.port == nil { try await Task.sleep(for: .milliseconds(20)) }
+        // The port reads 0 until the listener is ready.
+        for _ in 0..<100 where (listener.port?.rawValue ?? 0) == 0 { try await Task.sleep(for: .milliseconds(20)) }
     }
 
     func url(_ path: String) -> URL { URL(string: "http://127.0.0.1:\(listener.port!.rawValue)\(path)")! }
@@ -33,67 +34,121 @@ final class ShareTests: XCTestCase {
     let url = URL(string: "https://example.com/story")!
 
     @MainActor
-    func testAnAddressIsOpenedHereAndSentAsThePageItLeadsTo() async throws {
+    func testAnAddressIsOpenedHereAndItsPageSentUnderThatAddress() async throws {
         let html = ["Content-Type": "text/html; charset=utf-8"]
-        let story = """
-        <html><head><title>Loaded story</title></head><body><article><h1>Loaded story</h1><p id="late"></p>
-        <input value="secret-draft"></article><script>setTimeout(() => {
-          document.getElementById("late").textContent = "Text the page fetched after it arrived. ".repeat(40)
-        }, 600)</script></body></html>
-        """
+        func story(_ script: String = "") -> String {
+            """
+            <html><head><title>Loaded story</title></head><body><article><h1>Loaded story</h1><p id="late"></p>
+            <input value="secret-draft"></article><script>setTimeout(() => {
+              document.getElementById("late").textContent = "Text the page fetched after it arrived. ".repeat(40)
+            }, 600);\(script)</script></body></html>
+            """
+        }
         let site = try await Site([
+            "/story": (200, html, story()),
+            // The site tidies its own address once the page is up, as many do with campaign tags.
+            "/story?ref=mail": (200, html, story("history.replaceState(null, '', '/story')")),
             "/short": (302, ["Location": "/story"], ""),
             "/written": (200, html, "<html><body><script>location.replace('/story')</script></body></html>"),
-            "/story": (200, html, story),
+            "/item?id=1": (302, ["Location": "/item?id=2"], ""),
+            "/item?id=2": (200, html, story()),
             "/wall": (403, html, "<html><head><title>Check</title></head><body><p>Are you a person?</p></body></html>"),
             "/paper.pdf": (200, ["Content-Type": "application/pdf"], "%PDF-1.4\n" + String(repeating: "% filler\n", count: 300)),
         ])
         // The simulator takes seconds to start its first web view, so these wait longer than the app does.
-        // A redirect from the site, and one written into a page, both show the story, at its own address.
-        for start in ["/story", "/short", "/written"] {
-            let capture = PageCapture()
+        for start in ["/story", "/story?ref=mail"] {
+            let capture = PageCapture(sites: .nonPersistent())
             capture.open(site.url(start))
-            let loaded = await capture.page(within: 40)
+            let loaded = await capture.page(at: site.url(start), within: 40)
             let page = try XCTUnwrap(loaded, start)
-            XCTAssertEqual(page.url, site.url("/story"), start)
+            XCTAssertEqual(page.url, site.url(start))
             XCTAssertEqual(page.title, "Loaded story")
             XCTAssertTrue(page.html?.contains("Text the page fetched after it arrived.") == true)
             XCTAssertFalse(page.html?.contains("secret-draft") == true)
             XCTAssertFalse(capture.refused)
-            // Only a page that loaded at the shared address is sent as that address.
-            XCTAssertEqual(page.at(site.url(start)) != nil, start == "/story", start)
+        }
+        // Sent on to another address, by the site or by the page, or to another item at the same
+        // one: not the page that was shared, so nothing is sent as it. What loaded can still be read.
+        for (start, end) in [("/short", "/story"), ("/written", "/story"), ("/item?id=1", "/item?id=2")] {
+            let capture = PageCapture(sites: .nonPersistent())
+            capture.open(site.url(start))
+            let loaded = await capture.page(at: site.url(start), within: 40)
+            XCTAssertNil(loaded, start)
+            XCTAssertFalse(capture.refused)
+            let shown = await capture.capture()
+            XCTAssertEqual(shown?.url, site.url(end), start)
+            XCTAssertEqual(shown?.title, "Loaded story")
         }
         // A site that answers with an error is not read, until the person has seen to it.
-        let wall = PageCapture()
+        let wall = PageCapture(sites: .nonPersistent())
         wall.open(site.url("/wall"))
-        let unread = await wall.page(within: 40)
+        let unread = await wall.page(at: site.url("/wall"), within: 40)
         XCTAssertNil(unread)
         XCTAssertTrue(wall.refused)
         let shown = await wall.capture()
         XCTAssertEqual(shown?.title, "Check")
         // A file stays a link, and so does an address nothing answers at.
         for address in [site.url("/paper.pdf"), URL(string: "http://127.0.0.1:9/")!] {
-            let capture = PageCapture()
+            let capture = PageCapture(sites: .nonPersistent())
             capture.open(address)
-            let nothing = await capture.page(within: 40)
+            let nothing = await capture.page(at: address, within: 40)
             XCTAssertNil(nothing, address.path)
             XCTAssertFalse(capture.refused)
         }
     }
 
-    func testAPageIsSentOnlyUnderTheAddressItLoadedAt() throws {
-        let page = try XCTUnwrap(SharedPage(URL(string: "https://www.example.com/story/?seen=1#top")!, title: "T", html: "<p>x</p>"))
-        for same in ["https://www.example.com/story/?seen=1#top", "https://example.com/story?ref=share", "http://EXAMPLE.com/story/"] {
-            let shared = URL(string: same)!
-            XCTAssertEqual(page.at(shared)?.url, shared)
-            XCTAssertEqual(page.at(shared)?.html, "<p>x</p>")
+    @MainActor
+    func testAPageServedFromAnotherAddressIsNotTheOneShared() {
+        func same(_ shared: String, _ served: String) -> Bool {
+            PageCapture.same(URL(string: shared)!, servedFrom: URL(string: served)!)
         }
-        // Sent off to sign in, or led on from a short link: some other page.
-        for other in ["https://www.example.com/login?next=/story", "https://accounts.example.com/story", "https://short.example/story"] {
-            XCTAssertNil(page.at(URL(string: other)!), other)
-        }
+        XCTAssertTrue(same("https://example.com/story", "https://example.com/story"))
+        XCTAssertTrue(same("http://EXAMPLE.com/story", "https://www.example.com/story/"))
+        XCTAssertTrue(same("https://example.com/story#part", "https://example.com/story"))
+        // What the site adds does not change which page it is.
+        XCTAssertTrue(same("https://example.com/article?id=123", "https://example.com/article?gi=abc&id=123"))
+        // What was asked for, changed or gone, does.
+        XCTAssertFalse(same("https://example.com/article?id=123", "https://example.com/article?id=456"))
+        XCTAssertFalse(same("https://example.com/index.php?topic=5", "https://example.com/index.php?action=login"))
+        XCTAssertFalse(same("https://example.com/article?id=123", "https://example.com/article"))
+        // Sent off to sign in, or led on from a short link.
+        XCTAssertFalse(same("https://example.com/story", "https://example.com/login?next=/story"))
+        XCTAssertFalse(same("https://example.com/story", "https://accounts.example.com/story"))
+        XCTAssertFalse(same("https://short.example/abc", "https://example.com/story"))
     }
 
+    @MainActor
+    func testWebsiteSignInsBelongToOneSignInAndCanBeForgotten() async throws {
+        let name = "share-tests-\(UUID().uuidString)"
+        let settings = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { settings.removePersistentDomain(forName: name) }
+        // One share: whether the site still knew the visitor, who then signs in.
+        func signedIn(_ library: UUID) async -> Bool {
+            let sites = await WKWebsiteDataStore.sites(for: library, settings: settings)
+            XCTAssertEqual(sites.identifier, library)
+            let cookie = HTTPCookie(properties: [.domain: "example.com", .path: "/", .name: "session", .value: "1",
+                                                 .expires: Date.now.addingTimeInterval(3600)])!
+            let known = await sites.httpCookieStore.allCookies().contains { $0.name == "session" }
+            await sites.httpCookieStore.setCookie(cookie)
+            return known
+        }
+        let first = UUID(), second = UUID()
+        var known = await signedIn(first)
+        XCTAssertFalse(known)
+        known = await signedIn(first)
+        XCTAssertTrue(known, "a sign-in lasts from one share to the next")
+        // Another sign-in to URL Keep starts clean. The first one's sites are removed as well, once
+        // nothing in the process still holds them, which a test that just used them cannot promise.
+        known = await signedIn(second)
+        XCTAssertFalse(known)
+        // Asked in Settings to forget: the next share starts clean, once.
+        settings.set(true, forKey: KeepAppearance.forgetSites)
+        known = await signedIn(second)
+        XCTAssertFalse(known)
+        XCTAssertFalse(settings.bool(forKey: KeepAppearance.forgetSites))
+        known = await signedIn(second)
+        XCTAssertTrue(known)
+    }
 
     @MainActor
     func testSafariSendsRenderedSubscriberTextWithoutFormValues() async throws {
@@ -240,6 +295,224 @@ final class ShareTests: XCTestCase {
         XCTAssertEqual(sent[0].httpBody, initial.last?.httpBody)
         XCTAssertEqual(sent[0].value(forHTTPHeaderField: "X-URL-Keep-Replace"), "proof")
         XCTAssertEqual(sent[0].value(forHTTPHeaderField: "X-URL-Keep-Base"), "original")
+    }
+
+    private let session = Session(
+        origin: URL(string: "https://keep.example")!,
+        instance: Instance(capabilities: .init(narration: false, public_sharing: false),
+                           id: String(repeating: "a", count: 32), epoch: String(repeating: "e", count: 32),
+                           protocol: 1, setup_required: false, limits: .init(capture_bytes: 5_242_880)),
+        libraryID: UUID(), token: "fixture", user: .init(id: "u", email: "reader@example.com"))
+
+    // One share through the sheet, against a server that gives these answers in turn. `before` runs
+    // as each request reaches the server, before it answers.
+    @MainActor
+    private func share(_ page: SharedPage, _ answers: [String], outbox: Outbox,
+                       before: @escaping (Int) async throws -> Void = { _ in })
+        async -> (save: ShareSave, requests: [URLRequest], kept: [Int], closed: Bool) {
+        var requests = [URLRequest](), kept = [Int](), closed = false
+        let client = KeepClient(origin: session.origin) { request in
+            // What the phone holds by the time each request leaves.
+            kept.append(await outbox.items(for: self.session).count)
+            guard requests.count < answers.count else { XCTFail("extra request"); throw KeepError.server }
+            let body = answers[requests.count]
+            requests.append(request)
+            try await before(requests.count - 1)
+            let status = ["expired": 401, "refused": 400, "error": 500][body] ?? 200
+            return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        }
+        let save = ShareSave()
+        save.reading = 40
+        save.close = { _ in closed = true }
+        await save.send(page, session: session, outbox: outbox, client: client, sites: .nonPersistent())
+        return (save, requests, kept, closed)
+    }
+
+    @MainActor
+    func testAShareIsKeptFirstThenClosesAndItsPageFollows() async throws {
+        let text = String(repeating: "Text of the story. ", count: 60)
+        let site = try await Site(["/story": (200, ["Content-Type": "text/html; charset=utf-8"],
+            "<html><head><title>Loaded story</title></head><body><article><h1>Loaded story</h1><p>\(text)</p></article></body></html>")])
+        let outbox = Outbox(folder: .temporaryDirectory.appending(path: UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: outbox.folder) }
+        let shared = SharedPage(site.url("/story"))!
+
+        // The sheet closes once the link is answered. The page goes against the copy the bookmark
+        // had then, never one found later, and the share leaves the phone once it has arrived.
+        var run = await share(shared, [response("preserved", base: "previous"), response("captured")], outbox: outbox)
+        XCTAssertTrue(run.closed)
+        XCTAssertEqual(run.save.stage, .saved)
+        XCTAssertEqual(run.kept, [1, 1], "on the phone before anything is sent")
+        XCTAssertEqual(run.requests.map { "\($0.httpMethod!) \($0.url!.path)" },
+                       ["POST /api/bookmarks", "PUT /api/bookmarks/b/capture"])
+        XCTAssertEqual(run.requests.last?.value(forHTTPHeaderField: "X-URL-Keep-Base"), "previous")
+        XCTAssertTrue(String(decoding: run.requests.last?.httpBody ?? Data(), as: UTF8.self).contains("Text of the story."))
+        var left = await outbox.items(for: session)
+        XCTAssertTrue(left.isEmpty)
+
+        // The server goes down before the page arrives: the page waits on the phone with its
+        // bookmark and base, and the app sends it later.
+        run = await share(shared, [response(), "error"], outbox: outbox)
+        XCTAssertTrue(run.closed)
+        left = await outbox.items(for: session)
+        XCTAssertEqual(left.count, 1)
+        XCTAssertEqual(left.first?.bookmark, "b")
+        XCTAssertNil(left.first?.base)
+        XCTAssertNil(left.first?.held)
+        XCTAssertNil(left.first?.claimed, "the sheet has finished with it")
+        XCTAssertTrue(left.first?.html?.contains("Text of the story.") == true)
+        var later = [URLRequest]()
+        let sent = await outbox.deliver(as: session, client: KeepClient(origin: session.origin) { request in
+            later.append(request)
+            return (Data(self.response("captured").utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        })
+        XCTAssertEqual(sent, 1)
+        XCTAssertEqual(later.map(\.httpMethod), ["PUT"])
+        XCTAssertNil(later.first?.value(forHTTPHeaderField: "X-URL-Keep-Base"))
+    }
+
+    @MainActor
+    func testAShareThatNeedsThePersonKeepsTheSheetOpen() async throws {
+        let outbox = Outbox(folder: .temporaryDirectory.appending(path: UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: outbox.folder) }
+        let shared = SharedPage(URL(string: "http://127.0.0.1:9/story")!)!
+        // The copy saved before is a possible preview. The link is saved, and the sheet stays to
+        // open the page and sign in.
+        let preview = #"{"item":{"bookmark":{"id":"b"},"article":{"id":"previous","status":"complete","preview":true}},"outcome":"preserved"}"#
+        var run = await share(shared, [preview], outbox: outbox)
+        XCTAssertFalse(run.closed)
+        XCTAssertEqual(run.save.stage, .attention("Saved · possible preview"))
+        XCTAssertTrue(run.save.kept)
+        var left = await outbox.items(for: session)
+        XCTAssertTrue(left.isEmpty)
+        // A sign-in the server no longer accepts is said in the sheet, and nothing waits to send.
+        run = await share(shared, ["expired"], outbox: outbox)
+        XCTAssertFalse(run.closed)
+        XCTAssertFalse(run.save.kept)
+        XCTAssertEqual(run.save.stage, .failed(KeepError.signIn.localizedDescription))
+        left = await outbox.items(for: session)
+        XCTAssertTrue(left.isEmpty)
+    }
+
+    private func story() async throws -> (Site, SharedPage) {
+        let text = String(repeating: "Text of the story. ", count: 60)
+        let site = try await Site(["/story": (200, ["Content-Type": "text/html; charset=utf-8"],
+            "<html><head><title>Loaded story</title></head><body><article><h1>Loaded story</h1><p>\(text)</p></article></body></html>")])
+        return (site, SharedPage(site.url("/story"))!)
+    }
+
+    @MainActor
+    func testTheAppLeavesAShareTheSheetIsStillSending() async throws {
+        let (site, shared) = try await story()
+        defer { withExtendedLifetime(site) {} }
+        let outbox = Outbox(folder: .temporaryDirectory.appending(path: UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: outbox.folder) }
+        // The person opens URL Keep while the sheet is still at work, and the sheet's upload then fails.
+        // The app sends nothing of it, and the page stays on the phone for the next try.
+        var sentByApp = [Int]()
+        let app = KeepClient(origin: session.origin) { _ in
+            XCTFail("the app sent a share the sheet was sending")
+            throw KeepError.server
+        }
+        let run = await share(shared, [response(), "error"], outbox: outbox) { _ in
+            sentByApp.append(await outbox.deliver(as: self.session, client: app))
+        }
+        XCTAssertTrue(run.closed)
+        XCTAssertEqual(sentByApp, [0, 0])
+        var left = await outbox.items(for: session)
+        XCTAssertEqual(left.count, 1)
+        XCTAssertEqual(left.first?.bookmark, "b")
+        XCTAssertNil(left.first?.claimed)
+        XCTAssertTrue(left.first?.html?.contains("Text of the story.") == true)
+
+        // A sheet iOS stopped never gives its claim back. Once that has run out, the app sends the page.
+        try outbox.add(SharedPage(url, html: "<p>stopped</p>")!, for: session, claimed: true)
+        left = await outbox.items(for: session)
+        let stopped = try XCTUnwrap(left.last)
+        XCTAssertNotNil(stopped.claimed)
+        outbox.discard(try XCTUnwrap(left.first))
+        let later = KeepClient(origin: session.origin) { request in
+            let body = request.httpMethod == "POST" ? self.response() : self.response("captured")
+            return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        var sent = await outbox.deliver(as: session, client: later)
+        XCTAssertEqual(sent, 0)
+        var expired = stopped
+        expired.claimed = .now - 1
+        outbox.update(expired)
+        sent = await outbox.deliver(as: session, client: later)
+        XCTAssertEqual(sent, 1)
+        left = await outbox.items(for: session)
+        XCTAssertTrue(left.isEmpty)
+    }
+
+    @MainActor
+    func testARefusalAfterTheSheetClosedWaitsInTheApp() async throws {
+        let (site, shared) = try await story()
+        defer { withExtendedLifetime(site) {} }
+        let outbox = Outbox(folder: .temporaryDirectory.appending(path: UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: outbox.folder) }
+        // A refusal while the sheet is up is said there, and nothing waits.
+        var run = await share(shared, ["refused"], outbox: outbox)
+        XCTAssertFalse(run.closed)
+        XCTAssertEqual(run.save.stage, .failed(KeepError.rejectedLink.localizedDescription))
+        var left = await outbox.items(for: session)
+        XCTAssertTrue(left.isEmpty)
+        // The same refusal after the sheet has said Saved and closed waits in the app, with the page.
+        run = await share(shared, ["refused"], outbox: outbox) { _ in try await Task.sleep(for: .seconds(1.5)) }
+        XCTAssertTrue(run.closed)
+        XCTAssertEqual(run.save.stage, .saved)
+        left = await outbox.items(for: session)
+        XCTAssertEqual(left.count, 1)
+        XCTAssertEqual(left.first?.held, .rejected)
+        XCTAssertNil(left.first?.claimed)
+        XCTAssertTrue(left.first?.html?.contains("Text of the story.") == true)
+    }
+
+    @MainActor
+    func testThePageIsKeptWithoutWaitingForTheServer() async throws {
+        let (site, shared) = try await story()
+        defer { withExtendedLifetime(site) {} }
+        let outbox = Outbox(folder: .temporaryDirectory.appending(path: UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: outbox.folder) }
+        // The server takes its time with the link, and iOS stops the sheet before it answers.
+        let sending = Task { await share(shared, [response()], outbox: outbox) { _ in try await Task.sleep(for: .seconds(60)) } }
+        var early: QueuedSave?
+        for _ in 0..<100 {
+            early = await outbox.items(for: session).first
+            if early?.html != nil { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertTrue(early?.html?.contains("Text of the story.") == true, "the page is on the phone before the server answers")
+        XCTAssertNil(early?.bookmark)
+        sending.cancel()
+        let run = await sending.value
+        XCTAssertTrue(run.closed)
+        // What the sheet had is left for the app, which sends link and page together.
+        var left = await outbox.items(for: session)
+        XCTAssertEqual(left.count, 1)
+        XCTAssertNil(left.first?.claimed)
+        XCTAssertTrue(left.first?.html?.contains("Text of the story.") == true)
+        var later = [URLRequest]()
+        let sent = await outbox.deliver(as: session, client: KeepClient(origin: session.origin) { request in
+            later.append(request)
+            let body = request.httpMethod == "POST" ? self.response() : self.response("captured")
+            return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        })
+        XCTAssertEqual(sent, 1)
+        XCTAssertEqual(later.map(\.httpMethod), ["POST", "PUT"])
+        left = await outbox.items(for: session)
+        XCTAssertTrue(left.isEmpty)
+    }
+
+    func testALinkAlreadyOnTheServerIsNotSentAgain() async throws {
+        var item = QueuedSave(id: UUID(), owner: "o", url: url, title: nil, html: nil, queued: .now, bookmark: "b")
+        let client = KeepClient(origin: URL(string: "https://keep.example")!) { _ in
+            XCTFail("Unexpected request")
+            throw KeepError.server
+        }
+        let result = try await client.retry(&item, token: "fixture")
+        XCTAssertEqual(result, .queued)
     }
 
     func testServerAndSharedProtocol() async throws {

@@ -3,66 +3,110 @@ import UIKit
 import WebKit
 
 final class ShareViewController: UIViewController {
+    private var onScreen = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var closed = false
+
     override func viewDidLoad() {
         super.viewDidLoad()
         preferredContentSize = CGSize(width: 360, height: 240)
-        let items = extensionContext?.inputItems as? [NSExtensionItem] ?? []
-        let host = UIHostingController(rootView: SaveView(items: items, expand: { [weak self] size in
-            self?.preferredContentSize = size
-        }) { [weak self] saved in
-            guard let context = self?.extensionContext else { return }
-            if saved {
-                context.completeRequest(returningItems: nil)
-            } else {
-                context.cancelRequest(withError: CocoaError(.userCancelled))
-            }
-        }.modifier(KeepAppearance()))
+        let share = ShareSave()
+        share.appeared = { [weak self] in await self?.appeared() }
+        share.close = { [weak self] saved in self?.close(saved) }
+        share.resize = { [weak self] size in self?.preferredContentSize = size }
+        let host = UIHostingController(rootView: SaveView(share: share).modifier(KeepAppearance()))
         addChild(host)
         host.view.frame = view.bounds
         host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(host.view)
         host.didMove(toParent: self)
+
+        // The save goes on once the sheet has closed, for as long as iOS allows. What is left when
+        // the time runs out waits in the outbox for the app.
+        let items = extensionContext?.inputItems as? [NSExtensionItem] ?? []
+        let finished = DispatchSemaphore(value: 0)
+        let work = Task { await share.run(items); finished.signal() }
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "Saving the shared page") { expired in
+            if expired {
+                work.cancel()
+                finished.signal()
+            } else {
+                finished.wait()
+            }
+        }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        onScreen = true
+        waiting.forEach { $0.resume() }
+        waiting = []
+    }
+
+    // A sheet asked to close while it is still sliding in stays on screen, empty.
+    private func appeared() async {
+        if !onScreen { await withCheckedContinuation { waiting.append($0) } }
+    }
+
+    private func close(_ saved: Bool) {
+        guard !closed else { return }
+        closed = true
+        Task {
+            await appeared()
+            if saved {
+                extensionContext?.completeRequest(returningItems: nil)
+            } else {
+                extensionContext?.cancelRequest(withError: CocoaError(.userCancelled))
+            }
+        }
     }
 }
 
 private struct SaveView: View {
     @Environment(\.pageColors) private var colors
-    let items: [NSExtensionItem]
-    let expand: (CGSize) -> Void
-    let finish: (Bool) -> Void
-    @State private var original: (page: SharedPage, token: String)?
-    @State private var replacement: CaptureReview?
-    @State private var attempt = 0
-    @State private var domain = ""
-    @State private var title: String?
-    @State private var outcome: SaveResult?
-    @State private var failure: String?
-    @State private var retryable = false
-    @State private var closed = false
-    // Loads the page here when a share brings only its address.
-    @State private var capture: PageCapture?
-    @State private var reading = false
-    // The site answered this iPhone with an error instead of the page.
-    @State private var refused = false
-    // The page is on screen, to sign in or pass the site's check before saving it.
-    @State private var browsing = false
+    let share: ShareSave
+    // Whose page is open, so a sign-in is never typed into a site that goes unnamed.
+    @State private var host = ""
     @State private var explaining = false
+    // The bookmark as drawn, which follows the model's with its slip, and the tap as it lands.
+    @State private var landed = false
+    @State private var taps = 0
 
     var body: some View {
         VStack(spacing: 0) {
-            if browsing { bar }
-            ZStack {
-                // The page loads underneath at full size, so it renders as it would in a browser.
-                if let capture {
-                    PageView(web: capture.web).allowsHitTesting(browsing).accessibilityHidden(!browsing)
-                }
-                if !browsing { card }
+            if share.stage == .browsing, let capture = share.capture {
+                bar
+                PageView(web: capture.web).onReceive(capture.web.publisher(for: \.url)) { host = $0?.host ?? "" }
+            } else {
+                Group { if share.needsPerson { card } else { moment } }
+                    .frame(maxWidth: 440)
+                    .background(colors.page)
+                    .overlay(Rectangle().stroke(colors.ink, lineWidth: 1))
+                    .padding(20)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background { ZStack { colors.page; colors.panel }.ignoresSafeArea() }
+                    .animation(.easeOut(duration: 0.2), value: share.needsPerson)
             }
         }
         .font(.callout.monospaced())
         .foregroundStyle(colors.ink, colors.muted)
         .accessibilityElement(children: .contain)
-        .task(id: attempt) { await save() }
+        .sensoryFeedback(.impact(weight: .light), trigger: taps)
+        .onChange(of: share.placed, initial: true) { _, placed in land(placed) }
+        .task(id: share.stage) { settled() }
+    }
+
+    // A save that needs nothing more: the mark, and one word once the bookmark is in.
+    private var moment: some View {
+        VStack(spacing: 14) {
+            Mark(placed: landed)
+            // Only a page saved from the sheet waits on the server, so only it says so.
+            let sending = share.stage == .sending
+            Text(sending ? "Saving…" : "Saved").font(.headline.monospaced())
+                .opacity(landed || sending ? 1 : 0)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 30)
     }
 
     private var card: some View {
@@ -70,59 +114,43 @@ private struct SaveView: View {
             HStack {
                 Brand()
                 Spacer()
-                Button { close() } label: {
+                Button { share.close(share.kept) } label: {
                     Image(systemName: "xmark").frame(width: 44, height: 44)
                 }.accessibilityLabel("Close")
             }
             Divider()
-            if let failure {
-                Text(failure).font(.callout.monospaced())
-                if retryable {
-                    Button("Try again") {
-                        self.failure = nil
-                        attempt += 1
-                    }.underline().frame(minHeight: 44)
+            switch share.stage {
+            case .failed(let message):
+                Text(message).font(.callout.monospaced())
+            case .done(.review(let review)):
+                CaptureReviewView(review: review, keep: { share.close(true) }) {
+                    Task { await share.approve(review) }
                 }
-            } else if case let .review(review) = outcome {
-                CaptureReviewView(review: review, keep: close) {
-                    replacement = review
-                    outcome = nil
-                    attempt += 1
-                }
-            } else {
+            default:
                 HStack(spacing: 12) {
-                    if let outcome {
-                        Image(systemName: outcome.needsAttention || refused ? "exclamationmark.circle" : "checkmark.circle.fill")
-                            .font(.title3)
-                    } else { ProgressView() }
+                    Image(systemName: "exclamationmark.circle").font(.title3)
                     Text(message).font(.headline.monospaced())
                 }
                 VStack(alignment: .leading, spacing: 6) {
-                    if let title { Text(title).lineLimit(2) }
-                    Text(domain).font(.footnote.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                    if let title = share.title { Text(title).lineLimit(2) }
+                    Text(share.domain).font(.footnote.monospaced()).foregroundStyle(.secondary).lineLimit(1)
                 }
                 if fixable { open }
             }
         }
-        .frame(maxWidth: 440)
         .padding(.horizontal, 22).padding(.bottom, 24).padding(.top, 10)
-        .background(colors.page)
-        .overlay(Rectangle().stroke(colors.ink, lineWidth: 1))
-        .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { ZStack { colors.page; colors.panel }.ignoresSafeArea() }
     }
 
     // Offers the page itself. Why stays behind the info button.
     private var open: some View {
         HStack(spacing: 4) {
-            Button("Open page") { browse() }.underline().frame(minHeight: 44)
+            Button("Open page") { share.browse() }.underline().frame(minHeight: 44)
             Button { explaining = true } label: {
                 Image(systemName: "info.circle").frame(width: 44, height: 44)
             }
             .foregroundStyle(.secondary).accessibilityLabel("About opening the page")
             .popover(isPresented: $explaining) {
-                Text("Sign in or finish the site’s check here, then save the page. The sign-in stays on this iPhone for later shares.")
+                Text("Sign in or finish the site’s check here, then save the page. The sign-in stays on this iPhone for later shares. The page you save goes to your URL Keep server.")
                     .font(.footnote).foregroundStyle(colors.ink).fixedSize(horizontal: false, vertical: true)
                     .frame(width: 260).padding()
                     .presentationBackground(colors.page)
@@ -133,10 +161,11 @@ private struct SaveView: View {
 
     private var bar: some View {
         HStack(spacing: 4) {
-            Brand(width: 120)
+            // The end of a site's name says whose it is, so that is the part kept when it is long.
+            Text(host).font(.footnote.monospaced()).lineLimit(1).truncationMode(.head)
             Spacer()
-            Button("Save page") { keep() }.underline().frame(minHeight: 44)
-            Button { close() } label: {
+            Button("Save page") { Task { await share.keep() } }.underline().frame(minHeight: 44)
+            Button { share.close(share.kept) } label: {
                 Image(systemName: "xmark").frame(width: 44, height: 44)
             }.accessibilityLabel("Close")
         }
@@ -146,114 +175,58 @@ private struct SaveView: View {
     }
 
     private var message: String {
-        if refused { return "Link saved. The site didn’t show the page." }
-        return outcome?.message ?? (reading ? "Reading page…" : "Saving…")
+        switch share.stage {
+        case .attention(let message): message
+        case .done(let result): result.message
+        default: ""
+        }
     }
 
     // The page can be opened here, to sign in or pass the site's check, and saved again.
     private var fixable: Bool {
-        switch outcome {
-        case .failedPending, .failedPreserved, .captured(_, true): true
-        default: refused
+        switch share.stage {
+        case .attention, .done(.failedPending), .done(.failedPreserved), .done(.captured(_, true)): true
+        default: false
         }
     }
 
-    private func close() {
-        guard !closed else { return }
-        closed = true
-        finish(outcome != nil)
-    }
-
-    private func browse() {
-        guard let url = original?.page.url else { return }
-        if capture == nil {
-            // Safari brought this page itself, so it has not been opened here yet.
-            let capture = PageCapture()
-            self.capture = capture
-            capture.open(url)
-        }
-        browsing = true
-        expand(CGSize(width: 540, height: 720))
-    }
-
-    // Saves the page as it is shown now, in place of what was sent before.
-    private func keep() {
-        Task {
-            guard let shared = original, let shown = await capture?.capture() else {
-                (browsing, failure, retryable) = (false, "Couldn’t read this page.", false)
-                return
-            }
-            // Wherever the person went from there, what they see is saved as the page it is.
-            original = (shown.at(shared.page.url) ?? shown, shared.token)
-            (browsing, replacement, outcome, failure) = (false, nil, nil, nil)
-            attempt += 1
+    // The bookmark slips in and lands with one light tap. It leaves at once when a new save begins.
+    private func land(_ placed: Bool) {
+        guard placed else { return landed = false }
+        withAnimation(.easeOut(duration: ShareSave.slip)) { landed = true } completion: {
+            taps += 1
+            UIAccessibility.post(notification: .announcement, argument: "Saved")
         }
     }
 
-    private func save() async {
-        (reading, refused) = (false, false)
-        do {
-            guard let session = try SessionStore.read() else { throw KeepError.signIn }
-            let client = KeepClient(origin: session.origin, captureBytes: session.instance.limits.capture_bytes)
-            var page: SharedPage
-            if let original {
-                guard original.token == session.token else { throw KeepError.signIn }
-                page = original.page
-            } else {
-                page = try await ShareInput.read(items)
-                if page.html == nil {
-                    // Only the address came. Open it here, as a browser would, to send the page too.
-                    let capture = PageCapture()
-                    self.capture = capture
-                    capture.open(page.url)
-                }
-                original = (page, session.token)
-            }
-            domain = page.url.host ?? ""
-            title = page.title
-            do {
-                var result = try await client.save(page, token: session.token, replacing: replacement)
-                if page.html == nil, result == .queued || result == .preserved, let capture {
-                    // The link is saved. Its page follows once it has finished loading here.
-                    reading = true
-                    if let loaded = await capture.page()?.at(page.url) {
-                        page = loaded
-                        original = (page, session.token)
-                        title = page.title ?? title
-                        result = try await client.save(page, token: session.token)
-                    } else {
-                        refused = result == .queued && capture.refused
-                    }
-                }
-                outcome = result
-            } catch KeepError.signIn {
-                if try SessionStore.read()?.token == session.token { try SessionStore.clear() }
-                throw KeepError.signIn
-            } catch where Outbox.later(error) {
-                // Keep the page on the phone. The app sends it once the server can be reached.
-                guard let outbox = Outbox.shared else { throw error }
-                if page.html == nil, let loaded = await capture?.page()?.at(page.url) { page = loaded }
-                try outbox.add(page, for: session)
-                outcome = .waiting
-            }
-            // The bookmark arrived but the page didn't. The app finishes the save against the
-            // copy the bookmark had just now, so a copy that arrives in between is never replaced.
-            if case let .unconfirmed(bookmark, base) = outcome, let outbox = Outbox.shared,
-               (try? outbox.add(page, for: session, bookmark: bookmark, base: base)) != nil {
-                outcome = .waiting
-            }
-            UIAccessibility.post(notification: .announcement, argument: message)
-            if outcome?.needsAttention == true || fixable {
-                expand(CGSize(width: 360, height: 540))
-                return
-            }
-            try await Task.sleep(for: .milliseconds(1050))
-            close()
-        } catch {
-            guard !Task.isCancelled else { return }
-            retryable = error is URLError || (error as? KeepError) == .server
-            failure = (error as? KeepError)?.localizedDescription ?? "Couldn’t save. Check your connection."
+    // A result that needs the person is read out, with room for what it offers.
+    private func settled() {
+        guard case let .done(result) = share.stage, share.needsPerson else { return }
+        UIAccessibility.post(notification: .announcement, argument: result.message)
+        share.resize(CGSize(width: 360, height: 540))
+    }
+}
+
+// The globe of the logo, whose bookmark slips into place once a save is kept.
+private struct Mark: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let placed: Bool
+
+    var body: some View {
+        ZStack {
+            part("url-keep-globe")
+            // From just above, the way a bookmark goes into a book. With Reduce Motion it only appears.
+            part("url-keep-bookmark")
+                .offset(y: placed || reduceMotion ? 0 : -18)
+                .opacity(placed ? 1 : 0)
         }
+        .frame(width: 64, height: 64)
+        .accessibilityHidden(true)
+    }
+
+    private func part(_ name: String) -> some View {
+        Image(uiImage: UIImage(named: name + ".png") ?? UIImage())
+            .renderingMode(.template).resizable().scaledToFit()
     }
 }
 
