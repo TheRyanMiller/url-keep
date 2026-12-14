@@ -651,8 +651,8 @@ describe("api", () => {
     const { token } = await login();
     const headers = { Authorization: `Bearer ${token}` };
     const id = (await createBookmark(token, "https://example.com/paid")).item.bookmark.id;
-    const capture = (text: string, base?: string) =>
-      request(`http://localhost/bookmarks/${id}/capture`, {
+    const capture = (text: string, base?: string, upgrade = false) =>
+      request(`http://localhost/bookmarks/${id}/capture${upgrade ? "?full=1" : ""}`, {
         method: "PUT",
         headers: { ...headers, "Content-Type": "text/html", ...(base ? { "X-URL-Keep-Base": base } : {}) },
         body: `<html><body><article><h1>Paid</h1><p>${text}</p></article></body></html>`,
@@ -668,8 +668,18 @@ describe("api", () => {
     });
     expect(published.status).toBe(200);
 
+    // A reader upgrade leaves a public preview alone if the site sends a different teaser.
+    const retry = await capture(lead.repeat(3) + " Log in to continue reading.", teaser.item.article!.id, true);
+    const kept = captureResponseSchema.parse(await retry.json());
+    expect(kept.outcome).toBe("failed_preserved");
+    expect(kept.item.article?.id).toBe(teaser.item.article!.id);
+    expect(kept.item.bookmark.share_url).toBeTruthy();
+    const share = kept.item.bookmark.share_url!.split("/").pop();
+    const publicCopy = await request("http://localhost/public/shares/" + share);
+    expect(await publicCopy.json()).toMatchObject({ item: { preview: true } });
+
     const full = await json<BookmarkMutationResponse>(
-      await capture("The whole story about the ferry schedule. ".repeat(40), teaser.item.article!.id),
+      await capture("The whole story about the ferry schedule. ".repeat(40), teaser.item.article!.id, true),
     );
     expect(full.item.article).toMatchObject({ preview: false });
     const padded = `${"The harbor ferry schedule changed. ".repeat(60)} Subscribe to continue reading.`;
@@ -712,6 +722,31 @@ describe("api", () => {
     await request(`http://localhost/bookmarks/${id}/share`, { method: "DELETE", headers });
     expect(await listed()).toBeNull();
     expect(await revision()).toBeGreaterThan(afterPublish);
+  });
+
+  it("finds the NYT app and plain article links in either order without merging other queries", async () => {
+    const { token } = await login();
+    const tag = "?smid=nytcore-ios-share";
+    const story = "https://www.nytimes.com/2026/12/14/news/story.html";
+    for (const taggedFirst of [true, false]) {
+      const path = taggedFirst ? story : story.replace("story.html", "other.html");
+      const first = path + (taggedFirst ? tag : "");
+      const second = path + (taggedFirst ? "" : tag);
+      const original = await createBookmark(token, first);
+      const again = await request("http://localhost/bookmarks", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        body: JSON.stringify({ url: second, saved_via: "ios_share" }),
+      });
+      expect(again.status).toBe(200);
+      expect((await json<BookmarkMutationResponse>(again)).item.bookmark).toMatchObject({
+        id: original.item.bookmark.id, url: first,
+      });
+    }
+    await createBookmark(token, story + tag + "&edition=2");
+    await createBookmark(token, story + "?smid=other");
+    await createBookmark(token, "https://example.com/story");
+    await createBookmark(token, "https://example.com/story" + tag);
   });
 
   it("deletes only the selected bookmark even if an encoded URL looks the same", async () => {

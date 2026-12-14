@@ -194,6 +194,7 @@ export const publicShareArticleSchema = z.object({
   site_name: z.string().nullable(),
   author: z.string().nullable(),
   published_date: z.string().nullable(),
+  preview: z.boolean().optional(),
   word_count: z.number().int().nonnegative(),
 });
 

@@ -505,3 +505,22 @@ this second paragraph makes the sample comfortably longer than the readability t
     expect(updatedBookmark?.titleSource).toBe("fallback");
   });
 });
+
+it("flags an explicit access check before cleaning it out of the reader and narration", () => {
+  const notice = "You have a preview view of this article while we are checking your access. When we have confirmed access, the full article content will load.";
+  const story = "The harbor ferry is returning this week. ".repeat(55);
+  const snapshot = extractReadableSnapshot({
+    documentHtml: "<html><body><article><h1>Ferry returns</h1><p>" + notice + "</p><p>" + story +
+      "</p><p>· 8:57 min</p></article></body></html>",
+    baseUrl: "https://news.example/ferry",
+  });
+  expect(snapshot.preview).toBe(true);
+  expect(snapshot.contentHtml).not.toMatch(/checking your access|8:57/);
+  expect(snapshot.textContent).toContain("harbor ferry");
+  const complete = extractReadableSnapshot({
+    documentHtml: "<html><body><article><p>" + story + "</p><blockquote><p>" + notice + "</p></blockquote></article></body></html>",
+    baseUrl: "https://news.example/ferry",
+  });
+  expect(complete.preview).toBe(false);
+  expect(complete.contentHtml).toContain("checking your access");
+});

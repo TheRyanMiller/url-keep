@@ -47,6 +47,23 @@ export const ARTICLE_ALLOWED_ATTRIBUTES = [
   ...new Set(Object.values(ARTICLE_SANITIZER_POLICY.allowedAttributes).flat()),
 ];
 
+// A temporary access check can be the first paragraph in an otherwise readable
+// snapshot. Recognize the publisher's explicit message before removing it.
+const ACCESS_NOTICE = /^(?:you have a preview(?: view)? of this (?:article|story) while we (?:are checking|verify) your access[.!]?|(?:we are|we[’']re) (?:checking|verifying) your access[.!]?\s*when we have confirmed (?:your )?access,? the full article content will load\.?)/i;
+
+export function hasAccessNotice(text: string) {
+  return ACCESS_NOTICE.test(text.trimStart().replace(/\s+/g, " "));
+}
+
+// Keep prose and quotations. Only discard standalone interface text.
+export function isAccessLabel(text: string) {
+  const line = text.trim().replace(/\s+/g, " ");
+  const rest = line.replace(ACCESS_NOTICE, "").trim();
+  return (rest !== line && !rest) ||
+    /^when we have confirmed (?:your )?access,? the full article content will load\.?$/i.test(rest) ||
+    /^[·•]\s*\d{1,3}:\d{2}\s*min$/i.test(line);
+}
+
 // Only a trailing annotation on an already named link. Never strip hidden
 // text globally: it may be the only label for an icon or a footnote.
 const HIDDEN_LABEL =

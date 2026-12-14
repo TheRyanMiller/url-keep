@@ -695,6 +695,7 @@ export function runCapturedPageExtraction(options: {
   base?: string;
   approval?: string;
   reviewOnly?: boolean;
+  fullOnly?: boolean;
   secret: string;
 }) {
   const { store, bookmark: saved, base, approval } = options;
@@ -711,6 +712,9 @@ export function runCapturedPageExtraction(options: {
     store.ensureJob(saved);
     return { outcome: "failed_pending" } as const;
   }
+  // An explicit upgrade should leave the saved copy, audio and links intact
+  // when the publisher is still showing an excerpt.
+  if (current && options.fullOnly && snapshot.preview) return { outcome: "failed_preserved" } as const;
   if (current) {
     // A retry of a save that already landed is not a conflict, whatever the client last saw.
     if (current.contentHtml === snapshot.contentHtml) return { outcome: "unchanged" } as const;

@@ -1,3 +1,5 @@
+import { hasAccessNotice } from "@url-keep/shared";
+
 // Decides whether a captured copy may be only the part a paywall or sign-up wall shows.
 // A possible preview stays readable and shareable; the apps label it, and it never quietly
 // replaces a fuller copy. Prefer the publisher's schema.org markers. The prompts below are
@@ -5,6 +7,7 @@
 // single site.
 
 export type AccessMarkers = {
+  checking?: boolean;
   // From the publisher's own article metadata, when it says so.
   accessibleForFree: boolean | null;
   declaredWords: number | null;
@@ -63,6 +66,13 @@ function visit(value: unknown, markers: AccessMarkers) {
 
 export function readAccessMarkers(document: Document): AccessMarkers {
   const markers: AccessMarkers = { accessibleForFree: null, declaredWords: null };
+  // Readability can fold the heading into the first line or discard the check.
+  // Look for the visible status in the opening blocks before it runs.
+  const article = document.querySelector("article") ?? document.querySelector("main") ?? document.body;
+  if (article && [...article.querySelectorAll("p, [role=status], [aria-live]")].slice(0, 10).some(
+    (block) => !block.closest("blockquote, pre, code, [hidden], [aria-hidden=true]") &&
+      hasAccessNotice((block.textContent ?? "").slice(0, 400)),
+  )) markers.checking = true;
   for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
     try {
       visit(JSON.parse(script.textContent ?? ""), markers);
@@ -80,6 +90,7 @@ export function endsWithCutOffPrompt(text: string) {
 
 export function isPreviewCopy(input: { text: string; words: number; markers: AccessMarkers }) {
   const { text, words, markers } = input;
+  if (markers.checking || hasAccessNotice(text.slice(0, 400))) return true;
   const paid = markers.accessibleForFree === false;
   // A long copy that ends with a sign-up box is a full article with a promotion.
   const ending = words < LONG_COPY_WORDS ? text.slice(-TAIL_CHARS) : "";

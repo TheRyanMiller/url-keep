@@ -1,5 +1,5 @@
 import { parseHTML } from "linkedom";
-import { removeLinkHint } from "@url-keep/shared";
+import { isAccessLabel, removeLinkHint } from "@url-keep/shared";
 import { endsWithCutOffPrompt } from "./completeness";
 
 // Runs around Readability. Before it, on the whole page, while class names still say what
@@ -336,6 +336,7 @@ function isJunkBlock(element: Element, text: string) {
     return items.every((item) => LABELS.test(textOf(item)));
   }
   if (!isLeaf(element)) return false;
+  if (isAccessLabel(text)) return true;
   const count = words(text);
   if (count <= 40 && NEWSLETTER.test(text)) return true;
   // A prompt on its own. A paragraph of story that ends in one keeps its text.

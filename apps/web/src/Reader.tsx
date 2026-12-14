@@ -1,5 +1,6 @@
 import { ApiError } from "@url-keep/api-client";
 import {
+  isAccessLabel,
   toReadableBookmarkUrl,
   type ExtractionStatus,
   type ArticleFailureCode,
@@ -145,13 +146,40 @@ function articleContainsImage(html: string, imageUrl: string, sourceUrl: string)
   );
 }
 
-function ReaderLeadImage({ src }: { src: string }) {
+// Handle copies saved before the server started dropping access messages too.
+// The original remains intact. Keep the rest available even for false positives.
+function previewParts(html: string) {
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const root = template.content;
+  for (const block of root.querySelectorAll("p, div")) {
+    if (block.closest("pre, code, blockquote, table") || block.querySelector("img, p, div, code")) continue;
+    const text = block.textContent?.trim() ?? "";
+    if (isAccessLabel(text) || /^(?:already a subscriber\?\s*(?:log|sign) in|(?:subscribe|log in|sign in) to (?:continue|keep) reading)\.?$/i.test(text))
+      block.remove();
+  }
+  const photo = root.querySelector<HTMLImageElement>("img[src]");
+  const image = photo?.getAttribute("src");
+  const alt = photo?.alt;
+  photo?.remove();
+  const first = [...root.querySelectorAll("p, div")].find((p) =>
+    !p.closest("pre, blockquote, figcaption, table, li") &&
+    !p.querySelector("p, div, img, figure, blockquote, table, h1, h2, h3, ul, ol, pre") &&
+    Boolean(p.textContent?.trim()),
+  );
+  const excerpt = first?.innerHTML;
+  first?.remove();
+  const more = root.textContent?.trim() || root.querySelector("img") ? template.innerHTML : null;
+  return { image, alt, excerpt, more };
+}
+
+function ReaderLeadImage({ src, alt = "" }: { src: string; alt?: string }) {
   const [hidden, setHidden] = useState(false);
   if (hidden) return null;
 
   return (
     <figure className="reader-lead-image">
-      <img alt="" referrerPolicy="no-referrer" src={src} onError={() => setHidden(true)} />
+      <img alt={alt} referrerPolicy="no-referrer" src={src} onError={() => setHidden(true)} />
     </figure>
   );
 }
@@ -214,7 +242,7 @@ export function ReaderDocument({
     [contentHtml],
   );
   const resolvedPublishedDate = formatOptionalDate(publishedDate);
-  const readMinutes = wordCount ? estimateReadMinutes(wordCount) : null;
+  const readMinutes = wordCount && !preview ? estimateReadMinutes(wordCount) : null;
   const sourceHref = toReadableBookmarkUrl(sourceUrl);
   const cleanedAuthor = cleanMetadataLabel(author);
   const cleanedSiteName = cleanMetadataLabel(siteName);
@@ -224,10 +252,12 @@ export function ReaderDocument({
   const secondaryAuthorLabel =
     cleanedAuthor && normalizedAuthor !== normalizedSiteName ? cleanedAuthor : null;
   const showLeadImage = useMemo(
-    () => Boolean(imageUrl && html && !articleContainsImage(html, imageUrl, sourceUrl)),
-    [html, imageUrl, sourceUrl],
+    () => Boolean(!preview && imageUrl && html && !articleContainsImage(html, imageUrl, sourceUrl)),
+    [preview, html, imageUrl, sourceUrl],
   );
   const readable = extractionStatus === "complete" && Boolean(html);
+  const sample = useMemo(() => preview && html ? previewParts(html) : null, [preview, html]);
+  const photo = sample?.image || imageUrl;
 
   return (
     <ReaderDockContext.Provider value={dock}>
@@ -248,7 +278,7 @@ export function ReaderDocument({
             </button>
           ) : null}
           {moreActions}
-          {audioControl}
+          {!preview && audioControl}
           <span className="reader-preferences-control" ref={preferencesControlRef}>
             <button
               aria-expanded={preferencesMenuOpen}
@@ -315,7 +345,7 @@ export function ReaderDocument({
           )}
         </span>
         <div className="reader-dock" ref={setDock} />
-        {readable ? <span aria-hidden="true" className="reader-progress" /> : null}
+        {readable && !preview ? <span aria-hidden="true" className="reader-progress" /> : null}
       </header>
       <article className="reader-shell">
         <header className="reader-header">
@@ -348,9 +378,29 @@ export function ReaderDocument({
           ) : null}
         </header>
 
-        {showLeadImage && imageUrl ? <ReaderLeadImage key={imageUrl} src={imageUrl} /> : null}
+        {!sample && showLeadImage && imageUrl ? <ReaderLeadImage key={imageUrl} src={imageUrl} /> : null}
 
-        {readable && html ? (
+        {readable && sample ? (
+          <section className="reader-sample" aria-label="Saved preview">
+            {photo && <ReaderLeadImage key={photo} src={photo} alt={sample.alt} />}
+            {sample.excerpt && (
+              <div className={`reader-content reader-content-size-${textSize}`}
+                   dangerouslySetInnerHTML={{ __html: sample.excerpt }} />
+            )}
+            {sourceAvailable ? (
+              <a className="reader-publisher" href={sourceHref} rel="noopener noreferrer" target="_blank">
+                Read in {primarySourceLabel} <ArrowUpRight aria-hidden="true" size={18} />
+              </a>
+            ) : <p className="muted">Reconnect to open the original.</p>}
+            {sample.more && (
+              <details>
+                <summary>More from the saved copy</summary>
+                <div className={`reader-content reader-content-size-${textSize}`}
+                     dangerouslySetInnerHTML={{ __html: sample.more }} />
+              </details>
+            )}
+          </section>
+        ) : readable && html ? (
           <>
             <div
               className={`reader-content reader-content-size-${textSize}`}
@@ -528,7 +578,7 @@ function Reader({ id }: { id: string }) {
     };
   }, [id, offline.initialized, offline.manager, offline.online, offline.syncVersion]);
 
-  useReadingPosition(article?.content_html ? article.id : undefined, location.hash);
+  useReadingPosition(article?.content_html && !article.preview ? article.id : undefined, location.hash);
   const bookmark = article?.bookmark;
   const title = bookmark?.title_source === "user" ? bookmark.title : article?.title;
   const shareable: Shareable | null =
@@ -718,6 +768,7 @@ export function PublicSharePage() {
           extractionStatus="complete"
           header={<BrandLogo />}
           imageUrl={article.image_url}
+          preview={article.preview}
           publishedDate={article.published_date}
           shareAction={{ busy: false, label: "Share article", onClick: shareArticle }}
           siteName={article.site_name}

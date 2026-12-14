@@ -1475,6 +1475,43 @@ a.bookmark-link:active {
   margin-left: 6px;
 }
 
+.reader-sample {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+}
+
+.reader-sample .reader-lead-image img {
+  max-height: min(35svh, 320px);
+  object-fit: cover;
+  object-position: center 35%;
+  border-radius: var(--radius);
+}
+
+.reader-publisher {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--accent);
+  color: var(--bg);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.reader-publisher:hover { background: var(--accent-hover); }
+.reader-publisher svg { flex-shrink: 0; }
+
+.reader-sample summary {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  padding: 12px 0;
+  cursor: pointer;
+}
+
 .reader-lead-image {
   margin: 0;
 }

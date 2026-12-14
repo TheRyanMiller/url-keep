@@ -200,6 +200,7 @@ library.put("/bookmarks/:id/capture", async (c) => {
     documentHtml: html,
     secret: c.env.TOKEN_PEPPER,
     reviewOnly: c.req.query("review") === "1",
+    fullOnly: c.req.query("full") === "1",
     base: c.req.header("X-URL-Keep-Base"),
     approval: c.req.header("X-URL-Keep-Replace"),
   });

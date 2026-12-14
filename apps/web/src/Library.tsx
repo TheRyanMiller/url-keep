@@ -257,7 +257,7 @@ function BookmarkRow({
         <span className="bookmark-meta">
           <span>{(video && bookmark.site_name) || getDomain(bookmark.url).replace(/^www\./, "")}</span>
           {bookmark.video?.provider === "youtube" && bookmark.site_name && <span>YouTube</span>}
-          {reader && bookmark.wordCount > 0 && (
+          {reader && !bookmark.preview && bookmark.wordCount > 0 && (
             <span>
               {progress
                 ? `${Math.max(1, Math.ceil(minutes * (1 - progress)))} min left`

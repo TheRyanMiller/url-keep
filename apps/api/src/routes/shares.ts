@@ -38,6 +38,7 @@ function publicShareArticleToApi(bookmark: BookmarkRecord, content: ArticleConte
     author: content.author,
     published_date: content.publishedDate,
     word_count: content.wordCount,
+    preview: content.preview ?? false,
   };
 }
 

@@ -221,12 +221,18 @@ export class Store {
   }
 
   getBookmarkByNormalizedUrl(userId: string, normalizedUrl: string): BookmarkRecord | null {
-    const row = this.db.get<BookmarkRow>(
+    const lookup = (url: string) => this.db.get<BookmarkRow>(
       `${bookmarkSelectSql()} WHERE b.user_id = ? AND b.normalized_url = ? LIMIT 1`,
       userId,
-      normalizedUrl,
+      url,
     );
-    return mapBookmark(row);
+    const row = lookup(normalizedUrl);
+    if (row) return mapBookmark(row);
+    // An existing phone share can be upgraded from a browser and vice versa.
+    // Keep the saved address and prefer an exact match if both already exist.
+    const story = /^(https:\/\/(?:www\.)?nytimes\.com\/\d{4}\/\d{2}\/\d{2}\/[^?#]+\.html)(\?smid=nytcore-ios-share)?$/.exec(normalizedUrl);
+    if (!story) return null;
+    return mapBookmark(lookup(story[2] ? story[1] : story[1] + "?smid=nytcore-ios-share"));
   }
 
   getBookmarkById(userId: string, id: string): BookmarkRecord | null {
