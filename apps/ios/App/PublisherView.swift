@@ -8,8 +8,12 @@ struct PublisherView: View {
     let entry: Entry
     @Environment(\.dismiss) private var dismiss
     @Environment(\.pageColors) private var colors
+    @Environment(\.colorScheme) private var scheme
     @State private var capture: PageCapture?
     @State private var address: URL?
+    // The site whose page is on screen, and a window that page opened over itself.
+    @State private var host: String?
+    @State private var window: PageWindow?
     @State private var loading = true
     @State private var saving = false
     @State private var failed = false
@@ -21,8 +25,7 @@ struct PublisherView: View {
             HStack {
                 Button("Close") { dismiss() }.disabled(saving)
                 Spacer(minLength: 12)
-                Text(address?.host ?? entry.domain).font(.footnote.monospaced())
-                    .lineLimit(1).truncationMode(.head)
+                PageAddress(host: host ?? entry.domain, loading: loading)
                 Spacer(minLength: 12)
                 Button {
                     message = nil
@@ -39,6 +42,11 @@ struct PublisherView: View {
                     }
                     .onReceive(capture.web.publisher(for: \.isLoading)) { loading = $0 }
                     .onReceive(capture.$unreadable) { failed = $0 }
+                    .onReceive(capture.$shown) { host = $0?.host }
+                    .onReceive(capture.$window) { window = $0 }
+                    .onReceive(capture.$trail.debounce(for: .seconds(1), scheduler: RunLoop.main)) {
+                        library.outbox?.keep(trail: $0, for: library.api.session)
+                    }
                     .allowsHitTesting(!saving)
                     .overlay {
                         if failed {
@@ -69,6 +77,13 @@ struct PublisherView: View {
         }
         .foregroundStyle(colors.ink).background(colors.page.ignoresSafeArea())
         .interactiveDismissDisabled(saving)
+        // The publisher's page stays as it is underneath and hears the window's answer.
+        .sheet(isPresented: Binding(get: { window != nil }, set: { if !$0 { capture?.closeWindow() } })) {
+            if let window {
+                OpenedWindow(window: window) { capture?.closeWindow() }.preferredColorScheme(scheme)
+                    .id(ObjectIdentifier(window))
+            }
+        }
         .task {
             guard capture == nil else { return }
             let sites = await WKWebsiteDataStore.librarySites(for: library.api.session.libraryID)
@@ -77,12 +92,14 @@ struct PublisherView: View {
             await signIns.adopt(into: sites, watching: true)
             guard !Task.isCancelled else { return }
             self.signIns = signIns
-            let browser = PageCapture(sites: sites, secureOnly: true)
+            let browser = PageCapture(sites: sites, secureOnly: true, windows: true)
             browser.open(entry.bookmark.url)
             capture = browser
         }
         .onDisappear {
+            capture?.closeWindow()
             capture?.web.stopLoading()
+            if let capture { library.outbox?.keep(trail: capture.trail, for: library.api.session) }
             // Signed in and closed without saving: the next share is still read as that reader.
             if let capture, let signIns { Task { await signIns.publish(from: capture) } }
             // And shares of this site that showed no more before are looked at again.
@@ -116,6 +133,51 @@ struct PublisherView: View {
             }
         } catch KeepError.signIn { library.report(KeepError.signIn) }
         catch { message = error.localizedDescription }
+    }
+}
+
+// The site whose page is on screen. An address still on its way is not shown as if it had arrived.
+private struct PageAddress: View {
+    let host: String
+    let loading: Bool
+
+    var body: some View {
+        Text(host).font(.footnote.monospaced()).lineLimit(1).truncationMode(.head)
+            .padding(.horizontal, 22)
+            .overlay(alignment: .leading) {
+                ProgressView().controlSize(.mini).opacity(loading ? 1 : 0)
+                    .animation(.easeOut(duration: 0.18), value: loading)
+            }
+            .accessibilityLabel(loading ? "\(host), loading" : host)
+    }
+}
+
+// Another service's page, which the publisher's page opened to sign the reader in. It closes
+// itself once it has answered.
+private struct OpenedWindow: View {
+    let window: PageWindow
+    let close: () -> Void
+    @Environment(\.pageColors) private var colors
+    @State private var host: String?
+    @State private var loading = true
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button("Close", action: close)
+                Spacer(minLength: 12)
+                PageAddress(host: host ?? "", loading: loading)
+                Spacer(minLength: 12)
+                // As wide as the button opposite, so the address sits in the middle.
+                Text("Close").hidden().accessibilityHidden(true)
+            }
+            .frame(minHeight: 44).padding(.horizontal, 18)
+            Divider()
+            PublisherPage(web: window.web)
+                .onReceive(window.$shown) { host = $0?.host }
+                .onReceive(window.web.publisher(for: \.isLoading)) { loading = $0 }
+        }
+        .foregroundStyle(colors.ink).background(colors.page.ignoresSafeArea())
     }
 }
 

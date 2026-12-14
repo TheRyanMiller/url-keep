@@ -127,7 +127,8 @@ final class SiteSignIns {
     }
 
     /// Gives the other side what this visit left: the cookies its pages were sent, any cookie that
-    /// changed while they were open, and the local storage of the page on screen.
+    /// changed while they were open, and the local storage of the page on screen. What another
+    /// service keeps, after the page handed a sign-in to it in a window, stays here.
     func publish(from capture: PageCapture) async {
         let sites = capture.web.configuration.websiteDataStore
         var next = carried()
@@ -137,6 +138,7 @@ final class SiteSignIns {
         var changed = false
         for var cookie in await sites.httpCookieStore.allCookies().map(Cookie.init)
         where capture.visited.contains(where: cookie.sent) || before.map({ $0[cookie.place] != cookie.value }) == true {
+            if capture.apart.contains(where: cookie.sent), !capture.visited.contains(where: cookie.sent) { continue }
             if let index = next.cookies.firstIndex(where: { $0.place == cookie.place }) {
                 if next.cookies[index].value == cookie.value && next.cookies[index].expires == cookie.expires { continue }
                 next.cookies.remove(at: index)

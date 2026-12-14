@@ -1284,3 +1284,114 @@ extension ShareTests {
         try await library.close()
     }
 }
+
+extension ShareTests {
+    // A site hands its sign-in to another service in a window of its own, and waits where it is for the
+    // answer. The page under the reader's eyes has to stay, or there is nobody left to hear it.
+    @MainActor
+    func testAPageOnScreenOpensItsWindowAndHearsItsAnswer() async throws {
+        let html = ["Content-Type": "text/html; charset=utf-8"]
+        let site = try await Site([
+            "/login": (200, html, """
+                <html><head><title>Sign in</title></head><body><button id="other">Continue with another service</button>
+                <a id="terms" target="_blank" href="/terms">Terms</a>
+                <script>
+                addEventListener('message', event => {
+                  document.cookie = 'session=' + event.data + '; path=/'
+                  document.title = 'Signed in as ' + event.data
+                })
+                document.getElementById('other').onclick = () => {
+                  const address = 'http://localhost:' + location.port + '/provider?token=secret'
+                  window.asked = window.open(address, 'signin', 'width=400,height=600')
+                  if (!window.asked) location.href = address
+                }
+                </script></body></html>
+                """),
+            "/provider?token=secret": (200, html.merging(["Set-Cookie": "provider=theirs; Path=/"]) { $1 }, """
+                <html><head><title>Another service</title></head><body><button id="allow">Allow</button>
+                <script>document.getElementById('allow').onclick = () => { opener.postMessage('reader', '*'); close() }</script>
+                </body></html>
+                """),
+            "/terms": (200, html, "<html><head><title>Terms</title></head><body><p>Terms.</p></body></html>"),
+        ])
+        func wait(_ seconds: Double = 30, until done: () async -> Bool) async -> Bool {
+            for _ in 0..<Int(seconds * 10) {
+                if await done() { return true }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            return false
+        }
+        func title(_ web: WKWebView) async -> String { (try? await web.evaluateJavaScript("document.title")) as? String ?? "" }
+        func press(_ id: String, in web: WKWebView) async { _ = try? await web.evaluateJavaScript("document.getElementById('\(id)').click()") }
+
+        let sites = WKWebsiteDataStore.nonPersistent()
+        var carried: Data?
+        let name = "window-tests-\(UUID().uuidString)"
+        let seen = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { seen.removePersistentDomain(forName: name) }
+        let signIns = SiteSignIns(for: UUID(), place: .init(read: { carried }, write: { carried = $0 }), seen: seen)
+        await signIns.adopt(into: sites, watching: true)
+
+        let page = PageCapture(sites: sites, windows: true)
+        page.open(site.url("/login"))
+        let arrived = await wait { page.shown != nil && !page.web.isLoading }
+        XCTAssertTrue(arrived)
+        XCTAssertNil(page.window)
+        await press("other", in: page.web)
+        let opened = await wait { page.window?.shown != nil }
+        XCTAssertTrue(opened)
+        // The other service has a window to itself. The page that asked is where it was, named as itself.
+        XCTAssertEqual(page.window?.shown?.host, "localhost")
+        XCTAssertEqual(page.web.url, site.url("/login"))
+        XCTAssertEqual(page.shown?.host, "127.0.0.1")
+        let waiting = await title(page.web)
+        XCTAssertEqual(waiting, "Sign in")
+        // It answers the page and closes itself, and the page carries on signed in.
+        if let window = page.window { await press("allow", in: window.web) }
+        let answered = await wait { page.window == nil }
+        XCTAssertTrue(answered)
+        let signedIn = await wait { await title(page.web) == "Signed in as reader" }
+        XCTAssertTrue(signedIn)
+
+        // Closed from here instead, the page finds its window closed and can stop waiting.
+        await press("other", in: page.web)
+        let again = await wait { page.window?.shown != nil }
+        XCTAssertTrue(again)
+        page.closeWindow()
+        XCTAssertNil(page.window)
+        let found = await wait(10) { (try? await page.web.evaluateJavaScript("window.asked.closed")) as? Bool == true }
+        XCTAssertTrue(found)
+
+        // The publisher's sign-in goes to the share sheet. What the other service keeps stays here.
+        await signIns.publish(from: page)
+        let cookies = try PropertyListDecoder().decode(SiteSignIns.Carried.self, from: try XCTUnwrap(carried)).cookies.map(\.name)
+        XCTAssertEqual(cookies, ["session"])
+        XCTAssertEqual(page.visited, ["127.0.0.1"])
+        XCTAssertEqual(page.apart, ["localhost"])
+        // What was kept of the visit names sites and the start of addresses, never what follows a "?".
+        let trail = page.trail.joined(separator: "\n")
+        XCTAssertTrue(trail.contains("window opened  http://localhost/provider"), trail)
+        XCTAssertTrue(trail.contains("window closed itself"), trail)
+        XCTAssertFalse(trail.contains("secret"), trail)
+        XCTAssertEqual(PageCapture.trace(URL(string: "https://example.com/auth/verify/0123456789abcdef0123456789?code=1#x")!),
+                       "example.com/auth/verify/…")
+        XCTAssertEqual(PageCapture.trace(URL(string: "reader://open?token=1")!), "reader:")
+
+        // A plain link meant for a new tab still opens in place, where the reader can save what it shows.
+        await press("terms", in: page.web)
+        let followed = await wait { await title(page.web) == "Terms" }
+        XCTAssertTrue(followed)
+        XCTAssertNil(page.window)
+
+        // With nobody looking there is no window, and such a site falls back to going there itself.
+        let unseen = PageCapture(sites: .nonPersistent())
+        unseen.open(site.url("/login"))
+        let loaded = await wait { await title(unseen.web) == "Sign in" }
+        XCTAssertTrue(loaded)
+        await press("other", in: unseen.web)
+        let went = await wait { await title(unseen.web) == "Another service" }
+        XCTAssertTrue(went)
+        XCTAssertNil(unseen.window)
+        XCTAssertTrue(unseen.trail.isEmpty)
+    }
+}

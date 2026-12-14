@@ -4,7 +4,7 @@ import Combine
 /// Opens a shared address the way a browser would, so a share that brought only the address can
 /// still send the page.
 @MainActor
-final class PageCapture: NSObject, WKNavigationDelegate {
+final class PageCapture: NSObject, WKNavigationDelegate, WKUIDelegate {
     // The script Safari and the Chrome extension run, so every client sends the same page.
     static let script = Bundle(for: PageCapture.self).url(forResource: "Capture", withExtension: "js")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
@@ -23,11 +23,23 @@ final class PageCapture: NSObject, WKNavigationDelegate {
     // What the page showed when it was first taken, and when it was last taken for showing more.
     private(set) var first: Showing?
     private(set) var taken: Showing?
+    // The page on screen, once it has arrived. An address still on its way is not it.
+    @Published private(set) var shown: URL?
+    // A window the page opened, as sites do to hand a sign-in to another service. Only a page
+    // someone is looking at has one. It is shown over the page and can answer it.
+    @Published private(set) var window: PageWindow?
+    // Hosts such a window went to. What they keep is theirs, not the publisher's.
+    private(set) var apart = Set<String>()
+    // What the page and its window did, for telling afterwards why a sign-in got stuck.
+    @Published private(set) var trail = [String]()
+    private let began = Date.now
 
     private let secureOnly: Bool
+    private let windows: Bool
 
-    init(sites: WKWebsiteDataStore, secureOnly: Bool = false, unseen: Bool = false) {
+    init(sites: WKWebsiteDataStore, secureOnly: Bool = false, unseen: Bool = false, windows: Bool = false) {
         self.secureOnly = secureOnly
+        self.windows = windows
         let options = WKWebViewConfiguration()
         options.websiteDataStore = sites
         options.mediaTypesRequiringUserActionForPlayback = .all
@@ -38,7 +50,21 @@ final class PageCapture: NSObject, WKNavigationDelegate {
         web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: options)
         super.init()
         web.navigationDelegate = self
+        if windows { web.uiDelegate = self }
         web.allowsBackForwardNavigationGestures = true
+    }
+
+    /// Adds to the trail of a page on screen.
+    func note(_ what: String, _ url: URL? = nil) {
+        guard windows, trail.count < 400 else { return }
+        trail.append(String(format: "%6.1f  ", Date.now.timeIntervalSince(began)) + what + (url.map { "  " + Self.trace($0) } ?? ""))
+    }
+
+    /// An address without what a site may have put a secret in: no query, and no long part of its path.
+    static func trace(_ url: URL) -> String {
+        guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme) else { return (url.scheme ?? "") + ":" }
+        let parts = url.path.split(separator: "/").prefix(4).map { $0.count > 20 ? "…" : String($0) }
+        return (scheme == "https" ? "" : "http://") + (url.host ?? "") + "/" + parts.joined(separator: "/")
     }
 
     func open(_ url: URL) {
@@ -211,10 +237,13 @@ final class PageCapture: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         (moving, unreadable) = (true, false)
+        note("asked for", webView.url)
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         moving = false
+        shown = webView.url
+        note("shown", webView.url)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -227,34 +256,67 @@ final class PageCapture: NSObject, WKNavigationDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         unreadable = true
+        note("page stopped")
     }
 
     // One load giving way to the next is a redirect, not a failure.
     private func failed(_ error: Error) {
+        note("failed \((error as NSError).domain) \((error as NSError).code)")
         if (error as? URLError)?.code != .cancelled { (moving, unreadable) = (false, true) }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-        let web = ["http", "https"].contains(action.request.url?.scheme?.lowercased())
-        if web, action.targetFrame?.isMainFrame == true, let host = action.request.url?.host {
-            visited.insert(host.lowercased())
-        }
-        if secureOnly, action.targetFrame?.isMainFrame != false, action.request.url?.scheme != "https" {
-            return .cancel
-        }
+        let url = action.request.url
+        let web = ["http", "https"].contains(url?.scheme?.lowercased())
         guard let frame = action.targetFrame else {
-            // A link meant for a new window opens here. This is the only one.
+            // A form sent to a new window goes there whole when someone is looking, as a window the
+            // page's script opens does without asking here.
+            if windows, action.navigationType != .linkActivated {
+                note("sends a form to a window", url)
+                return PageWindow.allowed(url, secureOnly: secureOnly, empty: false) ? .allow : .cancel
+            }
+            if secureOnly, url?.scheme != "https" { return .cancel }
+            // A plain link meant for a new window opens here. This is the only one.
             if web { webView.load(action.request) }
             return .cancel
         }
+        guard frame.isMainFrame else { return .allow }
+        if web, let host = url?.host { visited.insert(host.lowercased()) }
         // Only web pages. A link into another app has nowhere to go from here.
-        return web || !frame.isMainFrame ? .allow : .cancel
+        guard web, !secureOnly || url?.scheme == "https" else {
+            note("refused", url)
+            return .cancel
+        }
+        return .allow
     }
+
+    // A page on screen opens its windows as a browser does, so a sign-in it hands to another service
+    // can answer it. Loaded over the page instead, that sign-in has nobody left to answer.
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        guard windows, PageWindow.allowed(action.request.url, secureOnly: secureOnly, empty: true) else { return nil }
+        // One at a time. Another takes the place of the first.
+        let opened = PageWindow(for: self, configuration: configuration, size: web.bounds.size, secureOnly: secureOnly)
+        note("window opened", action.request.url)
+        window = opened
+        return opened.web
+    }
+
+    /// Closes the window the page opened. The page finds it closed, as it would in a browser.
+    func closeWindow() {
+        guard let window else { return }
+        note("window closed")
+        window.web.stopLoading()
+        self.window = nil
+    }
+
+    fileprivate func went(_ host: String) { apart.insert(host) }
 
     func webView(_ webView: WKWebView, decidePolicyFor answer: WKNavigationResponse) async -> WKNavigationResponsePolicy {
         guard answer.isForMainFrame else { return .allow }
         served = answer.response.url
         refused = ((answer.response as? HTTPURLResponse)?.statusCode ?? 200) >= 400
+        if refused { note("answered \((answer.response as? HTTPURLResponse)?.statusCode ?? 0)", answer.response.url) }
         // A file is saved as a link. Only a page can be read here.
         guard let type = answer.response.mimeType?.lowercased(),
               ["text/html", "application/xhtml+xml"].contains(type) else {
@@ -262,6 +324,69 @@ final class PageCapture: NSObject, WKNavigationDelegate {
             return .cancel
         }
         return .allow
+    }
+}
+
+/// A window a page on screen opened, usually another service's sign-in. It goes where a browser's
+/// would and nowhere else, and it closes when its own page says so.
+@MainActor
+final class PageWindow: NSObject, WKNavigationDelegate, WKUIDelegate {
+    let web: WKWebView
+    // The page showing in it, once it has arrived.
+    @Published private(set) var shown: URL?
+    private weak var page: PageCapture?
+    private let secureOnly: Bool
+
+    fileprivate init(for page: PageCapture, configuration: WKWebViewConfiguration, size: CGSize, secureOnly: Bool) {
+        (self.page, self.secureOnly) = (page, secureOnly)
+        // WebKit ties the window to the page that opened it through this configuration.
+        web = WKWebView(frame: CGRect(origin: .zero, size: size), configuration: configuration)
+        super.init()
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        web.allowsBackForwardNavigationGestures = true
+    }
+
+    /// Whether a window may show this address. An empty one is what a page opens before filling it in.
+    static func allowed(_ url: URL?, secureOnly: Bool, empty: Bool) -> Bool {
+        guard let url, !url.absoluteString.isEmpty else { return empty }
+        switch url.scheme?.lowercased() {
+        case "https": return true
+        case "http": return !secureOnly
+        case "about": return empty && url.absoluteString == "about:blank"
+        default: return false
+        }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        let url = action.request.url
+        guard let frame = action.targetFrame else {
+            // A window opens none of its own. A link of its for one opens in it.
+            if Self.allowed(url, secureOnly: secureOnly, empty: false) { webView.load(action.request) }
+            return .cancel
+        }
+        guard frame.isMainFrame else { return .allow }
+        guard Self.allowed(url, secureOnly: secureOnly, empty: true) else {
+            page?.note("window refused", url)
+            return .cancel
+        }
+        if let host = url?.host?.lowercased() { page?.went(host) }
+        page?.note("window asked for", url)
+        return .allow
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        shown = webView.url
+        page?.note("window shown", webView.url)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        page?.note("window failed \((error as NSError).domain) \((error as NSError).code)")
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        page?.note("window closed itself")
+        page?.closeWindow()
     }
 }
 

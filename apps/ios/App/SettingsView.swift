@@ -63,6 +63,7 @@ struct SettingsView: View {
                         let sites = WKWebsiteDataStore(forIdentifier: library.api.session.libraryID)
                         await sites.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
                         SiteSignIns(for: library.api.session.libraryID).forget()
+                        library.outbox?.keep(trail: nil, for: library.api.session)
                         forgotten = true
                         forgetting = false
                     }

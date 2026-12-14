@@ -197,6 +197,18 @@ struct Outbox {
         ShareTimings(folder: folder.appending(path: "timings/" + session.libraryID.uuidString, directoryHint: .isDirectory))
     }
 
+    /// What the last sign-in page did, kept on this iPhone to tell why a sign-in got stuck: sites
+    /// and the start of each address, never a query. Nil removes it.
+    func keep(trail: [String]?, for session: Session) {
+        let file = folder.appending(path: "trail/" + session.libraryID.uuidString + ".json")
+        guard let trail, let data = try? JSONEncoder().encode(trail) else {
+            try? FileManager.default.removeItem(at: file)
+            return
+        }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: file, options: .atomic)
+    }
+
     // How long the app leaves alone a page it is sending itself. A share sheet claims for a few
     // seconds at a time and renews as often as `beat` while it runs, so what it leaves when iOS
     // stops it is the app's within seconds.

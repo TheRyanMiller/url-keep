@@ -686,6 +686,7 @@ final class Library {
         waking?.cancel()
         outbox?.upgrades(for: api.session).clear()
         outbox?.timings(for: api.session).clear()
+        outbox?.keep(trail: nil, for: api.session)
         downloads?.cancel()
         player.stop()
         try await files.close()
