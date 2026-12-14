@@ -15,6 +15,7 @@ test "$(read_key "$share" CFBundleIdentifier)" = "$(read_key "$app" CFBundleIden
 test "$(read_key "$share" NSExtension.NSExtensionPointIdentifier)" = com.apple.share-services
 test "$(read_key "$share" NSExtension.NSExtensionAttributes.NSExtensionJavaScriptPreprocessingFile)" = Capture
 cmp packages/shared/Capture.js "$share/Capture.js"
+cmp packages/shared/Capture.js "$app/Capture.js"
 for key in CFBundleVersion CFBundleShortVersionString; do
   test "$(read_key "$app" "$key")" = "$(read_key "$share" "$key")"
 done

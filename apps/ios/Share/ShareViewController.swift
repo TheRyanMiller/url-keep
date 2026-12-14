@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import WebKit
 
 final class ShareViewController: UIViewController {
     private var onScreen = false
@@ -65,17 +64,10 @@ final class ShareViewController: UIViewController {
 private struct SaveView: View {
     @Environment(\.pageColors) private var colors
     let share: ShareSave
-    // Whose page is open, so a sign-in is never typed into a site that goes unnamed.
-    @State private var host = ""
-    @State private var explaining = false
-    @ScaledMetric(relativeTo: .headline) private var messageHeight: CGFloat = 44
 
     var body: some View {
         VStack(spacing: 0) {
-            if share.stage == .browsing, let capture = share.capture {
-                bar
-                PageView(web: capture.web).onReceive(capture.web.publisher(for: \.url)) { host = $0?.host ?? "" }
-            } else if share.needsPerson {
+            if share.needsPerson {
                 card
                     .frame(maxWidth: 440)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -91,24 +83,22 @@ private struct SaveView: View {
         .onChange(of: share.placed) { _, placed in
             if placed { UIAccessibility.post(notification: .announcement, argument: "Saved") }
         }
-        .task(id: share.stage) { settled() }
     }
 
-    // A save that needs nothing more: the mark, and one word once the bookmark is in.
+    // Every save: the mark, and one word once the bookmark is in.
     private var moment: some View {
         VStack(spacing: 10) {
             Mark(placed: share.sliding)
                 .animation(.easeOut(duration: ShareSave.slip), value: share.sliding)
-            // Only a page saved from the sheet waits on the server, so only it says so.
-            let sending = share.stage == .sending
-            Text(sending ? "Saving…" : "Saved").font(.headline.monospaced())
-                .opacity(share.placed || sending ? 1 : 0)
-                .accessibilityHidden(!share.placed && !sending)
+            Text("Saved").font(.headline.monospaced())
+                .opacity(share.placed ? 1 : 0)
+                .accessibilityHidden(!share.placed)
                 .animation(.easeOut(duration: 0.09), value: share.placed)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    // The link could not be saved.
     private var card: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
@@ -119,88 +109,11 @@ private struct SaveView: View {
                 }.accessibilityLabel("Close")
             }
             Divider()
-            switch share.stage {
-            case .failed(let message):
+            if case .failed(let message) = share.stage {
                 Text(message).font(.callout.monospaced())
-            case .done(.review(let review)):
-                CaptureReviewView(review: review, keep: { share.close(true) }) {
-                    Task { await share.approve(review) }
-                }
-            default:
-                HStack(spacing: 12) {
-                    Image(systemName: "exclamationmark.circle").font(.title3)
-                    Text(message).font(.headline.monospaced())
-                }
-                // A reply can replace the two-line prompt while a finger is reaching for Open page.
-                .frame(minHeight: messageHeight)
-                VStack(alignment: .leading, spacing: 6) {
-                    if let title = share.title { Text(title).lineLimit(2) }
-                    Text(share.domain).font(.footnote.monospaced()).foregroundStyle(colors.muted).lineLimit(1)
-                }
-                if fixable { open }
             }
         }
         .padding(.horizontal, 22).padding(.bottom, 24).padding(.top, 10)
-    }
-
-    // Offers the page itself. Why stays behind the info button.
-    private var open: some View {
-        HStack(spacing: 4) {
-            Button("Open page") { share.browse() }.underline().frame(minHeight: 44)
-            Button { explaining = true } label: {
-                Image(systemName: "info.circle").frame(width: 44, height: 44)
-            }
-            .foregroundStyle(.secondary).accessibilityLabel("About opening the page")
-            .popover(isPresented: $explaining) {
-                Text("Sign in or finish the site’s check here, then save the page. The sign-in stays on this iPhone for later shares. The page you save goes to your URL Keep server.")
-                    .font(.footnote).foregroundStyle(colors.ink).fixedSize(horizontal: false, vertical: true)
-                    .frame(width: 260).padding()
-                    .presentationBackground(colors.page)
-                    .presentationCompactAdaptation(.popover)
-            }
-        }
-    }
-
-    private var bar: some View {
-        HStack(spacing: 4) {
-            // The end of a site's name says whose it is, so that is the part kept when it is long.
-            Text(host).font(.footnote.monospaced()).lineLimit(1).truncationMode(.head)
-            Spacer()
-            if share.checking {
-                ProgressView().accessibilityLabel("Checking saved copy")
-            } else {
-                Button("Save page") { Task { await share.keep() } }.underline().frame(minHeight: 44)
-            }
-            Button { share.close(share.kept) } label: {
-                Image(systemName: "xmark").frame(width: 44, height: 44)
-            }.accessibilityLabel("Close")
-        }
-        .padding(.leading, 20).padding(.trailing, 8)
-        .background(colors.page)
-        .overlay(alignment: .bottom) { Rectangle().fill(colors.ink).frame(height: 1) }
-    }
-
-    private var message: String {
-        switch share.stage {
-        case .attention(let message): message
-        case .done(let result): result.message
-        default: ""
-        }
-    }
-
-    // The page can be opened here, to sign in or pass the site's check, and saved again.
-    private var fixable: Bool {
-        switch share.stage {
-        case .attention, .done(.failedPending), .done(.failedPreserved), .done(.captured(_, true)): true
-        default: false
-        }
-    }
-
-    // A result that needs the person is read out, with room for what it offers.
-    private func settled() {
-        guard case let .done(result) = share.stage, share.needsPerson else { return }
-        UIAccessibility.post(notification: .announcement, argument: result.message)
-        share.resize(CGSize(width: 360, height: 540))
     }
 }
 
@@ -225,10 +138,4 @@ private struct Mark: View {
         Image(uiImage: UIImage(named: name + ".png") ?? UIImage())
             .renderingMode(.template).resizable().scaledToFit()
     }
-}
-
-private struct PageView: UIViewRepresentable {
-    let web: WKWebView
-    func makeUIView(context: Context) -> WKWebView { web }
-    func updateUIView(_ view: WKWebView, context: Context) {}
 }

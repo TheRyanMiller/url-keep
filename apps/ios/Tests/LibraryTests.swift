@@ -279,6 +279,55 @@ final class LibraryTests: XCTestCase {
         try await library.close()
     }
 
+    func testSavedPreviewKeepsItsPhotoAndProseWithoutTheAccessCheck() throws {
+        let html = """
+        <p>You have a preview view of this article while we are checking your access.
+        When we have confirmed access, the full article content will load.</p>
+        <p>A <strong>real</strong> opening paragraph.</p><p>· 8:57 min</p>
+        <figure><img src="https://news.test/ferry.jpg" alt="The ferry"><figcaption>The crossing</figcaption></figure>
+        <p>The remaining text.</p><p>Already a subscriber? Log in.</p>
+        <blockquote>Subscribe to keep reading.</blockquote>
+        """
+        let blocks = try ArticleText.parse(Data(html.utf8), base: origin)
+        let sample = ArticlePreview(blocks)
+        XCTAssertEqual(sample.photo?.kind, .image(URL(string: "https://news.test/ferry.jpg")!, "The ferry", nil))
+        XCTAssertEqual(String(try XCTUnwrap(sample.excerpt).text.characters), "A real opening paragraph.")
+        XCTAssertEqual(sample.remaining.map { String($0.text.characters) },
+                       ["The crossing", "The remaining text.", "Subscribe to keep reading."])
+        XCTAssertTrue(String(blocks[0].text.characters).contains("checking your access"))
+    }
+
+    @MainActor
+    func testReaderUpgradePreservesItsBookmarkAndVersionAcrossOfflineRetry() async throws {
+        let current = session
+        let outbox = newOutbox()
+        let preview = Entry(bookmark: entry.bookmark,
+                            article: .init(id: article, status: "complete", word_count: 40, author: nil,
+                                           published_date: nil, preview: true), narration: nil)
+        let client = KeepClient(origin: origin) { _ in throw URLError(.notConnectedToInternet) }
+        let library = Library(current, client: client, root: outbox.folder, outbox: outbox)
+        do {
+            _ = try await library.upgrade(preview, with: page("login"))
+            XCTFail("A different page cannot upgrade this article")
+        } catch KeepError.changed {}
+        let loaded = try XCTUnwrap(SharedPage(preview.bookmark.url, html: "<p>Full story</p>"))
+        let result = try await library.upgrade(preview, with: loaded)
+        XCTAssertEqual(result, .waiting)
+        XCTAssertEqual(library.unsent.count, 1)
+        XCTAssertNil(library.unsent.first?.claimed)
+        var requests = [URLRequest]()
+        let online = api([saved("captured", copy: "next", bookmark: id)]) { requests.append($0) }
+        let sent = await outbox.deliver(as: current, client: online.client)
+        XCTAssertEqual(sent, 1)
+        XCTAssertEqual(requests.count, 1)
+        let request = try XCTUnwrap(requests.first)
+        XCTAssertEqual(request.httpMethod, "PUT")
+        XCTAssertEqual(request.url?.path, "/api/bookmarks/\(id)/capture")
+        XCTAssertEqual(request.url?.query, "full=1")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-URL-Keep-Base"), article)
+        XCTAssertEqual(request.httpBody, Data("<p>Full story</p>".utf8))
+    }
+
     func testPossiblePreviewCanBePublishedButAChangedCopyCannot() async throws {
         let preview = Entry(bookmark: entry.bookmark,
                             article: .init(id: article, status: "complete", word_count: 40, author: nil,
@@ -513,45 +562,6 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(approved, .captured(minutes: nil, preview: false))
         left = await outbox.items(for: session)
         XCTAssertTrue(left.isEmpty)
-    }
-
-    @MainActor func testRecoveryHintsFollowThisLibraryAndKeepQueriesDistinct() async throws {
-        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let outbox = newOutbox()
-        let current = session
-        let recovery = outbox.recovery(for: current)
-        let first = URL(string: "https://news.test/read?id=1")!
-        let second = URL(string: "https://news.test/read?id=2")!
-        let manifest = """
-        {"items":[
-          {"bookmark":{"id":"\(id)","title":"One","url":"\(first)","bucket":"reading",
-            "created_at":"2026-12-12","extraction_status":"complete"},
-            "article":{"id":"\(article)","status":"complete","word_count":15,"preview":true}},
-          {"bookmark":{"id":"\(UUID())","title":"Two","url":"\(second)","bucket":"reading",
-            "created_at":"2026-12-12","extraction_status":"failed"}}
-        ],"next_cursor":null}
-        """
-        let server = try json(info)
-        let v1 = #"{"revision":1}"#, v2 = #"{"revision":2}"#
-        let online = api([server, v1, manifest, v1, server, v2, #"{"items":[],"next_cursor":null}"#, v2])
-        let library = Library(current, client: online.client, root: root, outbox: outbox)
-        let previous = library.policy
-        library.policy = .opened
-        defer { library.policy = previous }
-        await library.refresh()
-        XCTAssertTrue(recovery.contains(first))
-        XCTAssertTrue(recovery.contains(second))
-        XCTAssertTrue(recovery.contains(URL(string: "https://news.test/read?id=1#top")!))
-        XCTAssertFalse(recovery.contains(URL(string: "https://news.test/read?id=3")!))
-        XCTAssertFalse(outbox.recovery(for: session).contains(first), "private to this sign-in")
-        XCTAssertEqual(library.waiting, 0)
-        await library.refresh()
-        XCTAssertFalse(recovery.contains(first))
-        XCTAssertFalse(recovery.contains(second))
-        recovery.set(true, for: first)
-        try await library.close()
-        XCTAssertFalse(recovery.contains(first))
     }
 
     @MainActor func testUnsentPagesGoOnlyAfterTheServerIsVerified() async throws {

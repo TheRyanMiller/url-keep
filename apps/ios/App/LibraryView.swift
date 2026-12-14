@@ -56,6 +56,8 @@ struct LibraryView: View {
                     }
                 }
         }
+        // The article on screen is the one to finish first, should it still be on its way.
+        .onChange(of: path, initial: true) { library.opened = path.last }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let current = library.player.entry, path.last != current.id {
                 miniPlayer(current).tint(colors.audio)
@@ -369,11 +371,15 @@ private struct LibraryRow: View {
             HStack(spacing: 7) {
                 Text(entry.domain).lineLimit(1).truncationMode(.middle)
                 if let article = entry.readable {
-                    let fraction = library.places[article.id]?.fraction ?? 0
-                    let minutes = max(1, Int(ceil(Double(entry.minutes) * (1 - fraction))))
-                    Text("·")
-                    Text(fraction == 1 ? "read" : fraction > 0 ? "\(minutes) min left" : "\(minutes) min")
-                        .layoutPriority(1)
+                    if entry.preview {
+                        Text("· possible preview").layoutPriority(1)
+                    } else {
+                        let fraction = library.places[article.id]?.fraction ?? 0
+                        let minutes = max(1, Int(ceil(Double(entry.minutes) * (1 - fraction))))
+                        Text("·")
+                        Text(fraction == 1 ? "read" : fraction > 0 ? "\(minutes) min left" : "\(minutes) min")
+                            .layoutPriority(1)
+                    }
                     if library.articles.contains(article.id) {
                         // Filled, as a state: the outline arrow is the Download action.
                         Image(systemName: "arrow.down.circle.fill").accessibilityLabel("Downloaded")
@@ -381,7 +387,6 @@ private struct LibraryRow: View {
                     if let audio = entry.narration, library.recordings.contains(audio.id) {
                         Image(systemName: "headphones").accessibilityLabel("Audio downloaded")
                     }
-                    if entry.preview { Text("· possible preview").layoutPriority(1) }
                 } else if entry.pending { Text("· preparing") }
                 else if entry.failed { Text("· link only") }
                 Spacer(minLength: 0)

@@ -21,6 +21,9 @@ struct ReaderView<Actions: View>: View {
     @State private var problem: String?
     @State private var attempt = 0
     @State private var preferences = false
+    @State private var publisher = false
+    @State private var expanded = false
+    @State private var openFailed = false
     @State private var progress = ReadingProgress()
 
     init(library: Library, entry: Entry, @ViewBuilder actions: @escaping () -> Actions) {
@@ -31,7 +34,7 @@ struct ReaderView<Actions: View>: View {
         if let id = entry.readable?.id, let blocks = library.layout(id) {
             _blocks = State(initialValue: blocks)
             _loaded = State(initialValue: true)
-            if let place = library.places[id], place.block >= 0, place.block < blocks.count {
+            if !entry.preview, let place = library.places[id], place.block >= 0, place.block < blocks.count {
                 _position = State(initialValue: place.block)
             }
         }
@@ -47,6 +50,9 @@ struct ReaderView<Actions: View>: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 19 * leading / 0.31) {
                 header.id(-1)
+                if entry.preview {
+                    previewCard
+                }
                 if let problem {
                     Text(problem).foregroundStyle(.secondary).font(.callout)
                     Button("Try again") { attempt += 1 }.buttonStyle(.bordered)
@@ -54,14 +60,9 @@ struct ReaderView<Actions: View>: View {
                     unavailable
                 } else if !loaded {
                     ProgressView().frame(maxWidth: .infinity)
-                } else {
+                } else if !entry.preview {
                     ForEach(blocks) { block in
                         render(block).id(block.id)
-                    }
-                    if entry.preview {
-                        Link(destination: entry.bookmark.url) {
-                            Label("Continue on \(entry.domain)", systemImage: "arrow.up.right.square")
-                        }.font(.callout)
                     }
                     HStack {
                         Rectangle().frame(height: 1).foregroundStyle(.quaternary)
@@ -92,7 +93,7 @@ struct ReaderView<Actions: View>: View {
         .scrollPosition(id: $position, anchor: .top)
         .background(colors.page.ignoresSafeArea())
         .overlay(alignment: .top) {
-            if loaded { ProgressLine(progress: progress, color: colors.accent) }
+            if loaded && !entry.preview { ProgressLine(progress: progress, color: colors.accent) }
         }
         .toolbarBackground(colors.page, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -103,8 +104,20 @@ struct ReaderView<Actions: View>: View {
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("Reading style", systemImage: "textformat.size") { preferences = true }
-                Menu { actions() } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Article actions")
+                Menu {
+                    // On every article, not only one taken for a preview: a copy can be cut short
+                    // without anything here knowing.
+                    if canSignIn, entry.readable != nil || entry.failed {
+                        signIn
+                        Divider()
+                    }
+                    actions()
+                } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Article actions")
             }
+        }
+        .sheet(isPresented: $publisher) {
+            PublisherView(library: library, entry: entry)
+                .preferredColorScheme(scheme)
         }
         .sheet(isPresented: $preferences) {
             NavigationStack {
@@ -126,25 +139,94 @@ struct ReaderView<Actions: View>: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(entry.title).font(.title.bold()).fontDesign(style.design(typeface))
+            Text(entry.title).font(entry.preview ? .title2.bold() : .title.bold()).fontDesign(style.design(typeface))
                 .fixedSize(horizontal: false, vertical: true)
             if let article = entry.readable {
                 if let author = article.author, !author.isEmpty {
                     Text(author).font(.subheadline.weight(.medium))
                 }
                 HStack {
-                    Text("\(entry.minutes) min read")
+                    if entry.preview { Text("Possible preview") }
+                    else { Text("\(entry.minutes) min read") }
                     if let raw = article.published_date, let date = raw.prefix(10).isoDay {
                         Text("·")
                         Text(date, format: .dateTime.month(.abbreviated).day().year())
                     }
                 }.font(.caption.monospaced()).foregroundStyle(.secondary)
-                if entry.preview { PossiblePreview() }
-                if library.capabilities.narration && library.player.entry?.id != entry.id {
+                if library.fetching.contains(entry.id) { fetching }
+                if !entry.preview && library.capabilities.narration && library.player.entry?.id != entry.id {
                     ListenButton(library: library, entry: entry).tint(colors.audio)
                 }
             }
             Divider().padding(.top, 6)
+        }
+    }
+
+    // The app has this article's page open, as the reader signed in there, to save the rest.
+    private var fetching: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text("Getting the full article…")
+        }.font(.caption.monospaced()).foregroundStyle(.secondary)
+    }
+
+    private var canSignIn: Bool { entry.bookmark.url.scheme?.lowercased() == "https" }
+
+    private var signIn: some View {
+        Button { publisher = true } label: {
+            Label("Sign in to save full article", systemImage: "person.crop.circle")
+                .font(.callout.weight(.medium)).frame(minHeight: 44)
+        }
+        .accessibilityHint("Opens the publisher inside URL Keep")
+    }
+
+    @ViewBuilder private var previewCard: some View {
+        let sample = ArticlePreview(blocks)
+        let site = entry.bookmark.site_name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name = site.isEmpty ? entry.domain : site
+        if let article = entry.readable?.id {
+            if let photo = sample.photo, case let .image(url, alt, size) = photo.kind {
+                ArticlePhoto(library: library, article: article, url: url, alt: alt, size: size, cover: true)
+            } else if loaded, let raw = entry.bookmark.image_url, let url = URL(string: raw),
+                      url.scheme == "https", SharedPage(url) != nil {
+                ArticlePhoto(library: library, article: article, url: url, alt: "", size: nil, cover: true)
+            }
+        }
+        if let excerpt = sample.excerpt {
+            Text(excerpt.text).font(.callout).fontDesign(style.design(typeface))
+                .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+        }
+        VStack(spacing: 4) {
+            Button {
+                let url = entry.bookmark.url
+                Task {
+                    openFailed = false
+                    if !(await UIApplication.shared.open(url, options: [.universalLinksOnly: true])) {
+                        openFailed = !(await UIApplication.shared.open(url))
+                    }
+                }
+            } label: {
+                HStack {
+                    Text("Read in \(name)").multilineTextAlignment(.leading)
+                    Spacer(minLength: 8)
+                    Image(systemName: "arrow.up.right")
+                }
+                .padding(.horizontal, 16).padding(.vertical, 14)
+                .font(.body.weight(.semibold)).foregroundStyle(colors.page)
+                .background(colors.accent, in: RoundedRectangle(cornerRadius: style.radius))
+            }
+            .buttonStyle(.plain)
+            if openFailed { Text("Couldn’t open the original.").font(.footnote) }
+            if canSignIn { signIn }
+        }
+        if !sample.remaining.isEmpty {
+            Divider()
+            DisclosureGroup("More from the saved copy", isExpanded: $expanded) {
+                VStack(alignment: .leading, spacing: 18) {
+                    ForEach(sample.remaining) { block in render(block) }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 14)
+            }
+            .font(.footnote.monospaced())
         }
     }
 
@@ -153,7 +235,9 @@ struct ReaderView<Actions: View>: View {
             if entry.pending {
                 HStack { ProgressView(); Text("Preparing the reader…") }
             } else if entry.failed {
-                Text("The link is saved, but no readable copy arrived. Share it to URL Keep again to open the page and sign in, or share it from Safari.")
+                Text("The link is saved. The site didn’t provide a readable copy.")
+                if library.fetching.contains(entry.id) { fetching }
+                if canSignIn { signIn }
                 Button("Retry reader", systemImage: "arrow.clockwise") {
                     Task { _ = await library.mutate { try await library.api.retry(entry) } }
                 }
@@ -196,7 +280,7 @@ struct ReaderView<Actions: View>: View {
             try Task.checkCancellation()
             library.keepLayout(parsed, for: article.id)
             blocks = parsed
-            if let place = library.places[article.id], place.block >= 0, place.block < parsed.count {
+            if !entry.preview, let place = library.places[article.id], place.block >= 0, place.block < parsed.count {
                 position = place.block
             }
             loaded = true
@@ -209,7 +293,7 @@ struct ReaderView<Actions: View>: View {
     }
 
     private func savePlace() {
-        guard loaded, let id = entry.readable?.id, !blocks.isEmpty else { return }
+        guard !entry.preview, loaded, let id = entry.readable?.id, !blocks.isEmpty else { return }
         let place = ReadingPlace(block: position ?? -1, count: blocks.count, atEnd: atEnd)
         library.remember(place, articleID: id)
     }
@@ -217,26 +301,6 @@ struct ReaderView<Actions: View>: View {
 
 @Observable private final class ReadingProgress {
     var fraction = 0.0
-}
-
-// Marks a copy that may stop short. Why stays behind the info button.
-private struct PossiblePreview: View {
-    @Environment(\.pageColors) private var colors
-    @State private var explaining = false
-
-    var body: some View {
-        Button { explaining = true } label: {
-            Label("Possible preview", systemImage: "info.circle")
-        }
-        .font(.caption.monospaced()).foregroundStyle(.secondary)
-        .popover(isPresented: $explaining) {
-            Text("The site may have shown only the start of this article, before a paywall or sign-up prompt. Share it to URL Keep again to open the page and sign in, or share it from Safari.")
-                .font(.footnote).foregroundStyle(colors.ink).fixedSize(horizontal: false, vertical: true)
-                .frame(width: 260).padding()
-                .presentationBackground(colors.page)
-                .presentationCompactAdaptation(.popover)
-        }
-    }
 }
 
 // How far through the article the reader is. Only this line redraws while scrolling.
@@ -258,6 +322,7 @@ private struct ArticlePhoto: View {
     let url: URL
     let alt: String
     let size: CGSize?
+    var cover = false
     @State private var image: UIImage?
     @State private var failed = false
     @State private var zoomed = false
@@ -266,7 +331,12 @@ private struct ArticlePhoto: View {
         Group {
             if let image {
                 Button { zoomed = true } label: {
-                    Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: image.size.width)
+                    if cover {
+                        Color.clear.aspectRatio(16 / 9, contentMode: .fit)
+                            .overlay { Image(uiImage: image).resizable().scaledToFill() }.clipped()
+                    } else {
+                        Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: image.size.width)
+                    }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(alt.isEmpty ? "Photo" : alt)
@@ -277,7 +347,7 @@ private struct ArticlePhoto: View {
             } else {
                 // Hold the photo's place so the text doesn't jump when it arrives.
                 Rectangle().fill(.quaternary)
-                    .aspectRatio(size.map { $0.width / $0.height } ?? 3 / 2, contentMode: .fit)
+                    .aspectRatio(cover ? 16 / 9 : size.map { $0.width / $0.height } ?? 3 / 2, contentMode: .fit)
                     .frame(maxWidth: size?.width)
                     .accessibilityHidden(true)
             }

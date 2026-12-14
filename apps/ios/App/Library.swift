@@ -1,6 +1,7 @@
 import Foundation
 import ImageIO
 import Observation
+import WebKit
 
 enum DownloadPolicy: String, CaseIterable {
     case opened = "When opened"
@@ -49,6 +50,29 @@ final class Library {
             download(retry: true)
         }
     }
+    // Opens a page on no screen, as the reader signed in to its site in the publisher view.
+    var browser: (Library) async -> PageCapture = { library in
+        PageCapture(sites: await WKWebsiteDataStore.librarySites(for: library.api.session.libraryID),
+                    secureOnly: true, unseen: true)
+    }
+    // How long such a page may take to arrive, and then to show the rest of its article. A pause
+    // between one page and the next keeps the app from reading a site faster than a person would.
+    var reading: TimeInterval = 20
+    var filling: TimeInterval = 12
+    var pause: TimeInterval = 3
+    // The article on screen in the reader. Its share is finished before any other, on a page of
+    // its own when another is already open.
+    var opened: String? {
+        didSet { if opened != nil, opened != oldValue { finishShares() } }
+    }
+    // The shares being finished, one after another, and the one the reader is waiting for.
+    private(set) var finishing: Task<Void, Never>?
+    private(set) var urgent: Task<Void, Never>?
+    // The articles whose pages are open right now, so the reader says so of those and no others.
+    private(set) var fetching = Set<String>()
+    // Those that failed to load wait for the app's next opening.
+    private var unloaded = Set<URL>()
+    private var waking: Task<Void, Never>?
     private var closed = false
     private var again = false
     private var shareChanges = 0
@@ -60,7 +84,7 @@ final class Library {
     init(_ session: Session, client: KeepClient? = nil, root: URL = LibraryFiles.root, outbox: Outbox? = .shared,
          photos: PhotoTransport? = nil) {
         api = LibraryAPI(session, client: client)
-        files = LibraryFiles(id: session.libraryID, root: root, recovery: outbox?.recovery(for: session))
+        files = LibraryFiles(id: session.libraryID, root: root)
         videos = VideoLibrary(api: api, root: root)
         self.outbox = outbox
         fetch = photos ?? { try await Library.photoSession.bytes(for: $0) }
@@ -68,6 +92,7 @@ final class Library {
     }
 
     func activate() async {
+        unloaded.removeAll()
         await refresh(retryDownloads: true)
         while !Task.isCancelled && !closed && !expired {
             let pending = entries.contains { entry in
@@ -148,6 +173,8 @@ final class Library {
                 // The server has just answered as the one this session signed in to, so unsent
                 // saves can go. Another pass shows what arrived.
                 if await sendWaiting() { again = true }
+                // Once every share has reached the server, and the library shows what it made of them.
+                if !again { finishShares() }
             } catch KeepError.signIn {
                 expired = true
             } catch KeepError.limited {
@@ -174,6 +201,218 @@ final class Library {
         return sent > 0
     }
 
+    // Shares the sheet could not finish: a page that keeps the rest of its article for a reader
+    // its site knows, or one iOS stopped the sheet from reading. Each is opened here on no screen,
+    // as the reader signed in to its site in the publisher view, and what it shows beyond the saved
+    // copy is sent in that copy's place. The article the reader has open goes first, then the
+    // latest saved, one at a time and each once: a page that shows no more waits for a sign-in to
+    // its site.
+    private func finishShares() {
+        guard !closed, !expired, let outbox else { return }
+        let upgrades = outbox.upgrades(for: api.session)
+        // One the sheet is still reading is looked at as soon as the sheet lets go of it or iOS
+        // stops the sheet, not at the next sync.
+        waking?.cancel()
+        waking = nil
+        let claimed = upgrades.all().filter { $0.tried == nil }.compactMap(\.claimed).filter { $0 > .now }
+        if let next = claimed.min() {
+            waking = Task {
+                try? await Task.sleep(for: .seconds(next.timeIntervalSinceNow + 0.5))
+                guard !Task.isCancelled else { return }
+                waking = nil
+                // Let go of: what the sheet left is sent first, and the library shows what came of it.
+                let free = upgrades.all().contains { $0.tried == nil && ($0.claimed ?? .distantPast) <= .now }
+                if free { await refresh() } else { finishShares() }
+            }
+        }
+        // The reader is waiting for this one, and another page is open or about to be.
+        if let wanted = opened, urgent == nil, finishing != nil, !fetching.contains(wanted),
+           let upgrade = due(in: upgrades).first(where: { entry(for: $0)?.id == wanted }) {
+            // Taken now, so the others' turn does not open it as well.
+            fetching.insert(wanted)
+            urgent = Task {
+                await run(upgrade, in: upgrades)
+                urgent = nil
+            }
+        }
+        guard finishing == nil, next(in: upgrades, after: []) != nil else { return }
+        finishing = Task {
+            var done = Set<URL>()
+            var whole = 0
+            while !Task.isCancelled, !closed, !expired, var upgrade = next(in: upgrades, after: done) {
+                // Never faster than a person would read a site. The reader's own article does not wait.
+                if !done.isEmpty, entry(for: upgrade)?.id != opened {
+                    try? await Task.sleep(for: .seconds(pause))
+                    guard !Task.isCancelled, let now = next(in: upgrades, after: done) else { break }
+                    upgrade = now
+                }
+                done.insert(upgrade.url)
+                if await run(upgrade, in: upgrades) { whole += 1 }
+            }
+            finishing = nil
+            // Several at once is the reader's sign-in reaching the articles saved before it.
+            if whole > 1, !Task.isCancelled { notice = "\(whole) articles ready to read" }
+        }
+    }
+
+    // Shares the app may open now: not one the sheet is still reading, nor one whose link the
+    // server is still reading, whose copy is the one to compare with. Latest first.
+    private func due(in upgrades: PageUpgrades) -> [PageUpgrade] {
+        upgrades.all().reversed().filter { upgrade in
+            guard upgrade.tried == nil, !unloaded.contains(upgrade.url), (upgrade.claimed ?? .distantPast) <= .now,
+                  let entry = entry(for: upgrade) else { return false }
+            return !entry.pending && !fetching.contains(entry.id)
+        }
+    }
+
+    private func next(in upgrades: PageUpgrades, after done: Set<URL>) -> PageUpgrade? {
+        let due = due(in: upgrades).filter { !done.contains($0.url) }
+        return due.first { entry(for: $0)?.id == opened } ?? due.first
+    }
+
+    // True when the article was saved whole. The library shows it at once, not after the others.
+    @discardableResult
+    private func run(_ upgrade: PageUpgrade, in upgrades: PageUpgrades) async -> Bool {
+        guard let entry = entry(for: upgrade) else { return false }
+        fetching.insert(entry.id)
+        defer { fetching.remove(entry.id) }
+        guard let (copy, whole) = await finish(upgrade, in: upgrades), !Task.isCancelled, !closed else { return false }
+        if whole {
+            finished.insert(entry.id)
+            outbox?.timings(for: api.session).note(upgrade.url) { $0.app = Date.now.timeIntervalSince($0.asked).rounded() }
+        }
+        // The article on screen arrives complete: its text is laid out before the library shows it.
+        if opened == entry.id, layouts[copy] == nil, let data = try? await api.body(copy) {
+            let base = entry.bookmark.url
+            if let blocks = try? await Task.detached(priority: .userInitiated, operation: {
+                try ArticleText.parse(data, base: base)
+            }).value { keepLayout(blocks, for: copy) }
+        }
+        await refresh()
+        // This site knows its reader here. Its other articles saved as previews are looked at too.
+        if whole { finishOthers(like: entry) }
+        return whole
+    }
+
+    // The bookmark a share made, or the one for its address when iOS stopped the sheet before it knew.
+    private func entry(for upgrade: PageUpgrade) -> Entry? {
+        entries.first { $0.id == upgrade.bookmark } ?? entries.first { $0.bookmark.url == upgrade.url }
+    }
+
+    private func site(_ url: URL) -> String {
+        (url.host?.lowercased() ?? "").split(separator: ".").suffix(2).joined(separator: ".")
+    }
+
+    // An article of this site has just been saved whole as its signed-in reader. The latest of
+    // its other articles that are previews, or have no copy, are asked for as a share would ask,
+    // each once, and a site once each time the app runs.
+    private func finishOthers(like entry: Entry) {
+        guard let outbox, !closed, swept.insert(site(entry.bookmark.url)).inserted else { return }
+        let upgrades = outbox.upgrades(for: api.session)
+        let others = entries.lazy.filter { other in
+            other.id != entry.id && !other.video && (other.preview || other.failed) && !self.finished.contains(other.id)
+                && self.site(other.bookmark.url) == self.site(entry.bookmark.url)
+                && upgrades.get(other.bookmark.url) == nil
+        }.prefix(Self.others)
+        for other in others { upgrades.set(PageUpgrade(url: other.bookmark.url, asked: .now, bookmark: other.id)) }
+        if !others.isEmpty { finishShares() }
+    }
+    static let others = 20
+    private var swept = Set<String>()
+    // Saved whole here since the app started, whatever a library not yet refreshed still says.
+    private var finished = Set<String>()
+
+    // The copy that now holds more of the article than the share left, and whether that is the
+    // whole article, or nil when no copy was made. The request is gone once the article is saved
+    // whole or has no more to give.
+    private func finish(_ upgrade: PageUpgrade, in upgrades: PageUpgrades) async -> (copy: String, whole: Bool)? {
+        guard let outbox, let entry = entry(for: upgrade) else { return nil }
+        guard !entry.video, entry.readable != nil || entry.failed else {
+            upgrades.remove(upgrade.url)
+            return nil
+        }
+        let address = entry.bookmark.url
+        let capture = await browser(self)
+        defer { capture.web.stopLoading() }
+        capture.open(address)
+        func shownNoMore() {
+            var upgrade = upgrade
+            upgrade.tried = .now
+            upgrades.update(upgrade)
+        }
+        guard await capture.page(at: address, within: reading) != nil, let first = capture.first else {
+            // Not loaded: tried again when the app is next opened. Refused, or sent elsewhere to
+            // sign in: the site wants its reader first.
+            if capture.unreadable || Task.isCancelled { unloaded.insert(upgrade.url) } else { shownNoMore() }
+            return nil
+        }
+        // Nothing is kept back from this page, and the saved copy is not taken for a preview.
+        guard first.paid || entry.preview || entry.readable == nil else {
+            upgrades.remove(upgrade.url)
+            return nil
+        }
+        // What the saved copy holds: as the sheet measured the page it sent, or else its length as
+        // the server counts it.
+        var shown = upgrade.words.map { PageCapture.Showing(paid: true, words: $0, part: upgrade.part) }
+            ?? PageCapture.Showing(paid: true, words: entry.readable?.word_count ?? 0, part: nil)
+        var base = entry.readable?.id
+        var made: (copy: String, whole: Bool)?
+        let limit = Date.now.addingTimeInterval(filling)
+        // The page is sent each time it comes to show more than was last sent or saved, until a
+        // copy is saved whole or the time is up. Never as a preview in place of a copy.
+        while let page = await capture.fuller(at: address, within: limit.timeIntervalSinceNow, than: shown),
+              !closed, !Task.isCancelled,
+              var item = try? outbox.add(page, for: api.session, bookmark: entry.id, base: base,
+                                         claimed: true, fullOnly: base != nil, unseen: true) {
+            do {
+                let result = try await api.client.retry(&item, token: api.session.token)
+                outbox.discard(item)
+                if result == .unchanged || result.captured {
+                    (made, base) = (item.base.map { ($0, result.whole) }, item.base)
+                    // A page of this share that could not be saved before no longer waits for the person.
+                    for old in unsent where old.bookmark == entry.id && old.held == .rejected { outbox.discard(old) }
+                    await checkOutbox()
+                }
+                if result.whole {
+                    upgrades.remove(upgrade.url)
+                    return made
+                }
+                // The copy changed under this one. The next opening works from the new one.
+                if result == .stale {
+                    unloaded.insert(upgrade.url)
+                    return made
+                }
+                shown = capture.taken ?? shown
+            } catch where Outbox.undecided(error) {
+                // The page is read. It goes with the other saves once the server answers again.
+                item.claimed = nil
+                outbox.update(item)
+                upgrades.remove(upgrade.url)
+                await checkOutbox()
+                if (error as? KeepError) == .signIn { expired = true }
+                return made
+            } catch {
+                outbox.discard(item)
+                break
+            }
+        }
+        if !Task.isCancelled, !closed { shownNoMore() }
+        return made
+    }
+
+    // The reader has been to this article's site in the publisher view, and may have signed in.
+    // Shares of that site whose pages showed no more are opened once again.
+    func visited(_ entry: Entry) {
+        guard let outbox, !closed else { return }
+        let upgrades = outbox.upgrades(for: api.session)
+        for var upgrade in upgrades.all() where upgrade.tried != nil && site(upgrade.url) == site(entry.bookmark.url) {
+            upgrade.tried = nil
+            upgrades.update(upgrade)
+            unloaded.remove(upgrade.url)
+        }
+        finishShares()
+    }
+
     func report(_ error: Error) {
         if closed || error is CancellationError || (error as? URLError)?.code == .cancelled { return }
         if case KeepError.signIn = error { expired = true; return }
@@ -187,6 +426,44 @@ final class Library {
             await refresh()
             return true
         } catch { report(error); return false }
+    }
+
+    // Use the exact bookmark and copy the reader opened. Never create a new link
+    // or silently replace a newer version from another device.
+    func upgrade(_ entry: Entry, with page: SharedPage) async throws -> SaveResult {
+        // Any saved article, not only one taken for a preview: a copy can be cut short without
+        // anything here knowing. The server still refuses to trade it for a preview.
+        guard !closed, !expired, entry.readable != nil || entry.failed, page.url.scheme == "https",
+              entry.bookmark.url == page.url, page.html != nil, let outbox else { throw KeepError.changed }
+        var item = try outbox.add(page, for: api.session, bookmark: entry.id, base: entry.readable?.id,
+                                  claimed: true, fullOnly: true)
+        do {
+            let result = try await api.client.retry(&item, token: api.session.token)
+            switch result {
+            case .failedPreserved, .failedPending: outbox.discard(item)
+            default: outbox.settle(item, result)
+            }
+            // The reader saw the article and saved it, so no share of it is left to finish.
+            if result.whole {
+                let upgrades = outbox.upgrades(for: api.session)
+                for old in upgrades.all() where old.bookmark == entry.id || old.url == entry.bookmark.url {
+                    upgrades.remove(old.url)
+                }
+            }
+            await refresh()
+            // And the site knows them here: its other previews are looked at without being asked.
+            if case .captured(_, false) = result { finishOthers(like: entry) }
+            return result
+        } catch where Outbox.undecided(error) {
+            item.claimed = nil
+            outbox.update(item)
+            await checkOutbox()
+            if (error as? KeepError) == .signIn { throw error }
+            return .waiting
+        } catch {
+            outbox.discard(item)
+            throw error
+        }
     }
 
     func publish(_ entry: Entry) async throws -> URL {
@@ -404,6 +681,11 @@ final class Library {
         closed = true
         videos.close()
         syncTask?.cancel()
+        finishing?.cancel()
+        urgent?.cancel()
+        waking?.cancel()
+        outbox?.upgrades(for: api.session).clear()
+        outbox?.timings(for: api.session).clear()
         downloads?.cancel()
         player.stop()
         try await files.close()

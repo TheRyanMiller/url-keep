@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 import VisionKit
 import AVFoundation
 
@@ -81,6 +82,9 @@ struct AccountView: View {
         message = expired ? "Your session ended. Sign in again." : nil
         do { try await current.close() }
         catch { message = "Couldn’t remove all downloads. Restart the app to finish cleanup." }
+        let sites = WKWebsiteDataStore(forIdentifier: session.libraryID)
+        await sites.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        SiteSignIns(for: session.libraryID).end()
         if !expired {
             await Outbox.shared?.discardAll(for: session)
             do { try await current.api.client.logout(session.token) }

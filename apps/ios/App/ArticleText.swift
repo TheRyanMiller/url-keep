@@ -168,3 +168,26 @@ final class ArticleText {
         }
     }
 }
+
+// Old downloads can still include the access check and the audio player's
+// duration. Leave the article itself intact, including quotations and code.
+struct ArticlePreview {
+    let photo: ArticleBlock?
+    let excerpt: ArticleBlock?
+    let remaining: [ArticleBlock]
+
+    init(_ blocks: [ArticleBlock]) {
+        let text = blocks.filter { block in
+            guard block.kind == .paragraph else { return true }
+            let line = String(block.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+            return !line.isEmpty && line.range(of: Self.label, options: [.regularExpression, .caseInsensitive]) == nil
+        }
+        let image = text.first { if case .image = $0.kind { return true }; return false }
+        let first = text.first { $0.kind == .paragraph }
+        photo = image
+        excerpt = first
+        remaining = text.filter { $0.id != image?.id && $0.id != first?.id }
+    }
+
+    private static let label = #"^(?:(?:you have a preview(?: view)? of this (?:article|story) while we (?:are checking|verify) your access[.!]?\s*)?(?:when we have confirmed (?:your )?access,? the full article content will load\.?)?|[·•]\s*\d{1,3}:\d{2}\s*min|already a subscriber\?\s*(?:log|sign) in\.?|(?:subscribe|log in|sign in) to (?:continue|keep) reading\.?)$"#
+}

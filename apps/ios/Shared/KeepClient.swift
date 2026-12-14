@@ -26,6 +26,19 @@ struct Session: Codable {
     let user: User
 }
 
+extension URL {
+    // The native share and the address after a publisher sign-in can differ
+    // by this one attribution tag. Never strip an article selector or gift link.
+    var articleAddress: URL {
+        guard scheme == "https", ["www.nytimes.com", "nytimes.com"].contains(host?.lowercased()),
+              port == nil, path.wholeMatch(of: #/\/\d{4}\/\d{2}\/\d{2}\/.+\.html/#) != nil,
+              var parts = URLComponents(url: self, resolvingAgainstBaseURL: false),
+              parts.percentEncodedQuery == "smid=nytcore-ios-share" else { return self }
+        parts.query = nil
+        return parts.url ?? self
+    }
+}
+
 struct SharedPage {
     static let maxBytes = 4_718_592
     let url: URL
@@ -84,6 +97,32 @@ enum SaveResult: Equatable {
         switch self {
         case .failedPending, .failedPreserved, .stale, .unconfirmed, .review: true
         default: false
+        }
+    }
+
+    // A copy was made of the page, whole or a possible preview.
+    var captured: Bool {
+        if case .captured = self { true } else { false }
+    }
+
+    // The page is saved whole: the copy it became, or the one it matched.
+    var whole: Bool {
+        switch self {
+        case .captured(_, false), .unchanged: true
+        default: false
+        }
+    }
+
+    // One word for it, with nothing of the page in it.
+    var word: String {
+        switch self {
+        case .captured(_, true): "preview"
+        case .captured: "whole"
+        case .unchanged: "unchanged"
+        case .review: "shorter"
+        case .stale: "stale"
+        case .failedPending, .failedPreserved: "unreadable"
+        default: "other"
         }
     }
 }
@@ -350,31 +389,18 @@ struct KeepClient {
         }
     }
 
-    // What the server said to a share's link.
-    struct Linked {
-        // How the save ended when the link is all there is to it, such as a video. Nil when the
-        // page should follow.
-        let ended: SaveResult?
-        // The copy saved before is a possible preview, or none could be made from the link.
-        let attention: Bool
-    }
-
     // A share's first request, made as the sheet opens. It saves the link and records the bookmark
     // with the copy it has at this moment, the only one this share's page may replace, so a copy
-    // saved from another device while the page loads here is never replaced.
-    func link(_ item: inout QueuedSave, token: String) async throws -> Linked {
+    // saved from another device while the page loads here is never replaced. Returns how the save
+    // ended when the link is all there is to it, such as a video, and nil when the page should follow.
+    func link(_ item: inout QueuedSave, token: String) async throws -> SaveResult? {
         guard let page = item.page else { throw KeepError.unsupported }
         let saved = try await find(page, token: token)
         item.bookmark = saved.item.bookmark.id
         item.base = saved.item.completeID
-        let article = saved.item.article
         switch saved.outcome {
-        case .link_saved:
-            return Linked(ended: saved.item.bookmark.bucket == "videos" ? .video : .link, attention: false)
-        case .queued, .preserved:
-            return Linked(ended: nil, attention: saved.item.bookmark.extraction_status == "failed" ||
-                          article?.status == "failed" ||
-                          (saved.item.completeID != nil && article?.preview == true))
+        case .link_saved: return saved.item.bookmark.bucket == "videos" ? .video : .link
+        case .queued, .preserved: return nil
         default: throw KeepError.incompatible
         }
     }
@@ -395,7 +421,16 @@ struct KeepClient {
             bookmark = saved.item.bookmark.id
             item.bookmark = bookmark
         }
-        return try await capture(page, bookmark: bookmark, base: item.base, token: token)
+        var copy: String?
+        let result = try await capture(page, bookmark: bookmark, base: item.base, fullOnly: item.fullOnly == true,
+                                       token: token, copy: &copy)
+        // The copy this page became, or already was, is the one a fuller page from the same share
+        // may replace.
+        switch result {
+        case .captured, .unchanged: if let copy { item.base = copy }
+        default: break
+        }
+        return result
     }
 
     // Creates the bookmark, or finds the one already saved for this address.
@@ -413,14 +448,25 @@ struct KeepClient {
 
     // Without a base the server takes the page only when the bookmark has no complete copy.
     private func capture(_ page: SharedPage, bookmark: String, base: String?, approval: String? = nil,
-                         reviewOnly: Bool = false, token: String) async throws -> SaveResult {
+                         reviewOnly: Bool = false, fullOnly: Bool = false, token: String) async throws -> SaveResult {
+        var copy: String?
+        return try await capture(page, bookmark: bookmark, base: base, approval: approval, reviewOnly: reviewOnly,
+                                 fullOnly: fullOnly, token: token, copy: &copy)
+    }
+
+    private func capture(_ page: SharedPage, bookmark: String, base: String?, approval: String? = nil,
+                         reviewOnly: Bool = false, fullOnly: Bool = false, token: String,
+                         copy: inout String?) async throws -> SaveResult {
         guard let html = page.html, html.utf8.count <= captureBytes else {
             return base == nil ? .failedPending : .failedPreserved
         }
+        let query = reviewOnly ? [URLQueryItem(name: "review", value: "1")] :
+            fullOnly ? [URLQueryItem(name: "full", value: "1")] : []
         let data = try await request("bookmarks/\(bookmark)/capture", method: "PUT", token: token,
-                                     query: reviewOnly ? [URLQueryItem(name: "review", value: "1")] : [],
+                                     query: query,
                                      html: html, base: base, approval: approval)
         let result = try JSONDecoder().decode(Mutation.self, from: data)
+        copy = result.item.completeID
         switch result.outcome {
         case .captured: return .captured(minutes: result.item.minutes, preview: result.item.article?.preview == true)
         case .unchanged: return .unchanged

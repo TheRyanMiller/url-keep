@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 
 struct SettingsView: View {
     @Bindable var library: Library
@@ -7,7 +8,8 @@ struct SettingsView: View {
     @Environment(\.pageColors) private var colors
     @State private var signingOut = false
     @State private var clearing = false
-    @AppStorage(KeepAppearance.forgetSites, store: KeepAppearance.store) private var forgetting = false
+    @State private var forgetting = false
+    @State private var forgotten = false
 
     var body: some View {
         Form {
@@ -54,8 +56,19 @@ struct SettingsView: View {
                 Text("For one-tap access, swipe to More in the app row, tap Edit, and move URL Keep to the top of Favorites.")
                 Text("Safari shares the loaded page with your server. From other apps, URL Keep opens the link on this iPhone and sends the page it loads. Saves made offline wait on this iPhone until the app is back online.")
                     .foregroundStyle(.secondary)
-                Button("Forget website sign-ins", role: .destructive) { forgetting = true }.disabled(forgetting)
-                Text(forgetting ? "They are removed the next time you share." : "A site you sign in to while saving stays signed in for later shares, on this iPhone only.")
+                Button("Forget website sign-ins", role: .destructive) {
+                    forgetting = true
+                    KeepAppearance.store.set(true, forKey: KeepAppearance.forgetSites)
+                    Task {
+                        let sites = WKWebsiteDataStore(forIdentifier: library.api.session.libraryID)
+                        await sites.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+                        SiteSignIns(for: library.api.session.libraryID).forget()
+                        forgotten = true
+                        forgetting = false
+                    }
+                }.disabled(forgetting)
+                Text(forgotten ? "Reader sign-ins cleared. The share sheet clears its sign-ins the next time it opens a page." :
+                     "After a publisher sign-in in the reader, URL Keep opens that site’s shared articles itself to save them whole. The sign-in also serves the share sheet. It stays on this iPhone.")
                     .foregroundStyle(.secondary)
             }.font(.callout).listRowBackground(colors.panel)
             if library.capabilities.narration {

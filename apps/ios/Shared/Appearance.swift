@@ -83,7 +83,7 @@ extension EnvironmentValues {
 
 struct KeepAppearance: ViewModifier {
     // What follows the user into the share sheet: the mode, the palette, and a request to forget
-    // the sites they signed in to there. Only the share sheet holds those, so only it can remove them.
+    // the sites they signed in to there. The app clears its own store separately.
     static let forgetSites = "forgetWebsiteSignIns"
     static let store: UserDefaults = {
         guard let group = Bundle.main.object(forInfoDictionaryKey: "URLKeepAppGroup") as? String,
