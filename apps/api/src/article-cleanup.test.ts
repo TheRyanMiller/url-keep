@@ -115,6 +115,15 @@ describe("cleanup of a saved page", () => {
     ]);
   });
 
+  it("keeps sections a phone layout folds away until they are searched for or tapped", () => {
+    const html = read(`
+      <h2>Geology</h2>
+      <section hidden="until-found"><p>The ore lies in a seam below the harbor wall, and nowhere else on the coast.</p></section>
+      <section hidden><p>Draft notes that the page never shows.</p></section>`);
+    expect(html).toContain("The ore lies in a seam below the harbor wall");
+    expect(html).not.toContain("Draft notes");
+  });
+
   it("does not unwrap hidden photos, tracking pixels, links or unrelated prose", () => {
     const html = read(`
       <figure><div hidden><img src="/hidden.jpg"></div>

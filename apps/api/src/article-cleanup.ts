@@ -275,6 +275,9 @@ function dropResponsiveRepeats(document: Document) {
 }
 
 export function preparePage(document: Document) {
+  // A section folded away "until found" is still the page's text: the browser opens it for a
+  // search or a tap, as phone layouts of long articles do. Readability drops whatever is hidden.
+  for (const fold of document.querySelectorAll('[hidden="until-found" i]')) fold.removeAttribute("hidden");
   for (const link of document.querySelectorAll("a[href]")) removeLinkHint(link);
   dropResponsiveRepeats(document);
   const pageProse = proseWords(document.body ?? document.documentElement);
