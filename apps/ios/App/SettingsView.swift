@@ -118,7 +118,6 @@ struct ReaderPreferences: View {
     @AppStorage("typeface") private var typeface: Typeface?
     @AppStorage("readerSpacing") private var spacing = "Normal"
 
-    @Environment(\.pageColors) private var colors
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var selected: Typeface { typeface ?? style.typeface }
@@ -130,30 +129,43 @@ struct ReaderPreferences: View {
         })
     }
 
-    var body: some View {
-        Picker("Style", selection: styleSelection) {
-            ForEach(ReadingStyle.allCases, id: \.self) { Text($0.rawValue) }
+    // A menu draws titles in the system font, in its options and in its closed row, so a typeface is shown as an image.
+    @ViewBuilder private func drawn(_ text: String, _ face: Typeface) -> some View {
+        if typeSize.isAccessibilitySize {
+            Text(text)
+        } else {
+            Image(uiImage: typeImage(text, face, typeSize)).accessibilityLabel(text)
         }
-        Picker("Mode", selection: $mode) {
-            ForEach(["System", "Light", "Dark"], id: \.self) { Text($0) }
+    }
+
+    // A name is too wide for a menu to draw at full size, so an option is a sample of its typeface beside the name.
+    @ViewBuilder private func sampled(_ text: String, _ face: Typeface) -> some View {
+        if typeSize.isAccessibilitySize {
+            Text(text)
+        } else {
+            Label { Text(text) } icon: { Image(uiImage: typeImage("Aa", face, typeSize)) }
+        }
+    }
+
+    var body: some View {
+        MenuRow("Style", selection: styleSelection) {
+            ForEach(ReadingStyle.allCases, id: \.self) { sampled($0.rawValue, $0.typeface).tag($0) }
+        } current: {
+            drawn(style.rawValue, style.typeface)
+        }
+        MenuRow("Mode", selection: $mode) {
+            Label("System", systemImage: "circle.lefthalf.filled").tag("System")
+            Label("Light", systemImage: "sun.max").tag("Light")
+            Label("Dark", systemImage: "moon").tag("Dark")
+        } current: {
+            Text(mode)
         }
         PalettePicker(selection: $palette, style: style, face: selected)
-        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
-        layout {
-            ForEach(Typeface.allCases, id: \.self) { face in
-                let active = face == selected
-                Button { typeface = face } label: {
-                    Text(face.rawValue).font(.system(.body, design: face.design))
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .foregroundStyle(active ? colors.page : colors.ink)
-                        .background(active ? colors.accent : Color.clear, in: RoundedRectangle(cornerRadius: style.radius))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(active ? .isSelected : [])
-            }
+        MenuRow("Typeface", selection: Binding(get: { selected }, set: { typeface = $0 })) {
+            ForEach(Typeface.allCases, id: \.self) { sampled($0.rawValue, $0).tag($0) }
+        } current: {
+            drawn(selected.rawValue, selected)
         }
-        .accessibilityElement(children: .contain).accessibilityLabel("Typeface")
         Stepper("Text size · \(size)", value: $size, in: 15...28).tint(nil)
         Picker("Line spacing", selection: $spacing) {
             ForEach(["Tight", "Normal", "Loose"], id: \.self) { Text($0) }
@@ -161,6 +173,49 @@ struct ReaderPreferences: View {
         Button("Reset typography") { size = 19; typeface = style.typeface; spacing = "Normal" }
             .disabled(size == 19 && selected == style.typeface && spacing == "Normal")
     }
+}
+
+// A menu row whose closed label is given apart from its options. Before iOS 18 the selected option stands in for it.
+private struct MenuRow<Value: Hashable, Options: View, Current: View>: View {
+    private let title: LocalizedStringKey
+    @Binding private var selection: Value
+    private let options: Options
+    private let current: Current
+
+    init(_ title: LocalizedStringKey, selection: Binding<Value>,
+         @ViewBuilder options: () -> Options, @ViewBuilder current: () -> Current) {
+        self.title = title
+        _selection = selection
+        self.options = options()
+        self.current = current()
+    }
+
+    var body: some View {
+        if #available(iOS 18, *) {
+            Picker(title, selection: $selection) { options } currentValueLabel: { current }
+        } else {
+            Picker(title, selection: $selection) { options }
+        }
+    }
+}
+
+// Text drawn in a typeface at body size. Every image has the same height and baseline whatever its typeface,
+// so one sits level with the next.
+private func typeImage(_ text: String, _ face: Typeface, _ typeSize: DynamicTypeSize) -> UIImage {
+    let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))
+    let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+    func font(_ face: Typeface) -> UIFont {
+        let design: UIFontDescriptor.SystemDesign = face == .mono ? .monospaced : face == .serif ? .serif : .default
+        return UIFont(descriptor: body.fontDescriptor.withDesign(design) ?? body.fontDescriptor, size: 0)
+    }
+    let fonts = Typeface.allCases.map(font)
+    let ascent = fonts.map(\.ascender).max() ?? 0
+    let descent = fonts.map { -$0.descender }.max() ?? 0
+    let line = NSAttributedString(string: text, attributes: [.font: font(face)])
+    let canvas = CGSize(width: ceil(line.size().width), height: ceil(ascent + descent))
+    return UIGraphicsImageRenderer(size: canvas).image { _ in
+        line.draw(with: CGRect(x: 0, y: ascent, width: 0, height: 0), options: [], context: nil)
+    }.withRenderingMode(.alwaysTemplate)
 }
 
 private struct PalettePicker: View {
