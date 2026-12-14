@@ -87,6 +87,26 @@ describe("UrlKeepClient request ownership", () => {
     expect(onUnauthorized).not.toHaveBeenCalled();
   });
 
+  it("treats a proxy answering for a stopped server as no answer", async () => {
+    const client = new UrlKeepClient({ baseUrl: "https://api.example.com", getToken: () => "token" });
+    for (const status of [502, 503, 504]) {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status })));
+      await expect(client.instance()).rejects.toMatchObject({ status: 0, code: "network_error" });
+      await expect(client.getArticleBody("article-1")).rejects.toMatchObject({ status: 0 });
+    }
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response("<html>Bad gateway</html>", { status: 502, headers: { "Content-Type": "text/html" } })),
+    );
+    await expect(client.me()).rejects.toMatchObject({ status: 0 });
+    // The server's own 503 keeps its meaning.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(Response.json({ error: { code: "not_ready", message: "later" } }, { status: 503 })),
+    );
+    await expect(client.me()).rejects.toMatchObject({ status: 503, code: "not_ready" });
+  });
+
   it("forwards cancellation to narration audio reads", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response("audio"));
     vi.stubGlobal("fetch", fetchMock);

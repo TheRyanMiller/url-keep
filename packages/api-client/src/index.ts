@@ -436,6 +436,7 @@ export class UrlKeepClient {
     signal?: AbortSignal,
   ): Promise<Response> {
     const token = options.token !== undefined ? options.token : (this.getToken?.() ?? null);
+    let response: Response;
     try {
       const headers = new Headers(options.headers);
       if (options.body !== undefined && !headers.has("Content-Type")) {
@@ -447,7 +448,7 @@ export class UrlKeepClient {
         (s): s is AbortSignal => !!s,
       );
       if (token) headers.set("Authorization", `Bearer ${token}`);
-      return await fetch(`${this.baseUrl}${path}`, {
+      response = await fetch(`${this.baseUrl}${path}`, {
         method: options.method ?? "GET",
         headers,
         body:
@@ -464,6 +465,15 @@ export class UrlKeepClient {
         caught instanceof Error ? caught.message : "Network request failed",
       );
     }
+    // A proxy answers for a server that is stopped or restarting. That is no answer from
+    // URL Keep, whose own errors are JSON.
+    if (
+      response.status >= 502 &&
+      response.status <= 504 &&
+      !response.headers.get("Content-Type")?.includes("json")
+    )
+      throw new ApiError(0, "network_error", "Server unavailable");
+    return response;
   }
 
   private async throwResponseError(response: Response, authenticated: boolean): Promise<never> {
