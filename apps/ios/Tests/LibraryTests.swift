@@ -515,6 +515,45 @@ final class LibraryTests: XCTestCase {
         XCTAssertTrue(left.isEmpty)
     }
 
+    @MainActor func testRecoveryHintsFollowThisLibraryAndKeepQueriesDistinct() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let outbox = newOutbox()
+        let current = session
+        let recovery = outbox.recovery(for: current)
+        let first = URL(string: "https://news.test/read?id=1")!
+        let second = URL(string: "https://news.test/read?id=2")!
+        let manifest = """
+        {"items":[
+          {"bookmark":{"id":"\(id)","title":"One","url":"\(first)","bucket":"reading",
+            "created_at":"2026-12-12","extraction_status":"complete"},
+            "article":{"id":"\(article)","status":"complete","word_count":15,"preview":true}},
+          {"bookmark":{"id":"\(UUID())","title":"Two","url":"\(second)","bucket":"reading",
+            "created_at":"2026-12-12","extraction_status":"failed"}}
+        ],"next_cursor":null}
+        """
+        let server = try json(info)
+        let v1 = #"{"revision":1}"#, v2 = #"{"revision":2}"#
+        let online = api([server, v1, manifest, v1, server, v2, #"{"items":[],"next_cursor":null}"#, v2])
+        let library = Library(current, client: online.client, root: root, outbox: outbox)
+        let previous = library.policy
+        library.policy = .opened
+        defer { library.policy = previous }
+        await library.refresh()
+        XCTAssertTrue(recovery.contains(first))
+        XCTAssertTrue(recovery.contains(second))
+        XCTAssertTrue(recovery.contains(URL(string: "https://news.test/read?id=1#top")!))
+        XCTAssertFalse(recovery.contains(URL(string: "https://news.test/read?id=3")!))
+        XCTAssertFalse(outbox.recovery(for: session).contains(first), "private to this sign-in")
+        XCTAssertEqual(library.waiting, 0)
+        await library.refresh()
+        XCTAssertFalse(recovery.contains(first))
+        XCTAssertFalse(recovery.contains(second))
+        recovery.set(true, for: first)
+        try await library.close()
+        XCTAssertFalse(recovery.contains(first))
+    }
+
     @MainActor func testUnsentPagesGoOnlyAfterTheServerIsVerified() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

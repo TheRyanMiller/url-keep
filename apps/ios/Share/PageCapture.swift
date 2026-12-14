@@ -46,21 +46,22 @@ final class PageCapture: NSObject, WKNavigationDelegate {
             let state = try? await web.evaluateJavaScript(
                 "[document.readyState, document.body ? document.body.innerText.length : 0]",
                 in: nil, contentWorld: .defaultClient) as? [Any]
-            let ready = state?.first as? String
+            guard !unreadable, !refused, !Task.isCancelled else { return nil }
+            let ready = !moving && (state?.first as? String) != "loading"
             let length = state?.last as? Int ?? 0
-            still = length > 0 && length == last ? still + 1 : 0
-            // A finished page is taken once its text holds still between two looks. One still fetching
-            // extras, as pages heavy with ads do for many seconds, has to hold still for three.
-            if !moving, ready != "loading", still >= (ready == "complete" && !web.isLoading ? 1 : 2) { break }
+            // Even a "complete" document can still be waiting for the article below its headline.
+            // Require three matching samples of the committed page, 400 ms apart.
+            still = ready && length > 0 && length == last ? still + 1 : 0
+            if still >= 2 { break }
             if Date.now >= limit {
                 // Still changing, but worth taking once it has something to read.
-                if length > 0 { break }
+                if !moving && length > 0 { break }
                 return nil
             }
-            last = length
+            last = ready ? length : -1
             try? await Task.sleep(for: .milliseconds(400))
         }
-        guard let shown = await capture() else { return nil }
+        guard let shown = await capture(), !moving, !unreadable, !refused, !Task.isCancelled else { return nil }
         return page(shown, at: shared)
     }
 
@@ -152,7 +153,8 @@ final class PageCapture: NSObject, WKNavigationDelegate {
 extension WKWebsiteDataStore {
     /// Where sites keep a visitor signed in between shares. It belongs to one sign-in to URL Keep,
     /// as the downloads in the app do, and is emptied once the person asks in Settings.
-    static func sites(for library: UUID, settings: UserDefaults = KeepAppearance.store) async -> WKWebsiteDataStore {
+    static func sites(for library: UUID, settings: UserDefaults? = nil) async -> WKWebsiteDataStore {
+        let settings = settings ?? KeepAppearance.store
         // Made first: WebKit crashes when asked to list what it holds before anything of its is in use.
         let sites = WKWebsiteDataStore(forIdentifier: library)
         // Another sign-in's sites are never opened again, so removing them is only tidying up.

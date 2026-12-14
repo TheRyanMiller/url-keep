@@ -85,6 +85,12 @@ final class ShareTests: XCTestCase {
         let unread = await wall.page(at: site.url("/wall"), within: 40)
         XCTAssertNil(unread)
         XCTAssertTrue(wall.refused)
+        // Automatic capture stops at the 403 headers. The person can only read the document
+        // after WebKit has committed it and rendered the challenge.
+        for _ in 0..<400 where wall.web.isLoading {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertFalse(wall.web.isLoading)
         let shown = await wall.capture()
         XCTAssertEqual(shown?.title, "Check")
         // A file stays a link, and so does an address nothing answers at.
@@ -307,7 +313,7 @@ final class ShareTests: XCTestCase {
     // One share through the sheet, against a server that gives these answers in turn. `before` runs
     // as each request reaches the server, before it answers.
     @MainActor
-    private func share(_ page: SharedPage, _ answers: [String], outbox: Outbox,
+    private func share(_ page: SharedPage, _ answers: [String], outbox: Outbox, save: ShareSave? = nil,
                        before: @escaping (Int) async throws -> Void = { _ in })
         async -> (save: ShareSave, requests: [URLRequest], kept: [Int], closed: Bool) {
         var requests = [URLRequest](), kept = [Int](), closed = false
@@ -321,7 +327,7 @@ final class ShareTests: XCTestCase {
             let status = ["expired": 401, "refused": 400, "error": 500][body] ?? 200
             return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
         }
-        let save = ShareSave()
+        let save = save ?? ShareSave()
         save.reading = 40
         save.close = { _ in closed = true }
         await save.send(page, session: session, outbox: outbox, client: client, sites: .nonPersistent())
@@ -342,6 +348,7 @@ final class ShareTests: XCTestCase {
         var run = await share(shared, [response("preserved", base: "previous"), response("captured")], outbox: outbox)
         XCTAssertTrue(run.closed)
         XCTAssertEqual(run.save.stage, .saved)
+        XCTAssertTrue(run.save.placed)
         XCTAssertEqual(run.kept, [1, 1], "on the phone before anything is sent")
         XCTAssertEqual(run.requests.map { "\($0.httpMethod!) \($0.url!.path)" },
                        ["POST /api/bookmarks", "PUT /api/bookmarks/b/capture"])
@@ -382,16 +389,112 @@ final class ShareTests: XCTestCase {
         var run = await share(shared, [preview], outbox: outbox)
         XCTAssertFalse(run.closed)
         XCTAssertEqual(run.save.stage, .attention("Saved · possible preview"))
+        XCTAssertFalse(run.save.placed)
         XCTAssertTrue(run.save.kept)
         var left = await outbox.items(for: session)
         XCTAssertTrue(left.isEmpty)
+        // The bookmark can report a failed extraction even without an article object.
+        let failed = #"{"item":{"bookmark":{"id":"b","extraction_status":"failed"},"article":null},"outcome":"queued"}"#
+        run = await share(shared, [failed], outbox: outbox)
+        XCTAssertFalse(run.closed)
+        XCTAssertEqual(run.save.stage, .attention("Link saved · no readable copy"))
         // A sign-in the server no longer accepts is said in the sheet, and nothing waits to send.
         run = await share(shared, ["expired"], outbox: outbox)
         XCTAssertFalse(run.closed)
         XCTAssertFalse(run.save.kept)
+        XCTAssertFalse(run.save.placed)
         XCTAssertEqual(run.save.stage, .failed(KeepError.signIn.localizedDescription))
         left = await outbox.items(for: session)
         XCTAssertTrue(left.isEmpty)
+    }
+
+    @MainActor
+    func testKnownPreviewOpensBeforeTheLinkAnswersAndUsesItsFreshBase() async throws {
+        let (site, shared) = try await story()
+        defer { withExtendedLifetime(site) {} }
+        let outbox = Outbox(folder: .temporaryDirectory.appending(path: UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: outbox.folder) }
+        let recovery = outbox.recovery(for: session)
+        recovery.set(true, for: shared.url)
+        let preview = #"{"item":{"bookmark":{"id":"b"},"article":{"id":"previous","status":"complete","preview":true}},"outcome":"preserved"}"#
+        let save = ShareSave()
+        var requests = [URLRequest]()
+        let client = KeepClient(origin: session.origin) { request in
+            requests.append(request)
+            if request.httpMethod == "POST" {
+                // The sheet is already interactive while this response is outstanding.
+                try await Task.sleep(for: .milliseconds(1_350))
+            }
+            let body = request.httpMethod == "POST" ? preview : self.response("captured")
+            return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        var closed = false
+        save.close = { _ in closed = true }
+        let sending = Task {
+            await save.send(shared, session: session, outbox: outbox, client: client, sites: .nonPersistent())
+        }
+        for _ in 0..<200 where !save.checking { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(save.checking)
+        XCTAssertTrue(save.needsPerson)
+        XCTAssertFalse(save.placed)
+        save.browse()
+        await save.keep()
+        XCTAssertEqual(save.stage, .browsing, "can't send without the server's base")
+        await sending.value
+        XCTAssertFalse(save.checking)
+        XCTAssertFalse(closed)
+        XCTAssertEqual(save.stage, .browsing, "the server reply must not interrupt sign-in")
+        let loaded = await save.capture?.page(at: shared.url, within: 40)
+        XCTAssertNotNil(loaded?.html)
+        await save.keep()
+        XCTAssertTrue(closed)
+        XCTAssertTrue(save.placed)
+        XCTAssertEqual(requests.map(\.httpMethod), ["POST", "PUT"])
+        XCTAssertEqual(requests.last?.value(forHTTPHeaderField: "X-URL-Keep-Base"), "previous")
+        XCTAssertFalse(recovery.contains(shared.url))
+    }
+
+    @MainActor
+    func testAnAlreadyResolvedPreviewUsesTheNormalConfirmation() async throws {
+        let outbox = Outbox(folder: .temporaryDirectory.appending(path: UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: outbox.folder) }
+        let shared = SharedPage(URL(string: "http://127.0.0.1:9/story")!)!
+        let recovery = outbox.recovery(for: session)
+        recovery.set(true, for: shared.url)
+        let save = ShareSave()
+        // A different device fixed the preview. The new copy is known before the sheet appears.
+        save.appeared = {
+            for _ in 0..<100 where recovery.contains(shared.url) {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        let run = await share(shared, [response("preserved", base: "full")], outbox: outbox, save: save)
+        XCTAssertTrue(run.closed)
+        XCTAssertTrue(save.placed)
+        XCTAssertFalse(recovery.contains(shared.url))
+    }
+
+    @MainActor
+    func testLatePreviewIsRememberedForTheNextShareAndSafariCanReplaceIt() async throws {
+        let outbox = Outbox(folder: .temporaryDirectory.appending(path: UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: outbox.folder) }
+        let shared = SharedPage(URL(string: "http://127.0.0.1:9/story")!)!
+        let preview = #"{"item":{"bookmark":{"id":"b"},"article":{"id":"previous","status":"complete","preview":true}},"outcome":"preserved"}"#
+        let first = await share(shared, [preview], outbox: outbox) { _ in
+            try await Task.sleep(for: .seconds(1))
+        }
+        XCTAssertTrue(first.closed)
+        XCTAssertTrue(outbox.recovery(for: session).contains(shared.url))
+        let second = await share(shared, [preview], outbox: outbox) { _ in
+            try await Task.sleep(for: .seconds(1))
+        }
+        XCTAssertFalse(second.closed)
+        XCTAssertEqual(second.save.stage, .attention("Saved · possible preview"))
+        let safari = await share(SharedPage(shared.url, html: "<p>Full story</p>")!,
+                                 [preview, response("captured")], outbox: outbox)
+        XCTAssertTrue(safari.closed)
+        XCTAssertEqual(safari.requests.map(\.httpMethod), ["POST", "PUT"])
+        XCTAssertFalse(outbox.recovery(for: session).contains(shared.url))
     }
 
     private func story() async throws -> (Site, SharedPage) {
@@ -455,6 +558,7 @@ final class ShareTests: XCTestCase {
         // A refusal while the sheet is up is said there, and nothing waits.
         var run = await share(shared, ["refused"], outbox: outbox)
         XCTAssertFalse(run.closed)
+        XCTAssertFalse(run.save.placed, "a rejection must never trigger the success feedback")
         XCTAssertEqual(run.save.stage, .failed(KeepError.rejectedLink.localizedDescription))
         var left = await outbox.items(for: session)
         XCTAssertTrue(left.isEmpty)
@@ -467,6 +571,25 @@ final class ShareTests: XCTestCase {
         XCTAssertEqual(left.first?.held, .rejected)
         XCTAssertNil(left.first?.claimed)
         XCTAssertTrue(left.first?.html?.contains("Text of the story.") == true)
+    }
+
+    @MainActor
+    func testARefusalDuringThePauseAfterLandingKeepsTheSave() async throws {
+        let outbox = Outbox(folder: .temporaryDirectory.appending(path: UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: outbox.folder) }
+        let page = SharedPage(url, html: "<p>Full article</p>")!
+        let save = ShareSave()
+        let run = await share(page, ["refused"], outbox: outbox, save: save) { _ in
+            for _ in 0..<100 where !save.placed { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(save.placed)
+        }
+        XCTAssertTrue(run.closed)
+        XCTAssertTrue(run.save.kept)
+        XCTAssertEqual(run.save.stage, .saved)
+        let left = await outbox.items(for: session)
+        XCTAssertEqual(left.count, 1)
+        XCTAssertEqual(left.first?.held, .rejected)
+        XCTAssertEqual(left.first?.html, page.html)
     }
 
     @MainActor

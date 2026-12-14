@@ -60,7 +60,7 @@ final class Library {
     init(_ session: Session, client: KeepClient? = nil, root: URL = LibraryFiles.root, outbox: Outbox? = .shared,
          photos: PhotoTransport? = nil) {
         api = LibraryAPI(session, client: client)
-        files = LibraryFiles(id: session.libraryID, root: root)
+        files = LibraryFiles(id: session.libraryID, root: root, recovery: outbox?.recovery(for: session))
         videos = VideoLibrary(api: api, root: root)
         self.outbox = outbox
         fetch = photos ?? { try await Library.photoSession.bytes(for: $0) }

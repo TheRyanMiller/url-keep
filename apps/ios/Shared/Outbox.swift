@@ -1,4 +1,52 @@
+import CryptoKit
 import Foundation
+
+// A hint to offer Open page on the next address-only share. Each sign-in has its own folder
+// of empty files. Neither the address nor a bookmark ID is needed to make this decision.
+struct PageRecovery {
+    let folder: URL
+
+    private func key(_ url: URL) -> String {
+        // Different anchors in one article share its hint. Keep the query, which can select an article.
+        var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        parts?.fragment = nil
+        parts?.host = url.host?.lowercased()
+        if parts?.path == "" { parts?.path = "/" }
+        let address = parts?.string ?? url.absoluteString
+        return SHA256.hash(data: Data(address.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func contains(_ url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: folder.appending(path: key(url)).path)
+    }
+
+    func set(_ needed: Bool, for url: URL) {
+        let file = folder.appending(path: key(url))
+        guard FileManager.default.fileExists(atPath: file.path) != needed else { return }
+        if needed {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? Data().write(to: file)
+        } else {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    // Publish only changes when the app receives a fresh library. The share extension can also
+    // learn about a preview before the next sync, even after its sheet has closed.
+    func update(_ urls: [URL], keepingOthers: Bool) {
+        let files = FileManager.default
+        let previous = Set((try? files.contentsOfDirectory(atPath: folder.path)) ?? [])
+        let next = Set(urls.map(key))
+        guard previous != next else { return }
+        try? files.createDirectory(at: folder, withIntermediateDirectories: true)
+        for name in next.subtracting(previous) { try? Data().write(to: folder.appending(path: name)) }
+        if !keepingOthers {
+            for name in previous.subtracting(next) { try? files.removeItem(at: folder.appending(path: name)) }
+        }
+    }
+
+    func clear() { try? FileManager.default.removeItem(at: folder) }
+}
 
 // A share on its way to the server. It is written when the share sheet opens and gains the
 // bookmark and the page as they arrive, so whatever iOS cuts short the app finishes later.
@@ -46,6 +94,10 @@ struct Outbox {
     }
 
     static func owner(_ session: Session) -> String { session.instance.id + "/" + session.user.id }
+
+    func recovery(for session: Session) -> PageRecovery {
+        PageRecovery(folder: folder.appending(path: "recovery-" + session.libraryID.uuidString, directoryHint: .isDirectory))
+    }
 
     // Longer than iOS lets a share sheet go on once it has closed.
     static let claim: TimeInterval = 60

@@ -116,7 +116,11 @@ enum KeepError: LocalizedError {
 
 private struct Mutation: Decodable {
     struct Item: Decodable {
-        struct Bookmark: Decodable { let id: String; let bucket: String? }
+        struct Bookmark: Decodable {
+            let id: String
+            let bucket: String?
+            let extraction_status: String?
+        }
         struct Article: Decodable {
             let id: String
             let status: String
@@ -368,7 +372,8 @@ struct KeepClient {
         case .link_saved:
             return Linked(ended: saved.item.bookmark.bucket == "videos" ? .video : .link, attention: false)
         case .queued, .preserved:
-            return Linked(ended: nil, attention: article?.status == "failed" ||
+            return Linked(ended: nil, attention: saved.item.bookmark.extraction_status == "failed" ||
+                          article?.status == "failed" ||
                           (saved.item.completeID != nil && article?.preview == true))
         default: throw KeepError.incompatible
         }

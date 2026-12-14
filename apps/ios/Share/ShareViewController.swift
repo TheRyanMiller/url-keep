@@ -9,7 +9,7 @@ final class ShareViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        preferredContentSize = CGSize(width: 360, height: 240)
+        preferredContentSize = CGSize(width: 360, height: 168)
         let share = ShareSave()
         share.appeared = { [weak self] in await self?.appeared() }
         share.close = { [weak self] saved in self?.close(saved) }
@@ -68,45 +68,45 @@ private struct SaveView: View {
     // Whose page is open, so a sign-in is never typed into a site that goes unnamed.
     @State private var host = ""
     @State private var explaining = false
-    // The bookmark as drawn, which follows the model's with its slip, and the tap as it lands.
-    @State private var landed = false
-    @State private var taps = 0
+    @ScaledMetric(relativeTo: .headline) private var messageHeight: CGFloat = 44
 
     var body: some View {
         VStack(spacing: 0) {
             if share.stage == .browsing, let capture = share.capture {
                 bar
                 PageView(web: capture.web).onReceive(capture.web.publisher(for: \.url)) { host = $0?.host ?? "" }
-            } else {
-                Group { if share.needsPerson { card } else { moment } }
+            } else if share.needsPerson {
+                card
                     .frame(maxWidth: 440)
-                    .background(colors.page)
-                    .overlay(Rectangle().stroke(colors.ink, lineWidth: 1))
-                    .padding(20)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background { ZStack { colors.page; colors.panel }.ignoresSafeArea() }
-                    .animation(.easeOut(duration: 0.2), value: share.needsPerson)
+            } else {
+                moment
             }
         }
+        .background(colors.page.ignoresSafeArea())
         .font(.callout.monospaced())
         .foregroundStyle(colors.ink, colors.muted)
         .accessibilityElement(children: .contain)
-        .sensoryFeedback(.impact(weight: .light), trigger: taps)
-        .onChange(of: share.placed, initial: true) { _, placed in land(placed) }
+        .sensoryFeedback(.impact(weight: .light), trigger: share.placed) { _, placed in placed }
+        .onChange(of: share.placed) { _, placed in
+            if placed { UIAccessibility.post(notification: .announcement, argument: "Saved") }
+        }
         .task(id: share.stage) { settled() }
     }
 
     // A save that needs nothing more: the mark, and one word once the bookmark is in.
     private var moment: some View {
-        VStack(spacing: 14) {
-            Mark(placed: landed)
+        VStack(spacing: 10) {
+            Mark(placed: share.sliding)
+                .animation(.easeOut(duration: ShareSave.slip), value: share.sliding)
             // Only a page saved from the sheet waits on the server, so only it says so.
             let sending = share.stage == .sending
             Text(sending ? "Saving…" : "Saved").font(.headline.monospaced())
-                .opacity(landed || sending ? 1 : 0)
+                .opacity(share.placed || sending ? 1 : 0)
+                .accessibilityHidden(!share.placed && !sending)
+                .animation(.easeOut(duration: 0.09), value: share.placed)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 30)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var card: some View {
@@ -131,9 +131,11 @@ private struct SaveView: View {
                     Image(systemName: "exclamationmark.circle").font(.title3)
                     Text(message).font(.headline.monospaced())
                 }
+                // A reply can replace the two-line prompt while a finger is reaching for Open page.
+                .frame(minHeight: messageHeight)
                 VStack(alignment: .leading, spacing: 6) {
                     if let title = share.title { Text(title).lineLimit(2) }
-                    Text(share.domain).font(.footnote.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                    Text(share.domain).font(.footnote.monospaced()).foregroundStyle(colors.muted).lineLimit(1)
                 }
                 if fixable { open }
             }
@@ -164,7 +166,11 @@ private struct SaveView: View {
             // The end of a site's name says whose it is, so that is the part kept when it is long.
             Text(host).font(.footnote.monospaced()).lineLimit(1).truncationMode(.head)
             Spacer()
-            Button("Save page") { Task { await share.keep() } }.underline().frame(minHeight: 44)
+            if share.checking {
+                ProgressView().accessibilityLabel("Checking saved copy")
+            } else {
+                Button("Save page") { Task { await share.keep() } }.underline().frame(minHeight: 44)
+            }
             Button { share.close(share.kept) } label: {
                 Image(systemName: "xmark").frame(width: 44, height: 44)
             }.accessibilityLabel("Close")
@@ -190,15 +196,6 @@ private struct SaveView: View {
         }
     }
 
-    // The bookmark slips in and lands with one light tap. It leaves at once when a new save begins.
-    private func land(_ placed: Bool) {
-        guard placed else { return landed = false }
-        withAnimation(.easeOut(duration: ShareSave.slip)) { landed = true } completion: {
-            taps += 1
-            UIAccessibility.post(notification: .announcement, argument: "Saved")
-        }
-    }
-
     // A result that needs the person is read out, with room for what it offers.
     private func settled() {
         guard case let .done(result) = share.stage, share.needsPerson else { return }
@@ -217,10 +214,10 @@ private struct Mark: View {
             part("url-keep-globe")
             // From just above, the way a bookmark goes into a book. With Reduce Motion it only appears.
             part("url-keep-bookmark")
-                .offset(y: placed || reduceMotion ? 0 : -18)
+                .offset(y: placed || reduceMotion ? 0 : -14)
                 .opacity(placed ? 1 : 0)
         }
-        .frame(width: 64, height: 64)
+        .frame(width: 50, height: 50)
         .accessibilityHidden(true)
     }
 

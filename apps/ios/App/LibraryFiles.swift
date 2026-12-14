@@ -31,12 +31,14 @@ actor LibraryFiles {
     }
 
     private let directory: URL
+    private let recovery: PageRecovery?
     private let manager = FileManager.default
     private var closed = false
     private var allowed = Set<String>()
 
-    init(id: UUID, root: URL = LibraryFiles.root) {
+    init(id: UUID, root: URL = LibraryFiles.root, recovery: PageRecovery? = nil) {
         directory = root.appending(path: id.uuidString, directoryHint: .isDirectory)
+        self.recovery = recovery
     }
 
     struct Local {
@@ -59,7 +61,10 @@ actor LibraryFiles {
         let snapshot = read(LibrarySnapshot.self, "index")
         let places = read([String: ReadingPlace].self, "places") ?? [:]
         let files = try contents()
-        if let snapshot { allow(snapshot) }
+        if let snapshot {
+            allow(snapshot)
+            updateRecovery(snapshot, fromDisk: true)
+        }
         let photographed = (files["photos"] ?? []).filter {
             manager.fileExists(atPath: directory.appending(path: $0 + ".photos/complete").path)
         }
@@ -85,6 +90,14 @@ actor LibraryFiles {
         allowed.formUnion(snapshot.entries.compactMap { $0.narration?.id })
     }
 
+    // Seed hints from an offline library without dropping previews learned by the extension
+    // since the last sync. Only a fresh manifest can remove entries that no longer need help.
+    private func updateRecovery(_ snapshot: LibrarySnapshot, fromDisk: Bool) {
+        guard let recovery, !closed else { return }
+        let urls = snapshot.entries.compactMap { $0.preview || $0.failed ? $0.bookmark.url : nil }
+        recovery.update(urls, keepingOthers: fromDisk)
+    }
+
     func saveIndex(_ snapshot: LibrarySnapshot) throws {
         try write(JSONEncoder().encode(snapshot), "index")
     }
@@ -92,6 +105,7 @@ actor LibraryFiles {
     func install(_ snapshot: LibrarySnapshot) throws {
         try saveIndex(snapshot)
         allow(snapshot)
+        updateRecovery(snapshot, fromDisk: false)
         for (ext, names) in try contents() where ["html", "mp3", "time", "photos"].contains(ext) {
             for name in names.subtracting(allowed) {
                 try manager.removeItem(at: directory.appending(path: name + "." + ext))
@@ -193,6 +207,7 @@ actor LibraryFiles {
 
     func close() throws {
         closed = true
+        recovery?.clear()
         if manager.fileExists(atPath: directory.path) { try manager.removeItem(at: directory) }
     }
 }

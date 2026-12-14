@@ -28,8 +28,10 @@ final class ShareSave {
     private(set) var capture: PageCapture?
     // The link is saved, so closing the sheet keeps it.
     private(set) var kept = false
-    // The bookmark is in the globe: the save is kept and the sheet is on screen.
+    // Motion can begin while the server answers. Only a landing confirms the save.
+    private(set) var sliding = false
     private(set) var placed = false
+    private(set) var checking = false
     // How long a page may take to arrive here.
     var reading: TimeInterval = 12
 
@@ -77,7 +79,7 @@ final class ShareSave {
         (self.session, self.outbox, self.client) = (session, outbox, client)
         (title, domain) = (page.title, page.url.host ?? "")
         guard let item = try? outbox.add(page, for: session, claimed: true) else { return fail(KeepError.storage) }
-        (self.item, kept, stage) = (item, true, .saved)
+        (self.item, kept) = (item, true)
         if page.html == nil, let sites {
             // Only the address came. Open it here, as a browser would, to send the page too.
             let capture = PageCapture(sites: sites)
@@ -87,28 +89,64 @@ final class ShareSave {
         // The link goes at once, so other devices see it, and the page is kept on this iPhone as soon
         // as it has loaded. Neither waits for the other, so what one has done stands if iOS stops the
         // sheet before the other is done.
+        let recovery = capture != nil && outbox.recovery(for: session).contains(page.url)
         async let link: Void = link()
         async let read: Void = read()
         await appeared()
-        // The server's answer, if it has come by the time the bookmark has landed, says whether the
-        // copy it has needs the person.
-        await land()
-        switch linked {
-        case let .success(answer)? where answer.attention && page.html == nil:
-            // The link is on the server and nothing else waits, unless the person saves the page.
-            self.item.map(outbox.discard)
-            stage = .attention(self.item?.base == nil ? "Link saved · no readable copy" : "Saved · possible preview")
-            return resize(CGSize(width: 360, height: 540))
-        case let .failure(error)? where !Outbox.undecided(error) || (error as? KeepError) == .signIn:
-            outbox.discard(item)
-            kept = false
-            signOut(error)
-            return fail(error)
-        default: break
+
+        // A known preview or failed extraction is why the reader asked for another share. Let
+        // them open the site immediately, even while we get the current bookmark and base.
+        if recovery && linked == nil {
+            checking = true
+            offer("This page may need a sign-in.")
+            await link
+            checking = false
         }
+        // Check before starting the animation and again before confirming the save. Ordinary
+        // shares never wait for the network at either point.
+        if presentReplyIfNeeded(recovery: recovery) { return }
+        await slide()
+        if presentReplyIfNeeded(recovery: recovery) { return }
+        stage = .saved
+        await land()
+        if presentReplyIfNeeded(recovery: recovery) { return }
         close(true)
         _ = await (link, read)
         await finish()
+    }
+
+    // True when the sheet stays open for a decision. Once Saved has been shown a refusal
+    // belongs to finish(), which keeps the local copy for review or retry.
+    private func presentReplyIfNeeded(recovery: Bool) -> Bool {
+        guard let linked, let item, let outbox else { return false }
+        switch linked {
+        case .failure(let error):
+            guard !placed else { return false }
+            if !Outbox.undecided(error) || (error as? KeepError) == .signIn {
+                outbox.discard(item)
+                kept = false
+                signOut(error)
+                fail(error)
+            } else {
+                guard recovery else { return false }
+                leave(item)
+                if stage == .saving { offer("This page may need a sign-in.") }
+            }
+        case .success(let answer):
+            // Once the person has opened the site, a reply must never replace it mid-sign-in.
+            guard capture != nil, answer.attention || needsPerson || stage == .browsing else { return false }
+            outbox.discard(item)
+            if stage != .browsing {
+                let message = item.base == nil ? "Link saved · no readable copy" : "Saved · possible preview"
+                offer(answer.attention ? message : "Link saved")
+            }
+        }
+        return true
+    }
+
+    private func offer(_ message: String) {
+        stage = .attention(message)
+        resize(CGSize(width: 360, height: 360))
     }
 
     private func link() async {
@@ -119,6 +157,7 @@ final class ShareSave {
             self.item?.bookmark = item.bookmark
             self.item?.base = item.base
             self.item.map { outbox?.update($0) }
+            outbox?.recovery(for: session).set(answer.attention, for: item.url)
             linked = .success(answer)
         } catch {
             linked = .failure(error)
@@ -127,7 +166,8 @@ final class ShareSave {
 
     private func read() async {
         guard let capture, let url = item?.url,
-              let page = await capture.page(at: url, within: reading) else { return }
+              let page = await capture.page(at: url, within: reading),
+              stage == .saving || stage == .saved else { return }
         self.item?.html = page.html
         if let title = page.title { self.item?.title = title }
         self.item.map { outbox?.update($0) }
@@ -149,10 +189,18 @@ final class ShareSave {
         }
         do {
             let result = try await client.retry(&item, token: session.token)
+            remember(result, for: item.url)
             if let left = outbox.settle(item, result) { leave(left) }
         } catch {
             signOut(error)
             if Outbox.undecided(error) { leave(item) } else { outbox.hold(item, .rejected) }
+        }
+    }
+
+    private func remember(_ result: SaveResult, for url: URL) {
+        guard let session else { return }
+        if case .captured(_, let preview) = result {
+            outbox?.recovery(for: session).set(preview, for: url)
         }
     }
 
@@ -174,8 +222,8 @@ final class ShareSave {
     // Saves the page as it is shown now, in place of what the server has. It replaces any earlier
     // try from this sheet, and goes against the copy the bookmark had when the share arrived.
     func keep() async {
-        guard let previous = item, let outbox, let client, let session, let capture else { return }
-        (stage, placed) = (.sending, false)
+        guard !checking, let previous = item, let outbox, let client, let session, let capture else { return }
+        (stage, sliding, placed) = (.sending, false, false)
         guard let shown = await capture.capture() else { return stage = .failed("Couldn’t read this page.") }
         outbox.discard(previous)
         var item = previous
@@ -210,7 +258,7 @@ final class ShareSave {
     // Replaces the saved copy with the page held for review, as the person approved it.
     func approve(_ review: CaptureReview) async {
         guard let item, let outbox, let client, let session else { return }
-        (stage, placed) = (.sending, false)
+        (stage, sliding, placed) = (.sending, false, false)
         do {
             await finished(try await outbox.review(item, as: session, client: client, approving: review))
         } catch {
@@ -218,21 +266,29 @@ final class ShareSave {
         }
     }
 
+    private func slide() async {
+        sliding = true
+        try? await Task.sleep(for: .seconds(Self.slip))
+    }
+
     private func land() async {
         placed = true
-        try? await Task.sleep(for: .seconds(Self.slip + Self.still))
+        try? await Task.sleep(for: .seconds(Self.still))
     }
 
     // A page saved in the sheet lands like any other share. Only a result that needs the person keeps it open.
     private func finished(_ result: SaveResult) async {
+        if let item { remember(result, for: item.url) }
         stage = .done(result)
         guard !needsPerson else { return }
+        await slide()
         await land()
         close(true)
     }
 
     private func fail(_ error: Error) {
         stage = .failed((error as? KeepError)?.localizedDescription ?? "Couldn’t save. Check your connection.")
+        resize(CGSize(width: 360, height: 280))
     }
 
     // A session the server no longer accepts is removed, so the next share asks for a sign-in.
