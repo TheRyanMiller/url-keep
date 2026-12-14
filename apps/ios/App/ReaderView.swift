@@ -105,9 +105,8 @@ struct ReaderView<Actions: View>: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("Reading style", systemImage: "textformat.size") { preferences = true }
                 Menu {
-                    // On every article, not only one taken for a preview: a copy can be cut short
-                    // without anything here knowing.
-                    if canSignIn, entry.readable != nil || entry.failed {
+                    // Only while there is more to get: a copy taken for a preview, or none at all.
+                    if canSignIn, entry.preview || entry.failed {
                         signIn
                         Divider()
                     }
@@ -164,10 +163,7 @@ struct ReaderView<Actions: View>: View {
 
     // The app has this article's page open, as the reader signed in there, to save the rest.
     private var fetching: some View {
-        HStack(spacing: 8) {
-            ProgressView().controlSize(.small)
-            Text("Getting the full article…")
-        }.font(.caption.monospaced()).foregroundStyle(.secondary)
+        ProgressView().controlSize(.small).accessibilityLabel("Getting the full article")
     }
 
     private var canSignIn: Bool { entry.bookmark.url.scheme?.lowercased() == "https" }
@@ -233,7 +229,7 @@ struct ReaderView<Actions: View>: View {
     private var unavailable: some View {
         VStack(alignment: .leading, spacing: 16) {
             if entry.pending {
-                HStack { ProgressView(); Text("Preparing the reader…") }
+                ProgressView().accessibilityLabel("Preparing the reader")
             } else if entry.failed {
                 Text("The link is saved. The site didn’t provide a readable copy.")
                 if library.fetching.contains(entry.id) { fetching }

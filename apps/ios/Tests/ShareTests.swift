@@ -1395,3 +1395,135 @@ extension ShareTests {
         XCTAssertTrue(unseen.trail.isEmpty)
     }
 }
+
+extension ShareTests {
+    // The reader asked for an article in full and is on its publisher's page. The article is taken
+    // by itself once its own page shows it, and nothing on the way there is.
+    @MainActor
+    func testTheReadersArticleIsTakenOnceItsOwnPageShowsItInFull() async throws {
+        let html = ["Content-Type": "text/html; charset=utf-8"]
+        let opening = "<p>" + String(repeating: "Opening words. ", count: 20) + "</p>"
+        let rest = (1...40).map { "<p>Paragraph \($0) of the full story, with enough words to count as text.</p>" }.joined()
+        let site = try await Site([
+            "/story": (200, html, """
+                <html><head><title>Story</title></head><body><article><h1>Story</h1>\(opening)<div id="rest"></div></article>
+                <script>if (document.cookie.includes('reader=1')) setTimeout(() => { document.getElementById('rest').innerHTML = `\(rest)` }, 500)</script>
+                </body></html>
+                """),
+            "/login": (200, html, """
+                <html><head><title>Sign in</title></head><body><article>\(rest)</article><input type="password">
+                <button id="go" onclick="document.cookie = 'reader=1; path=/'; location.href = '/story'">Sign in</button></body></html>
+                """),
+            "/other": (200, html, "<html><head><title>Other</title></head><body><article>\(rest)</article></body></html>"),
+        ])
+        final class Wait { var page: SharedPage?; var ended = false }
+        func title(_ web: WKWebView) async -> String { (try? await web.evaluateJavaScript("document.title")) as? String ?? "" }
+        func arrive(_ name: String, in capture: PageCapture) async {
+            for _ in 0..<300 where await title(capture.web) != name { try? await Task.sleep(for: .milliseconds(100)) }
+        }
+        let story = site.url("/story")
+        let capture = PageCapture(sites: .nonPersistent(), windows: true)
+        capture.open(story)
+        await arrive("Story", in: capture)
+        // What the saved copy holds: the opening.
+        let saved = PageCapture.Showing(paid: true, words: 40, part: nil)
+        let wait = Wait()
+        let following = Task { wait.page = await capture.readerFuller(at: story, than: saved); wait.ended = true }
+        // To a stranger the page shows no more than is saved.
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertFalse(wait.ended)
+        // Another page of the site is not the article, however long.
+        capture.open(site.url("/other"))
+        await arrive("Other", in: capture)
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertFalse(wait.ended)
+        // Nor is the page they sign in on.
+        capture.open(site.url("/login"))
+        await arrive("Sign in", in: capture)
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertFalse(wait.ended)
+        // Signed in, they are sent back to the article. It fills in, and is taken without being asked.
+        _ = try? await capture.web.evaluateJavaScript("document.getElementById('go').click()")
+        for _ in 0..<300 where !wait.ended { try? await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertTrue(wait.ended)
+        XCTAssertEqual(wait.page?.url, story)
+        XCTAssertTrue(wait.page?.html?.contains("Paragraph 40 of the full story") == true)
+        XCTAssertGreaterThan(capture.taken?.words ?? 0, 400)
+        following.cancel()
+        // Leaving the page ends a wait that has nothing to take.
+        let idle = Task { await capture.readerFuller(at: story, than: PageCapture.Showing(paid: true, words: 100_000, part: nil)) }
+        try await Task.sleep(for: .seconds(1))
+        idle.cancel()
+        let nothing = await idle.value
+        XCTAssertNil(nothing)
+    }
+}
+
+extension ShareTests {
+    // The reader went to the publisher's page for one article and closed it without saving. If that
+    // article is still a preview the app opens it as a share would, whether or not one asked.
+    @MainActor
+    func testLeavingThePublishersPageAsksForItsArticleWhileItIsAPreview() async throws {
+        let publishers = try await Publishers(checking: 1)
+        let outbox = Outbox(folder: .temporaryDirectory.appending(path: UUID().uuidString))
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { for folder in [outbox.folder, root] { try? FileManager.default.removeItem(at: folder) } }
+        let upgrades = outbox.upgrades(for: session)
+        func id() -> String { UUID().uuidString.lowercased() }
+        func entry(_ url: URL, preview: Bool) -> Entry {
+            Entry(bookmark: .init(id: id(), title: "A subscriber story", url: url, bucket: "reading",
+                                  created_at: "2026-12-14T00:00:00.000Z", extraction_status: "complete", share_url: nil),
+                  article: .init(id: id(), status: "complete", word_count: 200, author: nil, published_date: nil,
+                                 preview: preview), narration: nil)
+        }
+        let cut = entry(publishers.story("cookie"), preview: true)
+        let whole = entry(publishers.story("served"), preview: false)
+        let files = LibraryFiles(id: session.libraryID, root: root)
+        _ = try await files.open()
+        try await files.install(.init(revision: 1, entries: [cut, whole], capabilities: session.instance.capabilities))
+        var uploads = [URLRequest]()
+        let info = String(decoding: try JSONEncoder().encode(session.instance), as: UTF8.self)
+        let client = KeepClient(origin: session.origin) { request in
+            let path = request.url!.path
+            var reply = "<p>Opening</p>"
+            if request.httpMethod == "PUT" {
+                uploads.append(request)
+                reply = #"{"item":{"bookmark":{"id":"\#(path.split(separator: "/")[2])"},"article":{"id":"\#(id())","status":"complete","word_count":1400,"preview":false}},"outcome":"captured"}"#
+            } else if path.hasSuffix("/instance") {
+                reply = info
+            } else if path.hasSuffix("/revision") {
+                reply = #"{"revision":1}"#
+            }
+            return (Data(reply.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let library = Library(session, client: client, root: root, outbox: outbox)
+        (library.reading, library.filling, library.pause) = (30, 8, 0)
+        let inApp = WKWebsiteDataStore.nonPersistent()
+        var opened = 0
+        library.browser = { _ in
+            opened += 1
+            return PageCapture(sites: inApp)
+        }
+        await library.refresh()
+        XCTAssertEqual(library.entries.count, 2)
+        // Nothing is asked for an article that is whole as far as anyone knows.
+        library.visited(whole)
+        XCTAssertTrue(upgrades.all().isEmpty)
+        XCTAssertNil(library.finishing)
+        // They signed in on the page of the preview, and closed it before it was saved.
+        await know("cookie", in: inApp)
+        library.visited(cut)
+        XCTAssertEqual(upgrades.all().map(\.bookmark), [cut.id])
+        for _ in 0..<300 where uploads.isEmpty || library.finishing != nil { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertEqual(opened, 1)
+        XCTAssertEqual(uploads.map { $0.url?.path }, ["/api/bookmarks/\(cut.id)/capture"])
+        XCTAssertEqual(uploads.first?.url?.query, "full=1")
+        XCTAssertTrue(sent(uploads.first).contains("Paragraph 40 of the full story"))
+        XCTAssertTrue(upgrades.all().isEmpty)
+        // Saved whole here, it is not asked for again, whatever a library not yet refreshed says.
+        library.visited(cut)
+        XCTAssertTrue(upgrades.all().isEmpty)
+        XCTAssertEqual(opened, 1)
+        try await library.close()
+    }
+}

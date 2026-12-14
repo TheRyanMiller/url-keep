@@ -210,6 +210,30 @@ final class PageCapture: NSObject, WKNavigationDelegate, WKUIDelegate {
         return SharedPage(original, title: shown.title, html: shown.html)
     }
 
+    /// For a page someone is looking at, who asked for this article in full. Waits, through sign-in
+    /// pages and any others, until the article at its own address shows more than `earlier` and has
+    /// come to rest, and returns it as the reader's button would. Nil once the wait is cancelled.
+    func readerFuller(at original: URL, than earlier: Showing) async -> SharedPage? {
+        var last: Showing?
+        var still = 0
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !moving, !refused, !unreadable, !web.isLoading, window == nil,
+                  let current = web.url, Self.readerMatches(original, current) else {
+                (last, still) = (nil, 0)
+                continue
+            }
+            let now = await showing()
+            still = now.map { $0.fuller(than: earlier) && $0 == last } == true ? still + 1 : 0
+            last = now
+            if still >= 2, !Task.isCancelled, let page = await readerPage(at: original) {
+                taken = now
+                return page
+            }
+        }
+        return nil
+    }
+
     // A sign-in can return to the canonical article without the NYT app's share
     // tag. Preserve every other query item, including article selectors.
     static func readerMatches(_ original: URL, _ address: URL) -> Bool {

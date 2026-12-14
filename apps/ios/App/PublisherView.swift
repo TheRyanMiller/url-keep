@@ -1,8 +1,9 @@
 import SwiftUI
 import WebKit
 
-// Only opened by an explicit request in the reader. Browsing stays local.
-// The user decides when the article is visible and ready to send.
+// Only opened by an explicit request in the reader for this article in full. Browsing stays local:
+// the one page ever sent is the article at its own address, by itself once it shows more than the
+// saved copy, or when the reader says so.
 struct PublisherView: View {
     let library: Library
     let entry: Entry
@@ -60,9 +61,11 @@ struct PublisherView: View {
             }
             Divider()
             VStack(spacing: 12) {
-                Text(message ?? "Sign in on the publisher’s page if needed. When the full article appears, save it to your URL Keep server.")
-                    .font(.footnote).foregroundStyle(colors.muted)
-                    .fixedSize(horizontal: false, vertical: true)
+                // Nothing to read here while all is well: the article is saved by itself once it shows.
+                if let message {
+                    Text(message).font(.footnote).foregroundStyle(colors.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let capture, !loading, let address, !PageCapture.readerMatches(entry.bookmark.url, address) {
                     Button("Return to article") { capture.open(entry.bookmark.url) }
                         .frame(minHeight: 44)
@@ -95,6 +98,7 @@ struct PublisherView: View {
             let browser = PageCapture(sites: sites, secureOnly: true, windows: true)
             browser.open(entry.bookmark.url)
             capture = browser
+            await follow(browser)
         }
         .onDisappear {
             capture?.closeWindow()
@@ -107,13 +111,31 @@ struct PublisherView: View {
         }
     }
 
-    private func save() async {
-        guard !saving, let capture else { return }
+    // Saves the article without being asked, each time its page comes to show more than was saved
+    // or last sent, until a copy is whole or the reader is needed.
+    private func follow(_ capture: PageCapture) async {
+        var shown = PageCapture.Showing(paid: true, words: entry.readable?.word_count ?? 0, part: nil)
+        while !Task.isCancelled, let page = await capture.readerFuller(at: entry.bookmark.url, than: shown) {
+            while saving, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(200)) }
+            if await save(page) { return }
+            shown = capture.taken ?? shown
+        }
+    }
+
+    // Sends the article on screen, or the `shown` page when it is sent unasked. True once there is
+    // nothing left to wait for. Unasked, a page that is still only the opening is passed over in
+    // silence and left to show more.
+    @discardableResult
+    private func save(_ shown: SharedPage? = nil) async -> Bool {
+        guard !saving, let capture else { return false }
         saving = true
         defer { saving = false }
-        guard let page = await capture.readerPage(at: entry.bookmark.url) else {
+        let asked = shown == nil
+        var page = shown
+        if page == nil { page = await capture.readerPage(at: entry.bookmark.url) }
+        guard let page else {
             message = "Couldn’t read this page. Reload the original article and check that the full text is visible."
-            return
+            return false
         }
         do {
             await signIns?.publish(from: capture)
@@ -126,13 +148,15 @@ struct PublisherView: View {
             case .stale, .review:
                 message = "Your saved copy is unchanged. Open Waiting to send in the library to review this page."
             case .unchanged where !entry.preview:
-                message = result.message
+                if asked { message = result.message }
             case .failedPending, .failedPreserved, .unchanged, .captured(_, true):
-                message = "No full copy yet. Check that the article is visible, then try again."
+                if asked { message = "No full copy yet. Check that the article is visible, then try again." }
+                return false
             default: message = result.message
             }
         } catch KeepError.signIn { library.report(KeepError.signIn) }
         catch { message = error.localizedDescription }
+        return true
     }
 }
 

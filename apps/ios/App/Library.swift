@@ -405,6 +405,12 @@ final class Library {
     func visited(_ entry: Entry) {
         guard let outbox, !closed else { return }
         let upgrades = outbox.upgrades(for: api.session)
+        // The article they went there for is opened too, if it is still not whole, whether or not
+        // a share left a request for it. So signing in and closing the page is enough.
+        if let now = entries.first(where: { $0.id == entry.id }), !now.video, now.preview || now.failed,
+           !finished.contains(now.id), upgrades.get(now.bookmark.url) == nil {
+            upgrades.set(PageUpgrade(url: now.bookmark.url, asked: .now, bookmark: now.id))
+        }
         for var upgrade in upgrades.all() where upgrade.tried != nil && site(upgrade.url) == site(entry.bookmark.url) {
             upgrade.tried = nil
             upgrades.update(upgrade)
@@ -445,6 +451,7 @@ final class Library {
             }
             // The reader saw the article and saved it, so no share of it is left to finish.
             if result.whole {
+                finished.insert(entry.id)
                 let upgrades = outbox.upgrades(for: api.session)
                 for old in upgrades.all() where old.bookmark == entry.id || old.url == entry.bookmark.url {
                     upgrades.remove(old.url)

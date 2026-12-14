@@ -3,6 +3,15 @@ import UIKit
 
 private enum Shelf: String, CaseIterable {
     case all, reading, videos
+
+    // The marks the web library uses for the same tabs.
+    var symbol: String? {
+        switch self {
+        case .all: nil
+        case .reading: "book"
+        case .videos: "play.square"
+        }
+    }
 }
 
 enum LibrarySheet: Identifiable {
@@ -252,8 +261,12 @@ struct LibraryView: View {
     private func tab(_ tab: Shelf, _ count: Int) -> some View {
         Button { shelf = tab } label: {
             HStack(spacing: 6) {
-                Text(style == .press ? tab.rawValue.uppercased() : tab.rawValue)
-                    .fontWeight(tab == shelf ? .semibold : .regular)
+                if let symbol = tab.symbol {
+                    Image(systemName: symbol).font(.system(size: 17, weight: tab == shelf ? .semibold : .regular))
+                } else {
+                    Text(style == .press ? tab.rawValue.uppercased() : tab.rawValue)
+                        .fontWeight(tab == shelf ? .semibold : .regular)
+                }
                 Text("\(count)").foregroundStyle(.secondary)
             }
             .font(style == .classic ? .footnote.monospaced() : .footnote).lineLimit(1).minimumScaleFactor(0.7)
@@ -261,7 +274,7 @@ struct LibraryView: View {
             .overlay(alignment: .bottom) {
                 if tab == shelf { Rectangle().fill(colors.accent).frame(height: style == .calm ? 3 : 2) }
             }
-        }.accessibilityAddTraits(tab == shelf ? .isSelected : [])
+        }.accessibilityLabel("\(tab.rawValue), \(count)").accessibilityAddTraits(tab == shelf ? .isSelected : [])
     }
 
     @ViewBuilder private func empty(_ search: String) -> some View {
@@ -359,6 +372,11 @@ private struct LibraryRow: View {
     let entry: Entry
     let library: Library
 
+    // Work under way is a small spinner, not a word.
+    private func working(_ label: String) -> some View {
+        ProgressView().controlSize(.mini).accessibilityLabel(label)
+    }
+
     var body: some View {
         if entry.video {
             VideoRow(entry: entry, videos: library.videos)
@@ -387,8 +405,9 @@ private struct LibraryRow: View {
                     if let audio = entry.narration, library.recordings.contains(audio.id) {
                         Image(systemName: "headphones").accessibilityLabel("Audio downloaded")
                     }
-                } else if entry.pending { Text("· preparing") }
+                } else if entry.pending { working("Preparing") }
                 else if entry.failed { Text("· link only") }
+                if !entry.pending, library.fetching.contains(entry.id) { working("Getting the full article") }
                 Spacer(minLength: 0)
                 if entry.shared { Image(systemName: "globe").accessibilityLabel("Shared") }
                 if let date = entry.savedDate {
