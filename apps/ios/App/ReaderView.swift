@@ -138,10 +138,6 @@ struct ReaderView<Actions: View>: View {
                         Text("·")
                         Text(date, format: .dateTime.month(.abbreviated).day().year())
                     }
-                    Spacer()
-                    if library.articles.contains(article.id) {
-                        Label("Offline", systemImage: "arrow.down.circle")
-                    }
                 }.font(.caption.monospaced()).foregroundStyle(.secondary)
                 if entry.preview { PossiblePreview() }
                 if library.capabilities.narration && library.player.entry?.id != entry.id {

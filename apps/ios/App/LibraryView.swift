@@ -375,7 +375,8 @@ private struct LibraryRow: View {
                     Text(fraction == 1 ? "read" : fraction > 0 ? "\(minutes) min left" : "\(minutes) min")
                         .layoutPriority(1)
                     if library.articles.contains(article.id) {
-                        Image(systemName: "arrow.down.circle").accessibilityLabel("Downloaded")
+                        // Filled, as a state: the outline arrow is the Download action.
+                        Image(systemName: "arrow.down.circle.fill").accessibilityLabel("Downloaded")
                     }
                     if let audio = entry.narration, library.recordings.contains(audio.id) {
                         Image(systemName: "headphones").accessibilityLabel("Audio downloaded")

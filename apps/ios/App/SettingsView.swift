@@ -45,7 +45,7 @@ struct SettingsView: View {
                 if !library.articles.isEmpty || !library.recordings.isEmpty || library.downloading {
                     Button("Clear downloads", role: .destructive) { clearing = true }
                 }
-            } header: { Text("Offline") } footer: {
+            } header: { Text("Downloads") } footer: {
                 Text("Articles you open stay on this iPhone, photos included. Changing the download setting keeps existing files.")
             }
             .listRowBackground(colors.panel)
