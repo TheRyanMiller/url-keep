@@ -3,11 +3,16 @@ import libxml2.HTMLparser
 
 struct ArticleBlock: Identifiable {
     enum Kind: Equatable {
-        case paragraph, heading(Int), quote, caption, code, rule, image(URL, String, CGSize?)
+        case paragraph, heading(Int), quote, caption, code, rule, image(URL, String, CGSize?), note(Int)
     }
     let id: Int
     let kind: Kind
     let text: AttributedString
+
+    var noteNumber: Int? {
+        if case .note(let number) = kind { return number }
+        return nil
+    }
 }
 
 // Parse the saved HTML as data. No browser, script execution or document fetches.
@@ -19,6 +24,7 @@ final class ArticleText {
     }
 
     private var blocks: [ArticleBlock] = []
+    private var notes = [Int: AttributedString]()
     private var text = AttributedString()
     private var space = false
     private var lists = [Int?]()
@@ -30,17 +36,82 @@ final class ArticleText {
     static func parse(_ html: Data, base: URL) throws -> [ArticleBlock] {
         let options = HTML_PARSE_RECOVER.rawValue | HTML_PARSE_NOERROR.rawValue |
             HTML_PARSE_NOWARNING.rawValue | HTML_PARSE_NONET.rawValue
-        let doc = html.withUnsafeBytes { bytes in
+        let source = separatePopups(html)
+        let doc = source.withUnsafeBytes { bytes in
             htmlReadMemory(bytes.baseAddress?.assumingMemoryBound(to: CChar.self), Int32(bytes.count),
                            nil, "UTF-8", Int32(options))
         }
         guard let doc else { throw KeepError.incompatible }
         defer { xmlFreeDoc(doc) }
         let reader = ArticleText(base: base)
-        try reader.walk(xmlDocGetRootElement(doc), Style())
+        let root = xmlDocGetRootElement(doc)
+        try reader.collectNotes(root)
+        try reader.walk(root, Style())
         reader.flush(.paragraph)
+        for number in reader.notes.keys.sorted() {
+            guard let text = reader.notes[number] else { continue }
+            reader.blocks.append(ArticleBlock(id: reader.blocks.count, kind: .note(number), text: text))
+        }
         guard !reader.blocks.isEmpty else { throw KeepError.incompatible }
         return reader.blocks
+    }
+
+    // A previously downloaded popup contains a paragraph inside a superscript.
+    // Move it before libxml closes the surrounding sentence at that paragraph.
+    private static func separatePopups(_ data: Data) -> Data {
+        guard data.range(of: Data("<sup>".utf8)) != nil else { return data }
+        let html = String(decoding: data, as: UTF8.self) as NSString
+        let pattern = ##"<sup>\s*(<a [^>]*href="[^"#]*#(?:user-content-)?(?:fn|footnote|note)[^"]*"[^>]*>)([0-9]{1,5})</a>\s*<span>\s*(<p>(?:(?!</?sup>)[\s\S])*?</p>)\s*</span>\s*</sup>"##
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return data }
+        let matches = regex.matches(in: html as String, range: NSRange(location: 0, length: html.length))
+        guard !matches.isEmpty else { return data }
+        var notes = [String: String]()
+        var prose = ""
+        var start = 0
+        for match in matches {
+            let number = html.substring(with: match.range(at: 2))
+            let body = html.substring(with: match.range(at: 3))
+            if let saved = notes[number], saved != body { continue }
+            notes[number] = body
+            prose += html.substring(with: NSRange(location: start, length: match.range.location - start))
+            let link = html.substring(with: match.range(at: 1)).dropFirst(3)
+            prose += "<sup><a data-keep-ref=\"\(number)\" \(link)\(number)</a></sup>"
+            start = NSMaxRange(match.range)
+        }
+        prose += html.substring(from: start)
+        for (number, body) in notes {
+            prose += "<div data-keep-note=\"\(number)\">\(body)</div>"
+        }
+        return Data(prose.utf8)
+    }
+
+    private func noteNumber(_ node: xmlNodePtr, _ attributeName: String) -> Int? {
+        guard let raw = attribute(node, attributeName), raw.count <= 5,
+              let value = Int(raw), value > 0 else { return nil }
+        return value
+    }
+
+    private func collectNotes(_ first: xmlNodePtr?) throws {
+        var next = first
+        while let node = next {
+            next = node.pointee.next
+            guard node.pointee.type == XML_ELEMENT_NODE else { continue }
+            try Task.checkCancellation()
+            if String(cString: node.pointee.name) == "div",
+               let number = noteNumber(node, "data-keep-note"), notes[number] == nil {
+                let note = ArticleText(base: base)
+                try note.walk(node.pointee.children, Style())
+                note.flush(.paragraph)
+                var text = AttributedString()
+                for block in note.blocks where !block.text.characters.isEmpty {
+                    if !text.characters.isEmpty { text += AttributedString("\n\n") }
+                    text += block.text
+                }
+                if !text.characters.isEmpty { notes[number] = text }
+            } else {
+                try collectNotes(node.pointee.children)
+            }
+        }
     }
 
     private func attribute(_ node: xmlNodePtr, _ name: String) -> String? {
@@ -70,7 +141,30 @@ final class ArticleText {
         space = false
     }
 
+    private static let links = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
     private func append(_ raw: String, _ style: Style) {
+        guard style.kind != .code, !style.intent.contains(.code),
+              raw.contains("://") || raw.localizedCaseInsensitiveContains("www."),
+              let links = Self.links else { appendPart(raw, style); return }
+        let line = raw as NSString
+        var start = 0
+        for match in links.matches(in: raw, range: NSRange(location: 0, length: line.length)) {
+            guard let url = match.url, let host = url.host, SharedPage(url) != nil,
+                  style.link == nil || line.substring(with: match.range) == raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            else { continue }
+            if match.range.location > start {
+                appendPart(line.substring(with: NSRange(location: start, length: match.range.location - start)), style)
+            }
+            var link = style
+            link.link = style.link ?? url
+            appendPart(host.hasPrefix("www.") ? String(host.dropFirst(4)) : host, link)
+            start = NSMaxRange(match.range)
+        }
+        appendPart(line.substring(from: start), style)
+    }
+
+    private func appendPart(_ raw: String, _ style: Style) {
         var value = raw
         if style.kind != .code {
             let words = raw.split(whereSeparator: { $0.isWhitespace })
@@ -121,6 +215,14 @@ final class ArticleText {
             }
             guard node.pointee.type == XML_ELEMENT_NODE else { continue }
             let tag = String(cString: node.pointee.name)
+            if tag == "div", let number = noteNumber(node, "data-keep-note"), notes[number] != nil { continue }
+            if tag == "a", let number = noteNumber(node, "data-keep-ref"), notes[number] != nil {
+                var reference = parent
+                reference.link = URL(string: "url-keep-note:\(number)")
+                let digits = Array("⁰¹²³⁴⁵⁶⁷⁸⁹")
+                appendPart(String(String(number).compactMap { $0.wholeNumberValue.map { digits[$0] } }), reference)
+                continue
+            }
             var style = parent
             var block = false
             switch tag {

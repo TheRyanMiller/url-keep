@@ -16,6 +16,7 @@ import { bookmarkBucketSchema } from "./url";
 export * from "./url";
 export * from "./video";
 export * from "./sanitizer";
+export * from "./footnotes";
 
 export const instanceSchema = z.object({
   id: z.string().regex(/^[a-f0-9]{32}$/),

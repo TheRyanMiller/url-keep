@@ -1,0 +1,2 @@
+-- migrateCitationMetadata recalculates reading time for saved popups and
+-- checks existing narration hashes without rewriting the archived HTML.

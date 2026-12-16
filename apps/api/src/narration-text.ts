@@ -1,5 +1,6 @@
 import { hash } from "node:crypto";
-import { removeLinkHint } from "@url-keep/shared";
+import { removeFootnotes, readingText } from "./footnotes";
+import { removeLinkHint, separateSavedNotes, webAddresses } from "@url-keep/shared";
 import { parseHTML } from "linkedom";
 import type { Database } from "./database";
 
@@ -42,13 +43,30 @@ function article(input: Source) {
 }
 
 export function deriveNarrationText(input: Source) {
-  const container = article(input);
+  const container = article({ ...input, contentHtml: separateSavedNotes(input.contentHtml) });
+  removeFootnotes(container);
   for (const link of container.querySelectorAll("a[href]")) removeLinkHint(link);
-  return speech(input.title, container);
+  return speech(input.title, container, true);
 }
 
-function speech(rawTitle: string, container: Element) {
-  const title = normalizeText(rawTitle);
+function withoutAddresses(value: string) {
+  const addresses = webAddresses(value);
+  if (!addresses.length) return value;
+  let result = "", from = 0;
+  for (const { start, address } of addresses) {
+    const before = value.slice(from, start);
+    result += /^[.!?]?(?:\s*$)/.test(value.slice(start + address.length))
+      ? before.replace(/\s+at\s+$/i, " ")
+      : before;
+    from = start + address.length;
+  }
+  return (result + value.slice(from)).replace(/\s+([.,;:!?])/g, "$1")
+    .replace(/\(\s*\)|\[\s*\]/g, "").replace(/^[\s.,;:!?]+$/, "");
+}
+
+function speech(rawTitle: string, container: Element, omitAddresses = false) {
+  const prose = (value: string) => normalizeText(omitAddresses ? withoutAddresses(value) : value);
+  const title = prose(rawTitle);
   const blocks: string[] = [];
   const seen = new Set<string>();
   if (title) {
@@ -59,7 +77,7 @@ function speech(rawTitle: string, container: Element) {
   for (const element of container.querySelectorAll(BLOCK_SELECTOR)) {
     if (element.closest("code, pre, table")) continue;
     if (element.querySelector(BLOCK_SELECTOR)) continue;
-    const text = normalizeText(element.textContent ?? "");
+    const text = prose(element.textContent ?? "");
     if (!text || seen.has(text)) continue;
     seen.add(text);
     blocks.push(sentence(text));
@@ -108,4 +126,47 @@ export function migrateNarrationHints(db: Database) {
     SELECT a.user_id FROM narrations n JOIN article_content a ON a.id = n.article_id
     WHERE n.stale = 1 AND n.status = 'ready'
   )`);
+}
+
+// Upgrade metadata only. Cached bodies, share URLs and reading positions are
+// keyed by immutable article IDs. Rebuild affected audio only on the next request.
+export function migrateCitationMetadata(db: Database) {
+  const candidates = db.all<{ id: string }>(`
+    SELECT id FROM article_content WHERE content_html LIKE '%<sup>%<span>%'
+  `);
+  for (const { id } of candidates) {
+    const row = db.get<Source & { text_sha256: string | null; word_count: number }>(
+      `SELECT a.title, a.content_html AS contentHtml, a.word_count, n.text_sha256
+       FROM article_content a LEFT JOIN narrations n ON n.article_id = a.id AND n.stale = 0
+         AND n.status IN ('pending', 'ready')
+       WHERE a.id = ? AND a.content_html IS NOT NULL`, id);
+    if (!row) continue;
+    const repaired = separateSavedNotes(row.contentHtml);
+    if (repaired === row.contentHtml) continue;
+    const words = readingText(repaired).match(/\S+/g)?.length ?? 0;
+    if (words !== row.word_count) {
+      // A word-count change normally revokes a share. This upgrade runs in
+      // one transaction and leaves the published article byte-for-byte intact.
+      const share = db.get<{
+        id: string; share_id: string; share_enabled_at: string | null; share_revoked_at: string | null;
+      }>(`SELECT id, share_id, share_enabled_at, share_revoked_at FROM bookmarks
+          WHERE id = (SELECT bookmark_id FROM article_content WHERE id = ?) AND share_id IS NOT NULL`, id);
+      db.run("UPDATE article_content SET word_count = ? WHERE id = ?", words, id);
+      if (share) db.run(
+        "UPDATE bookmarks SET share_id = ?, share_enabled_at = ?, share_revoked_at = ? WHERE id = ?",
+        share.share_id, share.share_enabled_at, share.share_revoked_at, share.id,
+      );
+    }
+    if (!row.text_sha256) continue;
+    try {
+      const old = article(row);
+      for (const link of old.querySelectorAll("a[href]")) removeLinkHint(link);
+      if (speech(row.title, old).sha256 !== row.text_sha256 ||
+          deriveNarrationText(row).sha256 === row.text_sha256) continue;
+      db.run("UPDATE narrations SET stale = 1 WHERE article_id = ?", id);
+      db.run("UPDATE offline_sync_state SET revision = revision + 1 WHERE user_id IN (SELECT user_id FROM article_content WHERE id = ?)", id);
+    } catch (error) {
+      if (!(error instanceof NarrationTextError)) throw error;
+    }
+  }
 }

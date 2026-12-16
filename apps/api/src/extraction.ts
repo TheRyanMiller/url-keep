@@ -13,6 +13,7 @@ import {
 } from "@url-keep/shared";
 import { parseHTML } from "linkedom";
 import { extractMarkdownTitle, renderMarkdownToHtml } from "./markdown";
+import { appendFootnotes, collectFootnotes, readingText } from "./footnotes";
 import { sanitizeClientHtml } from "./sanitize";
 import { isPreviewCopy, readAccessMarkers, type AccessMarkers } from "./completeness";
 import { cleanArticleHtml, preparePage } from "./article-cleanup";
@@ -271,7 +272,8 @@ function normalizeDocumentForReadability(document: Document) {
   }
 }
 
-function parseReadableDocument(html: string, cleanup: boolean): {
+function parseReadableDocument(html: string, cleanup: boolean, base: URL): {
+  notes: ReturnType<typeof collectFootnotes>;
   metadata: ExtractionMetadata;
   readable: ReturnType<Readability["parse"]>;
 } {
@@ -286,11 +288,12 @@ function parseReadableDocument(html: string, cleanup: boolean): {
 
   const metadata = readExtractionMetadata(document);
   if (cleanup) preparePage(document);
+  const notes = cleanup ? collectFootnotes(document, base) : new Map();
   scopeDocumentToSingleArticle(document);
 
   try {
     const readable = new Readability(document).parse();
-    return { metadata, readable };
+    return { metadata, readable, notes };
   } catch {
     throw new ExtractionFailure("readability_error", "Readability parse failed");
   }
@@ -372,7 +375,7 @@ export function extractReadableSnapshot(input: {
 }): ExtractedSnapshot {
   const baseUrl = validateBaseUrl(input.baseUrl);
   const cleanup = input.cleanup ?? true;
-  const { metadata, readable } = parseReadableDocument(input.documentHtml, cleanup);
+  const { metadata, readable, notes } = parseReadableDocument(input.documentHtml, cleanup, baseUrl);
   const textContent = cleanOptionalText(readable?.textContent) ?? "";
 
   if (metadata.gate && countWords(textContent) < GATE_MAX_WORDS) {
@@ -386,11 +389,11 @@ export function extractReadableSnapshot(input: {
   const author =
     cleanOptionalText(readable.byline, ARTICLE_AUTHOR_MAX_CHARS) ??
     cleanOptionalText(metadata.author, ARTICLE_AUTHOR_MAX_CHARS);
-  const resolved = resolveArticleUrls(readable.content, baseUrl);
+  const resolved = resolveArticleUrls(appendFootnotes(readable.content, notes), baseUrl);
   const contentHtml = sanitizeClientHtml(
     cleanup ? cleanArticleHtml(resolved, { title, author }) : resolved,
   );
-  const sanitizedText = stripHtml(contentHtml).trim();
+  const sanitizedText = readingText(contentHtml).trim();
   if (sanitizedText.length < 100) {
     throw new ExtractionFailure("no_readable_content", "Sanitized article content was empty");
   }

@@ -15,6 +15,8 @@ struct ReaderView<Actions: View>: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.pageColors) private var colors
     @State private var blocks = [ArticleBlock]()
+    @State private var notes = [ArticleBlock]()
+    @State private var selectedNote: ArticleBlock?
     @State private var position: Int?
     @State private var atEnd = false
     @State private var loaded = false
@@ -32,9 +34,10 @@ struct ReaderView<Actions: View>: View {
         self.actions = actions
         // An article read or listed recently opens complete, at the reader's place.
         if let id = entry.readable?.id, let blocks = library.layout(id) {
-            _blocks = State(initialValue: blocks)
+            _blocks = State(initialValue: Array(blocks.prefix { $0.noteNumber == nil }))
+            _notes = State(initialValue: blocks.filter { $0.noteNumber != nil })
             _loaded = State(initialValue: true)
-            if !entry.preview, let place = library.places[id], place.block >= 0, place.block < blocks.count {
+            if !entry.preview, let place = library.places[id], place.block >= 0, place.block < blocks.prefix(while: { $0.noteNumber == nil }).count {
                 _position = State(initialValue: place.block)
             }
         }
@@ -63,6 +66,19 @@ struct ReaderView<Actions: View>: View {
                 } else if !entry.preview {
                     ForEach(blocks) { block in
                         render(block).id(block.id)
+                    }
+                    if !notes.isEmpty {
+                        DisclosureGroup("Notes (\(notes.count))") {
+                            VStack(alignment: .leading, spacing: 16) {
+                                ForEach(notes) { note in
+                                    HStack(alignment: .firstTextBaseline) {
+                                        Text("\(note.noteNumber ?? 0).").font(.footnote.monospaced()).foregroundStyle(colors.muted)
+                                        render(note)
+                                    }
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 12)
+                        }
+                        .font(.callout.weight(.medium))
                     }
                     HStack {
                         Rectangle().frame(height: 1).foregroundStyle(.quaternary)
@@ -113,6 +129,31 @@ struct ReaderView<Actions: View>: View {
                     actions()
                 } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Article actions")
             }
+        }
+        .environment(\.openURL, OpenURLAction { url in
+            guard url.scheme == "url-keep-note" else { return .systemAction }
+            guard let number = Int(url.path), let note = notes.first(where: { $0.noteNumber == number }) else {
+                return .discarded
+            }
+            selectedNote = note
+            return .handled
+        })
+        .sheet(item: $selectedNote) { note in
+            NavigationStack {
+                ScrollView {
+                    render(note)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(22)
+                }
+                .background(colors.page.ignoresSafeArea())
+                .foregroundStyle(colors.readerInk)
+                .navigationTitle("Note \(note.noteNumber ?? 0)")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("Done") { selectedNote = nil } }
+            }
+            .preferredColorScheme(scheme)
+            .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $publisher) {
             PublisherView(library: library, entry: entry)
@@ -246,6 +287,7 @@ struct ReaderView<Actions: View>: View {
         let text = Text(block.text).lineSpacing(CGFloat(size) * leading).fixedSize(horizontal: false, vertical: true)
         switch block.kind {
         case .paragraph: text.font(font)
+        case .note: text.font(.body).fontDesign(style.design(typeface))
         case .heading(let level):
             text.font(level <= 2 ? .title2.bold() : .headline).fontDesign(style.design(typeface)).padding(.top, 8)
         case .caption: text.font(.footnote).foregroundStyle(.secondary)
@@ -275,8 +317,9 @@ struct ReaderView<Actions: View>: View {
             }.value
             try Task.checkCancellation()
             library.keepLayout(parsed, for: article.id)
-            blocks = parsed
-            if !entry.preview, let place = library.places[article.id], place.block >= 0, place.block < parsed.count {
+            blocks = Array(parsed.prefix { $0.noteNumber == nil })
+            notes = parsed.filter { $0.noteNumber != nil }
+            if !entry.preview, let place = library.places[article.id], place.block >= 0, place.block < blocks.count {
                 position = place.block
             }
             loaded = true

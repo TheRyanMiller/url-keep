@@ -715,6 +715,27 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(ReadingPlace(block: -1, count: 2, atEnd: true).fraction, 1)
     }
 
+    func testSavedAndNewNotesStayOutsideTheSentence() throws {
+        let popup = #"<sup><a href="https://example.org/#fn-12">12</a><span><p>See <a href="https://books.example/title">the book</a>.</p></span></sup>"#
+        let marker = #"<sup><a data-keep-ref="12" href="https://example.org/#fn-12">12</a></sup>"#
+        let note = #"<div data-keep-note="12"><p>See <a href="https://books.example/title">the book</a>.</p></div>"#
+        for html in ["<p>One\(popup) more\(popup).</p>", "<p>One\(marker) more\(marker).</p>\(note)"] {
+            let blocks = try ArticleText.parse(Data(html.utf8), base: origin)
+            XCTAssertEqual(blocks.map(\.kind), [.paragraph, .note(12)])
+            XCTAssertEqual(blocks.map { String($0.text.characters) }, ["One¹² more¹².", "See the book."])
+            XCTAssertEqual(blocks.first?.text.runs.compactMap(\.link).map(\.path), ["12", "12"])
+            XCTAssertEqual(blocks.last?.text.runs.compactMap(\.link).first?.host, "books.example")
+        }
+    }
+
+    func testBareAddressesKeepDestinationsAndCode() throws {
+        let url = "https://example.org/an/article?source=here"
+        let html = "<p>See \(url) and <a href=\"\(url)\">\(url)</a>.</p><pre>\(url)</pre>"
+        let blocks = try ArticleText.parse(Data(html.utf8), base: origin)
+        XCTAssertEqual(blocks.map { String($0.text.characters) }, ["See example.org and example.org.", url])
+        XCTAssertEqual(blocks.first?.text.runs.compactMap(\.link).map(\.absoluteString), [url, url])
+    }
+
     func testLinkHintsInDownloadedArticles() throws {
         let html = """
             <p>See <a href="/docs"><code>mode</code>\u{2060}<span>(opens in a new window)</span></a>,

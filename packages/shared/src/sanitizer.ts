@@ -36,7 +36,8 @@ export const ARTICLE_SANITIZER_POLICY = {
     "span",
   ],
   allowedAttributes: {
-    a: ["href", "title", "target", "rel"],
+    a: ["href", "title", "target", "rel", "data-keep-ref"],
+    div: ["data-keep-note"],
     // Width and height let readers reserve a photo's space before it loads.
     img: ["src", "alt", "title", "width", "height"],
   },

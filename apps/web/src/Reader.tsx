@@ -9,7 +9,8 @@ import {
 import { ArrowLeft, ArrowUpRight, Ellipsis, Link2, Link2Off, Moon, Share2, Sun } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
-import { sanitizeArticleHtml } from "./article-sanitize";
+import { prepareReaderContent } from "./article-sanitize";
+import { ReaderNotes } from "./ReaderNotes";
 import { ReaderDockContext } from "./audio/dock";
 import type { OfflineArticle } from "./offline/db";
 import { PalettePicker } from "./PalettePicker";
@@ -237,10 +238,11 @@ export function ReaderDocument({
 
   useDismiss(preferencesMenuOpen, preferencesControlRef, () => setPreferencesMenuOpen(false));
 
-  const html = useMemo(
-    () => (contentHtml ? sanitizeArticleHtml(contentHtml, API_ORIGIN) : null),
-    [contentHtml],
+  const content = useMemo(
+    () => contentHtml ? prepareReaderContent(contentHtml, API_ORIGIN, preview) : null,
+    [contentHtml, preview],
   );
+  const html = content?.html;
   const resolvedPublishedDate = formatOptionalDate(publishedDate);
   const readMinutes = wordCount && !preview ? estimateReadMinutes(wordCount) : null;
   const sourceHref = toReadableBookmarkUrl(sourceUrl);
@@ -402,10 +404,7 @@ export function ReaderDocument({
           </section>
         ) : readable && html ? (
           <>
-            <div
-              className={`reader-content reader-content-size-${textSize}`}
-              dangerouslySetInnerHTML={{ __html: html }}
-            />
+            <ReaderNotes html={html} notes={content!.notes} size={textSize} />
             <footer className="reader-footer">
               <button
                 className="text-action"

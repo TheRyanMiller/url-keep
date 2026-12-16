@@ -9,6 +9,7 @@ import {
 import { parseJsonBody, errorResponse, type AppEnv } from "../http";
 import { normalizePageUrl, normalizeUrl, makeId } from "../utils";
 import { sanitizeClientHtml } from "../sanitize";
+import { readingText } from "../footnotes";
 import { countWords, utf8ByteLength } from "../extraction";
 import { streamLibrary } from "../export";
 import { describeInstance } from "../instance";
@@ -76,7 +77,7 @@ transfer.post("/account/import", async (c) => {
     const html = sanitizeClientHtml(article.html);
     if (!html.trim() || utf8ByteLength(html) > ARTICLE_CONTENT_MAX_BYTES)
       return errorResponse("invalid_article", "Invalid snapshot", 400);
-    const words = countWords(html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim());
+    const words = countWords(readingText(html));
     // The new random bookmark id only exists if the insert above won.
     queries.push([
       `INSERT INTO article_content(id,bookmark_id,user_id,title,content_html,word_count,author,published_date,

@@ -2,11 +2,14 @@ import DOMPurify from "dompurify";
 import {
   ARTICLE_ALLOWED_ATTRIBUTES,
   ARTICLE_SANITIZER_POLICY,
+  forEachFootnote,
   removeLinkHint,
+  separateSavedNotes,
+  webAddresses,
 } from "@url-keep/shared";
 
-export function sanitizeArticleHtml(contentHtml: string, apiOrigin: string) {
-  const sanitized = DOMPurify.sanitize(contentHtml, {
+function cleanArticle(contentHtml: string, apiOrigin: string) {
+  const sanitized = DOMPurify.sanitize(separateSavedNotes(contentHtml), {
     ALLOWED_TAGS: [...ARTICLE_SANITIZER_POLICY.allowedTags],
     ALLOWED_ATTR: ARTICLE_ALLOWED_ATTRIBUTES,
     ALLOW_ARIA_ATTR: false,
@@ -47,7 +50,61 @@ export function sanitizeArticleHtml(contentHtml: string, apiOrigin: string) {
       image.removeAttribute("src");
     }
   }
-  return template.innerHTML;
+  return template;
+}
+
+export function sanitizeArticleHtml(contentHtml: string, apiOrigin: string) {
+  return cleanArticle(contentHtml, apiOrigin).innerHTML;
+}
+
+function shortenAddresses(root: DocumentFragment) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  while (walker.nextNode()) texts.push(walker.currentNode as Text);
+  for (const node of texts) {
+    if (node.parentElement?.closest("code, pre")) continue;
+    const matches = webAddresses(node.data);
+    if (!matches.length) continue;
+    const link = node.parentElement?.closest("a");
+    if (link) {
+      if (matches.length === 1 && link.textContent?.trim() === matches[0].address && link.hasAttribute("href")) {
+        node.data = node.data.replace(matches[0].address, matches[0].label);
+      }
+      continue;
+    }
+    for (const { start, address, label, href } of matches.reverse()) {
+      const anchor = document.createElement("a");
+      anchor.href = href;
+      anchor.target = "_blank";
+      anchor.rel = "noopener noreferrer";
+      anchor.textContent = label;
+      const tail = node.splitText(start);
+      tail.splitText(address.length);
+      tail.replaceWith(anchor);
+    }
+  }
+}
+
+export function prepareReaderContent(contentHtml: string, apiOrigin: string, preview = false) {
+  const template = cleanArticle(contentHtml, apiOrigin);
+  const root = template.content;
+  shortenAddresses(root);
+  const notes = new Map<string, string>();
+  if (!preview) {
+    forEachFootnote(root, (ref, note, id) => {
+      if (!notes.has(id)) notes.set(id, note.innerHTML);
+      note.remove();
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "reader-noteref";
+      button.value = id;
+      button.setAttribute("aria-label", "Note " + id);
+      button.setAttribute("aria-haspopup", "dialog");
+      button.textContent = id;
+      ref.replaceWith(button);
+    });
+  }
+  return { html: template.innerHTML, notes };
 }
 
 function hasAllowedScheme(value: string, baseUrl: string) {
