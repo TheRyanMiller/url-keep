@@ -37,6 +37,10 @@ var ExtensionPreprocessingJS = {
           }
         });
       }
+      // After stripping controls a share or signup widget can look like a prose note.
+      for (const aside of root.querySelectorAll("aside[id]")) {
+        if (aside.querySelector("button,input,textarea,select,iframe")) aside.setAttribute("data-keep-controls", "");
+      }
       root
         .querySelectorAll(
           'script:not([type="application/ld+json"]),style,link,iframe,object,embed,' +

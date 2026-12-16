@@ -77,6 +77,8 @@ Restore refuses to overwrite a library. It preserves accounts and passwords, inv
 
 Use the Node version in `.nvmrc` and run `npm ci`, `npm run build`, then `npm run package`. Find the executable in `apps/api/dist` and the verified archive and SHA-256 checksum in `dist`. Run `npm run typecheck`, `npm test` and `npm run test:portable` to verify the build. Article cleanup rules must hold for any site: structure, shared class names and published metadata, never a single site's markup or wording. Before changing one, run `npm run cleanup-report -- scripts/cleanup-sample.txt --out cleanup-report.md` (git ignores that file; it quotes page text) to see what cleanup removes from current pages in several languages.
 
+For a repeatable body-text check, use a local copy of the [Scrapinghub benchmark](https://github.com/scrapinghub/article-extraction-benchmark/tree/4a3bc979f76c0df73cb95fe272e2fc1b96f9f010) containing `ground-truth.json` and `html/`. Run `npm run --silent benchmark -- "$DATA" > before.json` before editing and `npm run --silent benchmark -- "$DATA" before.json > after.json` afterwards, keeping reports outside the checkout. Review the changed pages printed to stderr. Phrase overlap misses things like broken note links and preview status, so keep focused cases in the test suite.
+
 For iPhone, open [URLKeep.xcodeproj](apps/ios/URLKeep.xcodeproj) in Xcode. Choose your signing team for URLKeep and Share. Both targets share a Keychain group and the App Group named by the `URL_KEEP_APP_GROUP` build setting; change it if you use your own bundle identifiers. Run the URLKeep scheme on iOS 17 or later.
 
 ## Package a release

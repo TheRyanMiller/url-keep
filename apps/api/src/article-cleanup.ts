@@ -274,12 +274,31 @@ function dropResponsiveRepeats(document: Document) {
   }
 }
 
+// A pull quote can repeat a sentence from a nearby paragraph. Require a
+// presentation hint and the exact passage, and keep attributed or linked quotes.
+function dropPullQuotes(document: Document) {
+  for (const quote of document.querySelectorAll("blockquote")) {
+    if (!/(?:^|[ _-])(?:pull[-_]?quote|featured)(?:$|[ _-])/i.test(quote.className) ||
+        quote.hasAttribute("cite") || quote.querySelector("a, cite, footer, img, sup, pre, code")) continue;
+    const text = textOf(quote);
+    if (text.length < 80) continue;
+    let previous = quote.previousElementSibling;
+    for (let i = 0; i < 3 && previous?.tagName === "P"; i++, previous = previous.previousElementSibling) {
+      if (textOf(previous).includes(text)) {
+        remove(quote);
+        break;
+      }
+    }
+  }
+}
+
 export function preparePage(document: Document) {
   // A section folded away "until found" is still the page's text: the browser opens it for a
   // search or a tap, as phone layouts of long articles do. Readability drops whatever is hidden.
   for (const fold of document.querySelectorAll('[hidden="until-found" i]')) fold.removeAttribute("hidden");
   for (const link of document.querySelectorAll("a[href]")) removeLinkHint(link);
   dropResponsiveRepeats(document);
+  dropPullQuotes(document);
   const pageProse = proseWords(document.body ?? document.documentElement);
   for (const box of [...document.querySelectorAll(JUNK_BOXES)]) {
     if (box.isConnected && !holdsStory(box, pageProse) && isPromotion(box)) remove(box);

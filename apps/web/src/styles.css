@@ -2492,6 +2492,24 @@ kbd {
   border-radius: 3px;
 }
 
+.reader-noteref.reader-term,
+.reader-note-back {
+  padding: 0;
+  margin: 0;
+  color: var(--accent);
+  background: none;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+.reader-noteref.reader-term {
+  display: inline;
+  text-align: inherit;
+  text-decoration: underline dotted;
+  text-underline-offset: 0.18em;
+}
+
 .reader-noteref:is(:hover, :focus-visible, [aria-expanded]) {
   background: var(--pressed);
   text-decoration: underline;

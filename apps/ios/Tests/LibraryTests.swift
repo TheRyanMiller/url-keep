@@ -721,11 +721,24 @@ final class LibraryTests: XCTestCase {
         let note = #"<div data-keep-note="12"><p>See <a href="https://books.example/title">the book</a>.</p></div>"#
         for html in ["<p>One\(popup) more\(popup).</p>", "<p>One\(marker) more\(marker).</p>\(note)"] {
             let blocks = try ArticleText.parse(Data(html.utf8), base: origin)
-            XCTAssertEqual(blocks.map(\.kind), [.paragraph, .note(12)])
+            XCTAssertEqual(blocks.map(\.kind), [.paragraph, .note("12")])
             XCTAssertEqual(blocks.map { String($0.text.characters) }, ["One¹² more¹².", "See the book."])
             XCTAssertEqual(blocks.first?.text.runs.compactMap(\.link).map(\.path), ["12", "12"])
             XCTAssertEqual(blocks.last?.text.runs.compactMap(\.link).first?.host, "books.example")
         }
+    }
+
+    func testNamedExplanationPreservesItsLabelAndOpensItsCitation() throws {
+        let html = """
+            <p>See <a data-keep-ref="s1" href="/article#tides">seasonal tides</a>.</p>
+            <div data-keep-note="s1"><p>Measured daily<sup><a data-keep-ref="7" href="/article#fn7">7</a></sup>.</p></div>
+            <div data-keep-note="7"><p>The tide chart.</p></div>
+            """
+        let blocks = try ArticleText.parse(Data(html.utf8), base: origin)
+        XCTAssertEqual(blocks.map(\.kind), [.paragraph, .note("7"), .note("s1")])
+        XCTAssertEqual(blocks.map { String($0.text.characters) }, ["See seasonal tides.", "The tide chart.", "Measured daily⁷."])
+        XCTAssertEqual(blocks.first?.text.runs.compactMap(\.link).first?.path, "s1")
+        XCTAssertEqual(blocks.last?.text.runs.compactMap(\.link).first?.path, "7")
     }
 
     func testBareAddressesKeepDestinationsAndCode() throws {

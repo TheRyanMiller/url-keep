@@ -238,3 +238,19 @@ describe("cleanup of a saved page", () => {
     expect(read(html)).not.toContain(gone);
   });
 });
+
+it("drops only an exact nearby pull quote and preserves real quotations and refrains", () => {
+  const line = "The ferries were never meant to sail this late in the season, but they kept the island supplied.";
+  const { document } = parseHTML(`<html><body><article>
+    <p>She told me. ${line}</p>
+    <blockquote class="pull-quote"><p>${line}</p></blockquote>
+    <blockquote><p>${line}</p></blockquote>
+    <p>${line}</p><blockquote class="featured" cite="/source"><p>${line}</p></blockquote>
+    <p>${line}</p><blockquote class="featured"><p>${line} Twice.</p></blockquote>
+    <p>${line}</p><blockquote class="pullquote"><a href="/source">${line}</a></blockquote>
+  </article></body></html>`);
+  preparePage(document);
+  expect(document.querySelector(".pull-quote")).toBeNull();
+  expect(document.querySelectorAll("blockquote")).toHaveLength(4);
+  expect(document.querySelectorAll("article > p")).toHaveLength(4);
+});

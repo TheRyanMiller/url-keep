@@ -75,6 +75,15 @@ describe("runBookmarkExtraction", () => {
     expect(snapshot.contentHtml).not.toContain("Related news headline");
   });
 
+  it("does not select a short headline card padded with layout whitespace over the story", () => {
+    const { document } = parseHTML(`<html><body>
+      <article><h2>The harbor</h2><p>${"The ferry service has expanded. ".repeat(40)}</p></article>
+      <article><h1>Unrelated</h1>${" ".repeat(700)}<p>A short recommendation.</p></article>
+    </body></html>`);
+    expect(scopeDocumentToSingleArticle(document)).toBe(false);
+    expect(document.body.textContent).toContain("The ferry service");
+  });
+
   it("uses article JSON-LD as the standard lead-image fallback", () => {
     const snapshot = extractReadableSnapshot({
       baseUrl: "https://publisher.example/news/story",

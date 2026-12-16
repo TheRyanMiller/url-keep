@@ -33,6 +33,17 @@ describe("Safari and Chrome page capture", () => {
     expect(script.capture()).toEqual(page);
   });
 
+  it("identifies interactive sidebars without sending their controls or values", () => {
+    document.body.insertAdjacentHTML("beforeend",
+      '<aside id="widget"><p>Offers</p><input value="secret"><button>Join</button></aside>' +
+      '<aside id="method"><p>How we measured depth.</p></aside>');
+    const html = script.capture().html as string;
+    expect(html).toContain('<aside id="widget" data-keep-controls=""><p>Offers</p></aside>');
+    expect(html).toContain('<aside id="method"><p>How we measured depth.</p></aside>');
+    expect(html).not.toContain("secret");
+    expect(document.querySelector("[data-keep-controls]")).toBeNull();
+  });
+
   it("keeps the photo the browser loaded with its natural size and drops the alternatives", () => {
     document.body.insertAdjacentHTML(
       "beforeend",

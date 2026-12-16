@@ -22,3 +22,12 @@ describe("deriveNarrationText", () => {
       .toThrowError(new NarrationTextError("text_too_large"));
   });
 });
+
+it("speaks repeated speaker labels, responses and refrains in order", () => {
+  const { text } = deriveNarrationText({
+    title: "Interview",
+    contentHtml: "<h1>Interview</h1><p>Robin</p><p>Ready?</p><p>Alex</p><p>Yes.</p>" +
+      "<p>Robin</p><p>Still ready?</p><p>Alex</p><p>Yes.</p>",
+  });
+  expect(text.split("\n")).toEqual(["Interview.", "Robin.", "Ready?", "Alex.", "Yes.", "Robin.", "Still ready?", "Alex.", "Yes."]);
+});

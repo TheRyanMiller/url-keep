@@ -239,7 +239,7 @@ export function scopeDocumentToSingleArticle(document: Document): boolean {
   const candidates = [...document.querySelectorAll("article")].filter(
     (article) =>
       article.querySelector("h1") &&
-      (article.textContent?.trim().length ?? 0) >= SCOPED_ARTICLE_MIN_TEXT_CHARS,
+      (article.textContent?.replace(/\s+/g, " ").trim().length ?? 0) >= SCOPED_ARTICLE_MIN_TEXT_CHARS,
   );
 
   if (candidates.length !== 1 || !document.body) {
@@ -389,7 +389,10 @@ export function extractReadableSnapshot(input: {
   const author =
     cleanOptionalText(readable.byline, ARTICLE_AUTHOR_MAX_CHARS) ??
     cleanOptionalText(metadata.author, ARTICLE_AUTHOR_MAX_CHARS);
-  const resolved = resolveArticleUrls(appendFootnotes(readable.content, notes), baseUrl);
+  // Only the extracted body determines completeness, never appended notes.
+  const fullText = textContent.replace(/\s+/g, " ");
+  const preview = isPreviewCopy({ text: fullText, words: countWords(fullText), markers: metadata.access });
+  const resolved = resolveArticleUrls(appendFootnotes(readable.content, notes, preview), baseUrl);
   const contentHtml = sanitizeClientHtml(
     cleanup ? cleanArticleHtml(resolved, { title, author }) : resolved,
   );
@@ -406,13 +409,11 @@ export function extractReadableSnapshot(input: {
     );
   }
 
-  // Judge completeness before cleanup removes the prompt where the text stopped.
-  const fullText = textContent.replace(/\s+/g, " ");
   return {
     contentHtml,
     textContent: sanitizedText,
     wordCount: countWords(sanitizedText),
-    preview: isPreviewCopy({ text: fullText, words: countWords(fullText), markers: metadata.access }),
+    preview,
     title,
     author,
     imageUrl: resolveHttpsImageUrl(metadata.imageUrls, baseUrl),

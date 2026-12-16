@@ -17,6 +17,8 @@ struct ReaderView<Actions: View>: View {
     @State private var blocks = [ArticleBlock]()
     @State private var notes = [ArticleBlock]()
     @State private var selectedNote: ArticleBlock?
+    @State private var nestedCitation: String?
+    private var citations: [ArticleBlock] { notes.filter { $0.noteKey?.hasPrefix("s") == false } }
     @State private var position: Int?
     @State private var atEnd = false
     @State private var loaded = false
@@ -34,10 +36,10 @@ struct ReaderView<Actions: View>: View {
         self.actions = actions
         // An article read or listed recently opens complete, at the reader's place.
         if let id = entry.readable?.id, let blocks = library.layout(id) {
-            _blocks = State(initialValue: Array(blocks.prefix { $0.noteNumber == nil }))
-            _notes = State(initialValue: blocks.filter { $0.noteNumber != nil })
+            _blocks = State(initialValue: Array(blocks.prefix { $0.noteKey == nil }))
+            _notes = State(initialValue: blocks.filter { $0.noteKey != nil })
             _loaded = State(initialValue: true)
-            if !entry.preview, let place = library.places[id], place.block >= 0, place.block < blocks.prefix(while: { $0.noteNumber == nil }).count {
+            if !entry.preview, let place = library.places[id], place.block >= 0, place.block < blocks.prefix(while: { $0.noteKey == nil }).count {
                 _position = State(initialValue: place.block)
             }
         }
@@ -67,12 +69,12 @@ struct ReaderView<Actions: View>: View {
                     ForEach(blocks) { block in
                         render(block).id(block.id)
                     }
-                    if !notes.isEmpty {
-                        DisclosureGroup("Notes (\(notes.count))") {
+                    if !citations.isEmpty {
+                        DisclosureGroup("Notes (\(citations.count))") {
                             VStack(alignment: .leading, spacing: 16) {
-                                ForEach(notes) { note in
+                                ForEach(citations) { note in
                                     HStack(alignment: .firstTextBaseline) {
-                                        Text("\(note.noteNumber ?? 0).").font(.footnote.monospaced()).foregroundStyle(colors.muted)
+                                        Text((note.noteKey ?? "") + ".").font(.footnote.monospaced()).foregroundStyle(colors.muted)
                                         render(note)
                                     }
                                 }
@@ -132,26 +134,24 @@ struct ReaderView<Actions: View>: View {
         }
         .environment(\.openURL, OpenURLAction { url in
             guard url.scheme == "url-keep-note" else { return .systemAction }
-            guard let number = Int(url.path), let note = notes.first(where: { $0.noteNumber == number }) else {
+            guard let note = notes.first(where: { $0.noteKey == url.path }) else {
                 return .discarded
             }
             selectedNote = note
             return .handled
         })
-        .sheet(item: $selectedNote) { note in
+        .sheet(item: $selectedNote, onDismiss: { nestedCitation = nil }) { note in
             NavigationStack {
-                ScrollView {
-                    render(note)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(22)
-                }
-                .background(colors.page.ignoresSafeArea())
-                .foregroundStyle(colors.readerInk)
-                .navigationTitle("Note \(note.noteNumber ?? 0)")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { Button("Done") { selectedNote = nil } }
+                notePage(note)
+                    .navigationDestination(item: $nestedCitation) { key in
+                        if let citation = citations.first(where: { $0.noteKey == key }) { notePage(citation) }
+                    }
             }
+            .environment(\.openURL, OpenURLAction { url in
+                guard url.scheme == "url-keep-note" else { return .systemAction }
+                nestedCitation = url.path
+                return .handled
+            })
             .preferredColorScheme(scheme)
             .presentationDetents([.medium, .large])
         }
@@ -175,6 +175,21 @@ struct ReaderView<Actions: View>: View {
         .task(id: attempt) { await read() }
         .onDisappear { savePlace() }
         .onChange(of: phase) { if phase != .active { savePlace() } }
+    }
+
+    private func notePage(_ note: ArticleBlock) -> some View {
+        let key = note.noteKey ?? ""
+        return ScrollView {
+            render(note)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(22)
+        }
+        .background(colors.page.ignoresSafeArea())
+        .foregroundStyle(colors.readerInk)
+        .navigationTitle(key.hasPrefix("s") ? "Details" : "Note \(key)")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { Button("Done") { selectedNote = nil } }
     }
 
     private var header: some View {
@@ -317,8 +332,8 @@ struct ReaderView<Actions: View>: View {
             }.value
             try Task.checkCancellation()
             library.keepLayout(parsed, for: article.id)
-            blocks = Array(parsed.prefix { $0.noteNumber == nil })
-            notes = parsed.filter { $0.noteNumber != nil }
+            blocks = Array(parsed.prefix { $0.noteKey == nil })
+            notes = parsed.filter { $0.noteKey != nil }
             if !entry.preview, let place = library.places[article.id], place.block >= 0, place.block < blocks.count {
                 position = place.block
             }
@@ -487,7 +502,7 @@ private struct ZoomingImage: UIViewRepresentable {
 
 private extension Substring {
     var isoDay: Date? {
-        try? Date(String(self) + "T12:00:00Z", strategy: .iso8601)
+        try? Date(String(self), strategy: Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
     }
 }
 

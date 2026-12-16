@@ -49,3 +49,29 @@ it("preserves named links, shortens bare addresses and keeps notes sanitized", (
   fireEvent.pointerDown(document.body);
   expect(page.queryByRole("dialog")).toBeNull();
 });
+
+it("opens a named explanation and returns from a nested citation without losing the sentence", () => {
+  const page = reader(`<p>Check <a href="#tides" data-keep-ref="s1">the tides</a> before leaving.</p>
+    <div data-keep-note="s1"><p>Local time<sup><a data-keep-ref="7" href="#fn7">7</a></sup>.</p></div>
+    <div data-keep-note="7"><p>From the observatory.</p></div>`);
+  const term = page.getByRole("button", { name: "the tides" });
+  expect(term.closest("p")?.textContent).toBe("Check the tides before leaving.");
+  expect(page.getByText("Notes (1)")).toBeInTheDocument();
+  fireEvent.click(term);
+  const panel = page.getByRole("dialog", { name: "the tides" });
+  fireEvent.click(within(panel).getByRole("button", { name: "Note 7" }));
+  expect(page.getByRole("dialog", { name: "Note 7" })).toHaveTextContent("From the observatory.");
+  fireEvent.click(within(panel).getByRole("button", { name: /Back/ }));
+  expect(panel).toHaveTextContent("Local time");
+  fireEvent.click(within(panel).getByRole("button", { name: "Note 7" }));
+  fireEvent.keyDown(panel, { key: "Escape" });
+  expect(panel).toHaveTextContent("Local time");
+  fireEvent.keyDown(panel, { key: "Escape" });
+  expect(term).toHaveFocus();
+});
+
+it("retains the publication calendar day across offsets", () => {
+  const page = render(<ReaderDocument contentHtml="<p>Story</p>" extractionStatus="complete" title="Essay"
+    publishedDate="2026-11-03T00:00:00+14:00" sourceUrl="https://review.example/story" header={<span>Read</span>} />);
+  expect(page.getByText("Nov 3, 2026")).toBeInTheDocument();
+});

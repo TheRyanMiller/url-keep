@@ -96,11 +96,16 @@ export function prepareReaderContent(contentHtml: string, apiOrigin: string, pre
       note.remove();
       const button = document.createElement("button");
       button.type = "button";
-      button.className = "reader-noteref";
       button.value = id;
-      button.setAttribute("aria-label", "Note " + id);
       button.setAttribute("aria-haspopup", "dialog");
-      button.textContent = id;
+      if (id.startsWith("s")) {
+        button.className = "reader-noteref reader-term";
+        button.textContent = ref.textContent;
+      } else {
+        button.className = "reader-noteref";
+        button.setAttribute("aria-label", "Note " + id);
+        button.textContent = id;
+      }
       ref.replaceWith(button);
     });
   }

@@ -3,13 +3,13 @@ import libxml2.HTMLparser
 
 struct ArticleBlock: Identifiable {
     enum Kind: Equatable {
-        case paragraph, heading(Int), quote, caption, code, rule, image(URL, String, CGSize?), note(Int)
+        case paragraph, heading(Int), quote, caption, code, rule, image(URL, String, CGSize?), note(String)
     }
     let id: Int
     let kind: Kind
     let text: AttributedString
 
-    var noteNumber: Int? {
+    var noteKey: String? {
         if case .note(let number) = kind { return number }
         return nil
     }
@@ -24,7 +24,7 @@ final class ArticleText {
     }
 
     private var blocks: [ArticleBlock] = []
-    private var notes = [Int: AttributedString]()
+    private var notes = [String: AttributedString]()
     private var text = AttributedString()
     private var space = false
     private var lists = [Int?]()
@@ -45,10 +45,11 @@ final class ArticleText {
         defer { xmlFreeDoc(doc) }
         let reader = ArticleText(base: base)
         let root = xmlDocGetRootElement(doc)
-        try reader.collectNotes(root)
+        try reader.collectNotes(root, supplements: false)
+        try reader.collectNotes(root, supplements: true)
         try reader.walk(root, Style())
         reader.flush(.paragraph)
-        for number in reader.notes.keys.sorted() {
+        for number in reader.notes.keys.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending }) {
             guard let text = reader.notes[number] else { continue }
             reader.blocks.append(ArticleBlock(id: reader.blocks.count, kind: .note(number), text: text))
         }
@@ -85,21 +86,25 @@ final class ArticleText {
         return Data(prose.utf8)
     }
 
-    private func noteNumber(_ node: xmlNodePtr, _ attributeName: String) -> Int? {
-        guard let raw = attribute(node, attributeName), raw.count <= 5,
-              let value = Int(raw), value > 0 else { return nil }
-        return value
+    private func noteKey(_ node: xmlNodePtr, _ attributeName: String) -> String? {
+        guard let key = attribute(node, attributeName) else { return nil }
+        let digits = key.dropFirst(key.hasPrefix("s") ? 1 : 0)
+        guard digits.count <= 5, let number = Int(digits), number > 0, String(number) == digits else { return nil }
+        return key
     }
 
-    private func collectNotes(_ first: xmlNodePtr?) throws {
+    // Bind the numbered citations before reading linked explanations that use them.
+    private func collectNotes(_ first: xmlNodePtr?, supplements: Bool) throws {
         var next = first
         while let node = next {
             next = node.pointee.next
             guard node.pointee.type == XML_ELEMENT_NODE else { continue }
             try Task.checkCancellation()
             if String(cString: node.pointee.name) == "div",
-               let number = noteNumber(node, "data-keep-note"), notes[number] == nil {
+               let number = noteKey(node, "data-keep-note") {
+                guard number.hasPrefix("s") == supplements, notes[number] == nil else { continue }
                 let note = ArticleText(base: base)
+                if supplements { note.notes = notes }
                 try note.walk(node.pointee.children, Style())
                 note.flush(.paragraph)
                 var text = AttributedString()
@@ -109,7 +114,7 @@ final class ArticleText {
                 }
                 if !text.characters.isEmpty { notes[number] = text }
             } else {
-                try collectNotes(node.pointee.children)
+                try collectNotes(node.pointee.children, supplements: supplements)
             }
         }
     }
@@ -215,10 +220,14 @@ final class ArticleText {
             }
             guard node.pointee.type == XML_ELEMENT_NODE else { continue }
             let tag = String(cString: node.pointee.name)
-            if tag == "div", let number = noteNumber(node, "data-keep-note"), notes[number] != nil { continue }
-            if tag == "a", let number = noteNumber(node, "data-keep-ref"), notes[number] != nil {
+            if tag == "div", let number = noteKey(node, "data-keep-note"), notes[number] != nil { continue }
+            if tag == "a", let number = noteKey(node, "data-keep-ref"), notes[number] != nil {
                 var reference = parent
                 reference.link = URL(string: "url-keep-note:\(number)")
+                if number.hasPrefix("s") {
+                    try walk(node.pointee.children, reference)
+                    continue
+                }
                 let digits = Array("⁰¹²³⁴⁵⁶⁷⁸⁹")
                 appendPart(String(String(number).compactMap { $0.wholeNumberValue.map { digits[$0] } }), reference)
                 continue

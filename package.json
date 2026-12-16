@@ -20,6 +20,7 @@
     "package:chrome": "node scripts/package.mjs --chrome",
     "package:iphone": "bash scripts/archive-iphone.sh",
     "package:brew": "node scripts/homebrew.mjs",
+    "benchmark": "tsx scripts/article-benchmark.ts",
     "cleanup-report": "tsx scripts/cleanup-report.ts"
   },
   "devDependencies": {

@@ -46,7 +46,7 @@ export function deriveNarrationText(input: Source) {
   const container = article({ ...input, contentHtml: separateSavedNotes(input.contentHtml) });
   removeFootnotes(container);
   for (const link of container.querySelectorAll("a[href]")) removeLinkHint(link);
-  return speech(input.title, container, true);
+  return speech(input.title, container, "reader");
 }
 
 function withoutAddresses(value: string) {
@@ -64,22 +64,21 @@ function withoutAddresses(value: string) {
     .replace(/\(\s*\)|\[\s*\]/g, "").replace(/^[\s.,;:!?]+$/, "");
 }
 
-function speech(rawTitle: string, container: Element, omitAddresses = false) {
-  const prose = (value: string) => normalizeText(omitAddresses ? withoutAddresses(value) : value);
+function speech(rawTitle: string, container: Element, mode: "legacy" | "reader" = "legacy") {
+  const prose = (value: string) => normalizeText(mode === "reader" ? withoutAddresses(value) : value);
   const title = prose(rawTitle);
   const blocks: string[] = [];
-  const seen = new Set<string>();
-  if (title) {
-    blocks.push(sentence(title));
-    seen.add(title);
-  }
+  // Old migrations must still reproduce old recording hashes. New speech keeps
+  // repeated speaker names, answers and refrains, skipping only an opening title.
+  const seen = mode === "legacy" ? new Set([title]) : null;
+  if (title) blocks.push(sentence(title));
 
   for (const element of container.querySelectorAll(BLOCK_SELECTOR)) {
     if (element.closest("code, pre, table")) continue;
     if (element.querySelector(BLOCK_SELECTOR)) continue;
     const text = prose(element.textContent ?? "");
-    if (!text || seen.has(text)) continue;
-    seen.add(text);
+    if (!text || seen?.has(text) || (blocks.length === 1 && text === title && /^H[1-6]$/.test(element.tagName))) continue;
+    seen?.add(text);
     blocks.push(sentence(text));
   }
 

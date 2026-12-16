@@ -25,15 +25,25 @@ export function forEachFootnote(
   const notes = new Map<string, Element>();
   for (const note of root.querySelectorAll("div[data-keep-note]")) {
     const number = note.getAttribute("data-keep-note")!;
-    if (/^[1-9]\d{0,4}$/.test(number) && note.textContent?.trim() && !notes.has(number)) notes.set(number, note);
+    if (/^s?[1-9]\d{0,4}$/.test(number) && note.textContent?.trim() && !notes.has(number)) notes.set(number, note);
   }
+  const supplements = new Map<Element, Element>();
+  for (const ref of root.querySelectorAll('a[data-keep-ref^="s"]')) {
+    const note = notes.get(ref.getAttribute("data-keep-ref")!);
+    if (note && ref.textContent?.trim() && !ref.closest("pre, code, div[data-keep-note]")) supplements.set(ref, note);
+  }
+  // Bind citations inside a supplement before its HTML is copied into the panel.
+  const parents = new Set(supplements.values());
   for (const ref of root.querySelectorAll("sup > a[data-keep-ref]")) {
     const id = ref.getAttribute("data-keep-ref")!;
     const note = notes.get(id);
     const label = ref.textContent?.trim();
-    if (!note || ref.closest("pre, code, div[data-keep-note]") || (label !== id && label !== "[" + id + "]")) continue;
+    const parent = ref.closest("div[data-keep-note]");
+    if (!note || id.startsWith("s") || ref.closest("pre, code") || (parent && !parents.has(parent)) ||
+        (label !== id && label !== "[" + id + "]")) continue;
     visit(ref, note, id);
   }
+  for (const [ref, note] of supplements) visit(ref, note, ref.getAttribute("data-keep-ref")!);
 }
 
 // Only shorten standalone web addresses. Leave named links and code alone.

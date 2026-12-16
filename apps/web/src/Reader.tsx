@@ -71,7 +71,9 @@ function formatOptionalDate(value: string | null | undefined) {
     return null;
   }
 
-  const date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? value + "T00:00:00" : value);
+  // Keep the publisher's calendar day even when midnight UTC is yesterday locally.
+  const day = /^\d{4}-\d{2}-\d{2}(?=T|\s|$)/.exec(value)?.[0];
+  const date = new Date(day ? day + "T12:00:00" : value);
   return Number.isNaN(date.getTime())
     ? value
     : date.toLocaleDateString(undefined, {

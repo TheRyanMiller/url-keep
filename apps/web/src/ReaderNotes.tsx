@@ -1,7 +1,12 @@
 import { X } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-type OpenNote = { marker: HTMLButtonElement; pinned: boolean };
+type OpenNote = {
+  marker: HTMLButtonElement;
+  pinned: boolean;
+  citation?: string;
+  returnScroll?: number;
+};
 
 function reference(target: EventTarget | null) {
   return target instanceof Element ? target.closest<HTMLButtonElement>("button.reader-noteref") : null;
@@ -18,6 +23,7 @@ export function ReaderNotes({ html, notes, size }: {
   const [open, setOpen] = useState<OpenNote | null>(null);
   const panel = useRef<HTMLDivElement>(null);
   const timer = useRef(0);
+  const scroll = useRef(0);
   const keepOpen = () => window.clearTimeout(timer.current);
   const leave = () => {
     keepOpen();
@@ -41,6 +47,7 @@ export function ReaderNotes({ html, notes, size }: {
       box.style.setProperty("--note-left", Math.max(12, Math.min(left, width - box.offsetWidth - 12)) + "px");
       box.style.setProperty("--note-top", Math.max(12, top) + "px");
     };
+    box.scrollTop = open.returnScroll ?? 0;
     position();
     marker.setAttribute("aria-expanded", "true");
     if (pinned) box.focus({ preventScroll: true });
@@ -49,6 +56,10 @@ export function ReaderNotes({ html, notes, size }: {
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      if (open.citation) {
+        setOpen({ marker, pinned, returnScroll: scroll.current });
+        return;
+      }
       setOpen(null);
       if (pinned) marker.focus({ preventScroll: true });
     };
@@ -69,7 +80,10 @@ export function ReaderNotes({ html, notes, size }: {
 
   if (!notes.size) return <div className={`reader-content reader-content-size-${size}`}
     dangerouslySetInnerHTML={{ __html: html }} />;
-  const active = open && notes.get(open.marker.value);
+  const citations = [...notes].filter(([key]) => !key.startsWith("s")).sort(([a], [b]) => Number(a) - Number(b));
+  const key = open?.citation ?? open?.marker.value;
+  const active = key && notes.get(key);
+  const heading = key?.startsWith("s") ? open?.marker.textContent ?? "Details" : "Note " + key;
   return (
     <>
       <div className={`reader-content reader-content-size-${size}`}
@@ -91,9 +105,17 @@ export function ReaderNotes({ html, notes, size }: {
       </div>
       {open && active && (
         <div ref={panel} className="reader-note-panel" role="dialog" tabIndex={-1}
-          aria-label={`Note ${open.marker.value}`} onPointerEnter={keepOpen} onPointerLeave={leave}>
+          aria-label={heading} onPointerEnter={keepOpen} onPointerLeave={leave}
+          onClick={event => {
+            const marker = reference(event.target);
+            if (!marker || !open.marker.value.startsWith("s") || !notes.has(marker.value)) return;
+            scroll.current = event.currentTarget.scrollTop;
+            setOpen({ marker: open.marker, pinned: true, citation: marker.value });
+          }}>
           <div className="reader-note-heading">
-            Note {open.marker.value}
+            {open.citation && <button type="button" className="reader-note-back" onClick={() =>
+              setOpen({ marker: open.marker, pinned: true, returnScroll: scroll.current })}>← Back</button>}
+            {heading}
             <button className="icon-button" type="button" aria-label="Close note" onClick={() => {
               setOpen(null);
               open.marker.focus({ preventScroll: true });
@@ -102,14 +124,14 @@ export function ReaderNotes({ html, notes, size }: {
           <div className="reader-content" dangerouslySetInnerHTML={{ __html: active }} />
         </div>
       )}
-      <details className="reader-notes">
-        <summary>Notes ({notes.size})</summary>
+      {citations.length > 0 && <details className="reader-notes">
+        <summary>Notes ({citations.length})</summary>
         <ol className={`reader-content reader-content-size-${size}`}>
-          {[...notes].map(([number, body]) => (
+          {citations.map(([number, body]) => (
             <li key={number} value={Number(number)} dangerouslySetInnerHTML={{ __html: body }} />
           ))}
         </ol>
-      </details>
+      </details>}
     </>
   );
 }
