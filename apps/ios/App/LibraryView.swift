@@ -405,7 +405,7 @@ struct LibraryView: View {
         return HStack {
             Button { path = [current.id] } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: "waveform").accessibilityHidden(true)
+                    SoundBars(playing: library.player.playing)
                     Text(current.title).foregroundStyle(colors.ink).lineLimit(1)
                 }.font(.subheadline.weight(.medium))
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
@@ -423,6 +423,38 @@ struct LibraryView: View {
                 ProgressView(value: min(library.player.elapsed, library.player.duration), total: max(1, library.player.duration))
                     .scaleEffect(x: 1, y: 0.5, anchor: .top).accessibilityHidden(true)
             }
+    }
+}
+
+/// The player's mark: bars that rise and fall while there is sound, and rest as a waveform without it.
+private struct SoundBars: View {
+    let playing: Bool
+    @Environment(\.accessibilityReduceMotion) private var still
+    @ScaledMetric(relativeTo: .subheadline) private var height = 16.0
+    @State private var started: Date?
+
+    // Each bar's height at rest, as a part of the full height, and how fast it swings.
+    private static let bars: [(rest: Double, speed: Double)] = [(0.4, 9.4), (0.75, 7.3), (1, 11.2), (0.55, 8.1), (0.3, 10.3)]
+
+    var body: some View {
+        let moving = playing && !still
+        TimelineView(.animation(minimumInterval: 1 / 60, paused: !moving)) { timeline in
+            let time = started.map(timeline.date.timeIntervalSince) ?? 0
+            // The swing grows out of the resting shape, so starting never jumps.
+            let swing = moving ? min(1, max(0, time / 0.3)) : 0
+            HStack(spacing: height / 8) {
+                ForEach(Self.bars.indices, id: \.self) { index in
+                    let bar = Self.bars[index]
+                    let wave = 0.6 + 0.4 * sin(time * bar.speed + Double(index))
+                    Capsule().frame(width: height / 8, height: height * (bar.rest + (wave - bar.rest) * swing))
+                }
+            }
+            .frame(height: height)
+        }
+        .foregroundStyle(.tint)
+        .animation(.easeOut(duration: 0.2), value: moving)
+        .onChange(of: moving, initial: true) { started = moving ? .now : nil }
+        .accessibilityHidden(true)
     }
 }
 
