@@ -30,12 +30,16 @@ struct SettingsView: View {
             Section {
                 Picker("Download", selection: $library.policy) {
                     ForEach(DownloadPolicy.allCases, id: \.self) { policy in
-                        Text(policy.rawValue).tag(policy)
+                        Text(policy == .all ? "All items" : policy.rawValue).tag(policy)
                     }
                 }
                 HStack {
                     if library.downloading { ProgressView().controlSize(.small) }
                     LabeledContent("Articles", value: "\(library.articles.count) of \(library.entries.filter { $0.readable != nil }.count)")
+                }
+                let copies = Set(library.entries.compactMap { $0.x?.copyID })
+                if !copies.isEmpty {
+                    LabeledContent("X posts and Articles", value: "\(library.threads.intersection(copies).count) of \(copies.count)")
                 }
                 if library.capabilities.narration {
                     LabeledContent("Recordings", value: String(library.recordings.count))
@@ -44,11 +48,11 @@ struct SettingsView: View {
                     Text(error).font(.footnote)
                     Button("Retry downloads") { Task { await library.refresh(retryDownloads: true) } }
                 }
-                if !library.articles.isEmpty || !library.recordings.isEmpty || library.downloading {
+                if !library.articles.isEmpty || !library.threads.isEmpty || !library.recordings.isEmpty || library.downloading {
                     Button("Clear downloads", role: .destructive) { clearing = true }
                 }
             } header: { Text("Downloads") } footer: {
-                Text("Articles you open stay on this iPhone, photos included. Changing the download setting keeps existing files.")
+                Text("Articles and X reads share the download limit. Opened items stay on this device. X copies include available photos and need a refresh within 30 days. Videos open on X.")
             }
             .listRowBackground(colors.panel)
             Section("Save from other apps") {
@@ -89,7 +93,7 @@ struct SettingsView: View {
                 "\(library.waiting) unsent \(library.waiting == 1 ? "page" : "pages") will be deleted. "
             Text(unsent + "Downloads and reading positions will be removed. Your server keeps your saves.")
         }
-        .confirmationDialog("Remove all downloaded articles and audio?", isPresented: $clearing, titleVisibility: .visible) {
+        .confirmationDialog("Remove all downloads?", isPresented: $clearing, titleVisibility: .visible) {
             Button("Clear downloads", role: .destructive) { Task { await library.clearDownloads() } }
         } message: { Text("Automatic downloads will switch to When opened. Your saves and reading positions stay intact.") }
     }
@@ -275,6 +279,7 @@ struct EditView: View {
     @Environment(\.pageColors) private var colors
     let library: Library
     let entry: Entry?
+    var initialURL: URL? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var title = ""
     @State private var address = ""
@@ -285,6 +290,10 @@ struct EditView: View {
     private var clean: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var page: SharedPage? {
         let value = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.contains(where: \.isWhitespace) {
+            guard let page = ShareInput.fromText(value) else { return nil }
+            return SharedPage(page.url, title: clean)
+        }
         guard !value.isEmpty, let url = URL(string: value.contains("://") ? value : "https://" + value) else { return nil }
         return SharedPage(url, title: clean)
     }
@@ -313,7 +322,11 @@ struct EditView: View {
         }
         .readingForm()
         .navigationTitle(entry == nil ? "Add link" : "Rename").navigationBarTitleDisplayMode(.inline)
-        .onAppear { title = entry?.title ?? ""; focused = true }
+        .onAppear {
+            title = entry?.title ?? ""
+            address = initialURL?.absoluteString ?? ""
+            focused = initialURL == nil
+        }
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(saving) }
             ToolbarItem(placement: .confirmationAction) {
@@ -333,7 +346,7 @@ struct EditView: View {
                 try await library.api.rename(entry, to: clean)
             } else if let page {
                 let result = try await library.api.client.save(page, token: library.api.session.token)
-                library.notice = result.message
+                library.notice = page.url.xAddress != nil ? "Saved to X" : result.message
             }
             dismiss()
             await library.refresh()

@@ -41,12 +41,19 @@ enum ShareInput {
 
     static func fromText(_ text: String) -> SharedPage? {
         guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
+        var first: SharedPage?
+        var post: SharedPage?
         for match in detector.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
             guard let range = Range(match.range, in: text),
                   text[range].lowercased().hasPrefix("http"),
                   let url = match.url, let page = SharedPage(url) else { continue }
-            return page
+            if first == nil { first = page }
+            if let address = url.xAddress {
+                // Multiple post links are ambiguous. Let the person share the intended URL.
+                if let post, post.url.xAddress?.id != address.id { return nil }
+                post = page
+            }
         }
-        return nil
+        return post ?? first
     }
 }

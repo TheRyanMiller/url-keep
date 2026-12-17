@@ -353,12 +353,12 @@ struct ReaderView<Actions: View>: View {
     }
 }
 
-@Observable private final class ReadingProgress {
+@Observable final class ReadingProgress {
     var fraction = 0.0
 }
 
 // How far through the article the reader is. Only this line redraws while scrolling.
-private struct ProgressLine: View {
+struct ProgressLine: View {
     let progress: ReadingProgress
     let color: Color
 
@@ -424,7 +424,7 @@ private struct ArticlePhoto: View {
 
 // Decodes a photo no larger than the screen can show, so an original never sits in memory at
 // full size. The same picture serves the page and the full-screen viewer.
-private func downsample(_ data: Data, side: CGFloat) async -> UIImage? {
+func downsample(_ data: Data, side: CGFloat) async -> UIImage? {
     guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
         return nil
     }
@@ -435,7 +435,7 @@ private func downsample(_ data: Data, side: CGFloat) async -> UIImage? {
     return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { UIImage(cgImage: $0) }
 }
 
-private struct PhotoViewer: View {
+struct PhotoViewer: View {
     let image: UIImage
     let alt: String
     @Environment(\.dismiss) private var dismiss

@@ -65,7 +65,7 @@ final class ShareSave {
             guard let outbox = Outbox.shared else { throw KeepError.storage }
             let page = try await ShareInput.read(items)
             let client = KeepClient(origin: session.origin, captureBytes: session.instance.limits.capture_bytes)
-            let sites = page.html == nil ? await WKWebsiteDataStore.sites(for: session.libraryID) : nil
+            let sites = page.html == nil && page.url.xAddress == nil ? await WKWebsiteDataStore.sites(for: session.libraryID) : nil
             await send(page, session: session, outbox: outbox, client: client, sites: sites,
                        signIns: SiteSignIns(for: session.libraryID))
         } catch {
@@ -95,7 +95,7 @@ final class ShareSave {
             pulse.cancel()
             mark { $0.ended = !Task.isCancelled }
         }
-        if page.html == nil, let sites {
+        if page.html == nil, page.url.xAddress == nil, let sites {
             // Only the address came. Open it here, as a browser would, to send the page too: as
             // the reader the site knows, when they have signed in to it in the app.
             await signIns?.adopt(into: sites)

@@ -2,12 +2,12 @@ import SwiftUI
 import UIKit
 
 private enum Shelf: String, CaseIterable {
-    case all, reading, videos
+    case all, reading, videos, x
 
     // The marks the web library uses for the same tabs.
     var symbol: String? {
         switch self {
-        case .all: nil
+        case .all, .x: nil
         case .reading: "book"
         case .videos: "play.square"
         }
@@ -56,6 +56,8 @@ struct LibraryView: View {
                     if let entry = library.entries.first(where: { $0.id == id }) {
                         if entry.video, let video = entry.bookmark.video {
                             VideoView(library: library, entry: entry, video: video)
+                        } else if entry.x != nil {
+                            XReaderView(library: library, entry: entry) { menu(entry) }
                         } else {
                             ReaderView(library: library, entry: entry) { menu(entry) }
                                 .id(entry.readable?.id)
@@ -86,16 +88,19 @@ struct LibraryView: View {
         }
         .alert("Delete this save?", isPresented: .init(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                presenting: deleting) { entry in
-            Button("Delete", role: .destructive) {
-                Task {
-                    if await library.mutate({ try await library.api.remove(entry) }), path.last == entry.id {
-                        path.removeLast()
-                    }
-                }
+            let saves = entry.saves(in: library.entries)
+            Button(saves.count > 1 ? "Delete latest save" : "Delete", role: .destructive) { remove([entry]) }
+            if saves.count > 1 {
+                Button("Delete all \(saves.count) saves", role: .destructive) { remove(saves) }
             }
             Button("Cancel", role: .cancel) {}
         } message: { entry in
-            if entry.video { Text("“\(entry.title)” and its downloads will be removed.") }
+            if entry.x != nil {
+                Text(entry.saves(in: library.entries).count > 1 ?
+                     "This thread has several saved posts. You can keep the others or remove the entire thread." :
+                     "“\(entry.title)” and its downloaded copy will be removed.")
+            }
+            else if entry.video { Text("“\(entry.title)” and its downloads will be removed.") }
             else { Text("“\(entry.title)” and its saved copy, audio, and public link will be removed.") }
         }
         .confirmationDialog("Publish reader copy?", isPresented: .init(
@@ -115,12 +120,24 @@ struct LibraryView: View {
         }
     }
 
+    private func remove(_ entries: [Entry]) {
+        Task {
+            do {
+                for entry in entries { try await library.api.remove(entry) }
+            } catch { library.report(error) }
+            await library.refresh()
+            if let last = path.last, !library.entries.contains(where: { $0.id == last }) { path.removeLast() }
+        }
+    }
+
     private var content: some View {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = search.isEmpty ? library.entries : library.entries.filter { $0.matches(search) }
+        let matches = Entry.grouped(library.entries, search: search)
+        let xCount = matches.lazy.filter { $0.x != nil }.count
         let videos = matches.lazy.filter(\.video).count
         let shown = shelf == .all ? matches : matches.filter { entry in
-            if shelf == .reading { return !entry.video }
+            if shelf == .reading { return !entry.video && entry.x == nil }
+            if shelf == .x { return entry.x != nil }
             guard entry.video else { return false }
             let point = library.videos.point(entry.id)
             switch videoFilter {
@@ -160,10 +177,11 @@ struct LibraryView: View {
                     .overlay(RoundedRectangle(cornerRadius: style.radius).stroke(colors.muted))
                     .padding(.horizontal, 20).padding(.vertical, 6)
             }
-            HStack(spacing: 20) {
+            HStack(spacing: 13) {
                 tab(.all, matches.count)
-                tab(.reading, matches.count - videos)
+                tab(.reading, matches.count - videos - xCount)
                 tab(.videos, videos)
+                tab(.x, xCount)
                 Spacer(minLength: 0)
                 if shelf == .videos {
                     Menu {
@@ -188,7 +206,7 @@ struct LibraryView: View {
                 }
             } else if let problem = library.syncProblem, library.snapshot != nil {
                 HStack {
-                    Label("\(problem) · \(library.articles.count) downloaded", systemImage: "exclamationmark.circle")
+                    Label("\(problem) · \(library.articles.count + library.threads.count) downloaded", systemImage: "exclamationmark.circle")
                     if library.waiting > 0 {
                         Button("\(library.waiting) to send") { sheet = .waiting }.underline()
                     }
@@ -220,7 +238,8 @@ struct LibraryView: View {
                 List(shown) { entry in
                     HStack(spacing: 4) {
                         Button {
-                            if entry.video && entry.bookmark.video == nil { openURL(entry.bookmark.url) }
+                            if (entry.video && entry.bookmark.video == nil) ||
+                                (entry.x != nil && library.capabilities.x_threads != true) { openURL(entry.bookmark.url) }
                             else { path.append(entry.id) }
                         } label: {
                             LibraryRow(entry: entry, library: library)
@@ -261,20 +280,22 @@ struct LibraryView: View {
     private func tab(_ tab: Shelf, _ count: Int) -> some View {
         Button { shelf = tab } label: {
             HStack(spacing: 6) {
-                if let symbol = tab.symbol {
+                if tab == .x {
+                    XMark().frame(width: 17, height: 17)
+                } else if let symbol = tab.symbol {
                     Image(systemName: symbol).font(.system(size: 17, weight: tab == shelf ? .semibold : .regular))
                 } else {
                     Text(style == .press ? tab.rawValue.uppercased() : tab.rawValue)
                         .fontWeight(tab == shelf ? .semibold : .regular)
                 }
-                Text("\(count)").foregroundStyle(.secondary)
+                Text("\(count)").foregroundStyle(colors.muted)
             }
             .font(style == .classic ? .footnote.monospaced() : .footnote).lineLimit(1).minimumScaleFactor(0.7)
             .frame(minHeight: 46).foregroundStyle(tab == shelf ? colors.accent : colors.muted)
             .overlay(alignment: .bottom) {
                 if tab == shelf { Rectangle().fill(colors.accent).frame(height: style == .calm ? 3 : 2) }
             }
-        }.accessibilityLabel("\(tab.rawValue), \(count)").accessibilityAddTraits(tab == shelf ? .isSelected : [])
+        }.accessibilityLabel("\(tab == .x ? "X posts, threads and articles" : tab.rawValue), \(count)").accessibilityAddTraits(tab == shelf ? .isSelected : [])
     }
 
     @ViewBuilder private func empty(_ search: String) -> some View {
@@ -287,6 +308,17 @@ struct LibraryView: View {
             ContentUnavailableView("No matching videos", systemImage: "play.rectangle")
         } else if !search.isEmpty {
             ContentUnavailableView.search(text: search)
+        } else if shelf == .x {
+            ContentUnavailableView {
+                VStack(spacing: 18) {
+                    XMark().frame(width: 30, height: 30)
+                    Text("No X posts yet").font(.headline)
+                }
+            } description: {
+                Text("Share a post or Article from X. A post in the middle of a thread works too.")
+            } actions: {
+                Button("Add a link", systemImage: "plus") { sheet = .add }.buttonStyle(.bordered)
+            }
         } else {
             ContentUnavailableView {
                 Label(shelf == .videos ? "No videos yet" : "Nothing saved yet",
@@ -329,6 +361,13 @@ struct LibraryView: View {
         if entry.failed {
             Button("Retry reader", systemImage: "arrow.clockwise") {
                 Task { _ = await library.mutate { try await library.api.retry(entry) } }
+            }
+        }
+        if let id = entry.x?.copyID, !library.threads.contains(id) {
+            Button("Download", systemImage: "arrow.down.circle") {
+                Task {
+                    do { _ = try await library.thread(entry) } catch { library.report(error) }
+                }
             }
         }
         if let id = entry.readable?.id, !library.articles.contains(id) {
@@ -380,6 +419,25 @@ private struct LibraryRow: View {
     var body: some View {
         if entry.video {
             VideoRow(entry: entry, videos: library.videos)
+        } else if let x = entry.x {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                XMark().frame(width: 15, height: 15).foregroundStyle(.secondary)
+                    .alignmentGuide(.firstTextBaseline) { $0[.bottom] }.accessibilityLabel("X")
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(entry.title).font(.body.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
+                    HStack(spacing: 6) {
+                        if let handle = x.handle { Text("@\(handle)").truncationMode(.tail); Text("·") }
+                        Text(x.label).layoutPriority(1)
+                        if x.partial { Text("· partial") }
+                        if entry.pending { working("Getting posts") }
+                        if let id = x.copyID, library.threads.contains(id) {
+                            Image(systemName: "arrow.down.circle.fill").accessibilityLabel("Downloaded")
+                        }
+                        Spacer(minLength: 0)
+                        if let date = entry.savedDate { Text(date, format: .dateTime.month(.abbreviated).day()) }
+                    }.font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.85)
+                }
+            }.accessibilityElement(children: .combine)
         } else { articleRow }
     }
 

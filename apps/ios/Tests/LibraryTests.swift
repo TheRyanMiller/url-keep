@@ -927,3 +927,116 @@ final class LibraryTests: XCTestCase {
         }
     }
 }
+
+extension LibraryTests {
+    private func post(_ postID: String, title: String? = nil) -> Entry {
+        let x = XSummary(post_id: postID, title: "Native Article", handle: "answer", article: true,
+                         name: "Reader Test", status: "ready", words: 543, group_id: id, version: article,
+                         expires_at: Date.now.addingTimeInterval(86400).timeIntervalSince1970 * 1000, count: 2)
+        return Entry(bookmark: .init(id: UUID().uuidString, title: title ?? "X", url: URL(string: "https://x.com/answer/status/" + postID)!,
+                                     bucket: "reading", created_at: "2026-12-10T10:00:00.000Z", extraction_status: nil,
+                                     x: x, title_source: title != nil ? "user" : "client"), article: nil, narration: nil)
+    }
+
+    private var xCopy: String {
+        """
+        {"version":"\(article)","checked_at":1000,"earlier":false,"later":false,"branches":[],
+         "images":{"photo":"data:image/png;base64,YWJj"},"posts":[
+          {"id":"101","author_id":"10","name":"Reader Test","handle":"answer","published":"","parts":[],
+           "media":[],"sensitive":false,"preview":false,"parent":null,"headline":"Native Article",
+           "blocks":[{"kind":"heading","parts":[{"text":"First section"}]},
+                     {"kind":"list","parts":[{"text":"Detail","bold":true}]},
+                     {"kind":"code","parts":[{"text":"let t = 42"}]}]},
+          {"id":"102","author_id":"10","name":"Reader Test","handle":"answer","published":"",
+           "parent":"101","parts":[{"text":"First paragraph.\\n\\nNext paragraph."}],"media":[],
+           "sensitive":false,"preview":false}]}
+        """
+    }
+
+    func testXLibraryKeepsOriginalLinksOnRenameAcrossOneGroup() throws {
+        let head = post("101", title: "My choice")
+        let tail = post("102")
+        let rows = Entry.grouped([tail, entry, head])
+        XCTAssertEqual(rows.map(\.title), ["My choice", "Tides"])
+        XCTAssertEqual(rows[0].id, tail.id)
+        XCTAssertEqual(rows[0].bookmark.url, tail.bookmark.url)
+        XCTAssertEqual(rows[0].saves(in: [tail, entry, head]).map(\.id), [tail.id, head.id])
+        XCTAssertNil(rows[0].readable)
+        XCTAssertEqual(rows[0].x?.label, "Article · 3 min")
+        for query in ["reader test", "@answer", "101", "My choice"] {
+            XCTAssertEqual(Entry.grouped([tail, head], search: query).map(\.id), [tail.id])
+        }
+        var old = tail
+        old.bookmark.x = nil
+        old.bookmark.title = "Georgios on X: \"THE DAWN OF LIQUID SOFTWARE When writing and rewriting code…\""
+        XCTAssertEqual(old.title, "THE DAWN OF LIQUID SOFTWARE")
+        XCTAssertNotNil(old.x)
+        XCTAssertFalse(old.pending)
+        XCTAssertNil(old.x?.copyID)
+    }
+
+    func testXReaderKeepsExactSectionIDsAndRejectsWrongVersionOrAnchor() throws {
+        let data = Data(xCopy.utf8)
+        let x = try XCTUnwrap(post("102").x)
+        let copy = try XThread.decode(data, for: x)
+        XCTAssertEqual(copy.sections.map(\.id), ["101", "101:b0", "101:b1", "101:b2", "102", "102:p0", "102:p1"])
+        XCTAssertEqual(copy.posts.first?.blocks?.first?.title, "First section")
+        XCTAssertEqual(copy.posts.first?.blocks?[1].parts.first?.bold, true)
+        XCTAssertEqual(copy.image("photo"), Data("abc".utf8))
+        XCTAssertNil(XThread.link("javascript:alert()"))
+        XCTAssertNil(XThread.link("file:///private"))
+        XCTAssertNil(XThread.link("https://somebody@example.com"))
+        XCTAssertThrowsError(try XThread.decode(data, for: post("103").x!))
+        var other = x
+        other.version = UUID().uuidString
+        XCTAssertThrowsError(try XThread.decode(data, for: other))
+        other = x
+        other.expires_at = 1000
+        XCTAssertThrowsError(try XThread.decode(data, for: other))
+        XCTAssertThrowsError(try XThread.decode(Data(xCopy.replacingOccurrences(of: "\"parent\":\"101\"",
+                                        with: "\"parent\":\"104\"").utf8), for: x))
+    }
+
+    @MainActor
+    func testXDownloadOncePerGroupOfflineReopenRemovalAndSignOut() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let previous = UserDefaults.standard.string(forKey: "downloads")
+        defer { UserDefaults.standard.set(previous, forKey: "downloads") }
+        let head = post("101")
+        let tail = post("102")
+        let page = #"{"items":[\#(try json(tail)),\#(try json(head))],"next_cursor":null}"#
+        let server = try json(info).replacingOccurrences(of: #""narration":true"#, with: #""narration":true,"x_threads":true"#)
+        let rev = #"{"revision":1}"#
+        var requests = [URL]()
+        let api = api([server, rev, page, rev, xCopy, server, rev]) { request in
+            if request.url?.lastPathComponent == "x" { requests.append(request.url!) }
+        }
+        let library = Library(api.session, client: api.client, root: root, outbox: nil)
+        library.policy = .recent
+        await library.refresh()
+        await library.downloads?.value
+        XCTAssertNil(library.downloadError)
+        XCTAssertEqual(library.threads, [article])
+        XCTAssertEqual(requests.map(\.path), ["/api/bookmarks/\(tail.id)/x"])
+        XCTAssertEqual(requests.first?.query, "version=" + article)
+        library.rememberX("101:b2", in: tail)
+        await library.refresh()
+        let offline = Library(api.session, client: KeepClient(origin: origin) { _ in
+            throw URLError(.notConnectedToInternet)
+        }, root: root, outbox: nil)
+        await offline.refresh()
+        XCTAssertEqual(offline.threads, [article])
+        XCTAssertEqual(offline.xPlaces[head.id], "101:b2")
+        let local = try await offline.thread(head)
+        XCTAssertEqual(local.image("photo"), Data("abc".utf8))
+        XCTAssertEqual(local.posts.count, 2)
+        try await offline.files.install(.init(revision: 2, entries: [], capabilities: offline.capabilities))
+        let empty = try await offline.files.open()
+        XCTAssertTrue(empty.threads.isEmpty)
+        do { _ = try await offline.thread(head); XCTFail("Removed version") }
+        catch KeepError.changed {}
+        try await offline.close()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appending(path: api.session.libraryID.uuidString).path))
+    }
+}

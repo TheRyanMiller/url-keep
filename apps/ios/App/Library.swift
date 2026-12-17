@@ -22,6 +22,9 @@ final class Library {
     private(set) var syncProblem: String?
     private(set) var expired = false
     private(set) var articles = Set<String>()
+    private(set) var threads = Set<String>()
+    private(set) var xPlaces = [String: String]()
+    private var updatedThreads = Set<String>()
     private(set) var recordings = Set<String>()
     private(set) var photographed = Set<String>()
     private(set) var places = [String: ReadingPlace]()
@@ -29,7 +32,7 @@ final class Library {
     private var failedDownloads = Set<String>()
     private var downloadProblem: String?
     var downloadError: String? {
-        downloadProblem ?? (failedDownloads.isEmpty ? nil : "Some articles didn’t download.")
+        downloadProblem ?? (failedDownloads.isEmpty ? nil : "Some items didn’t download.")
     }
     var notice: String?
     var issue: String?
@@ -132,6 +135,8 @@ final class Library {
                 snapshot = local.snapshot
                 videos.open()
                 articles = local.articles
+                threads = local.threads
+                xPlaces = local.xPlaces
                 recordings = local.recordings
                 places = local.places
                 photographed = local.photographed
@@ -153,12 +158,25 @@ final class Library {
                     try await files.install(next)
                     guard !closed else { return }
                     guard before == shareChanges else { continue }
+                    // Refresh copies already kept, including ones outside the latest 20.
+                    let saved = Set(entries.compactMap { entry in
+                        entry.x?.copyID.map { threads.contains($0) || updatedThreads.contains($0) } == true ? entry.id : nil
+                    })
+                    let versions = Set(next.entries.compactMap { $0.x?.copyID })
+                    threads.formIntersection(versions)
+                    updatedThreads = Set(next.entries.filter { saved.contains($0.id) }.compactMap { $0.x?.copyID })
+                        .subtracting(threads)
+                    let xIDs = Set(next.entries.filter { $0.x != nil }.map(\.id))
+                    if !xPlaces.keys.allSatisfy(xIDs.contains) {
+                        xPlaces = xPlaces.filter { xIDs.contains($0.key) }
+                        try? await files.saveXPlaces(xPlaces)
+                    }
                     snapshot = next
                     let readable = Set(next.entries.compactMap { $0.readable?.id })
                     let audio = Set(next.entries.compactMap { $0.narration?.id })
                     articles.formIntersection(readable)
                     photographed.formIntersection(readable)
-                    failedDownloads.formIntersection(readable)
+                    failedDownloads.formIntersection(readable.union(versions))
                     recordings.formIntersection(audio)
                     let previousCount = places.count
                     places = places.filter { readable.contains($0.key) }
@@ -259,7 +277,7 @@ final class Library {
     // server is still reading, whose copy is the one to compare with. Latest first.
     private func due(in upgrades: PageUpgrades) -> [PageUpgrade] {
         upgrades.all().reversed().filter { upgrade in
-            guard upgrade.tried == nil, !unloaded.contains(upgrade.url), (upgrade.claimed ?? .distantPast) <= .now,
+            guard upgrade.url.xAddress == nil, upgrade.tried == nil, !unloaded.contains(upgrade.url), (upgrade.claimed ?? .distantPast) <= .now,
                   let entry = entry(for: upgrade) else { return false }
             return !entry.pending && !fetching.contains(entry.id)
         }
@@ -273,7 +291,7 @@ final class Library {
     // True when the article was saved whole. The library shows it at once, not after the others.
     @discardableResult
     private func run(_ upgrade: PageUpgrade, in upgrades: PageUpgrades) async -> Bool {
-        guard let entry = entry(for: upgrade) else { return false }
+        guard upgrade.url.xAddress == nil, let entry = entry(for: upgrade), entry.x == nil else { return false }
         fetching.insert(entry.id)
         defer { fetching.remove(entry.id) }
         guard let (copy, whole) = await finish(upgrade, in: upgrades), !Task.isCancelled, !closed else { return false }
@@ -515,6 +533,32 @@ final class Library {
         return data
     }
 
+    func thread(_ entry: Entry) async throws -> XThread {
+        let (copy, stored) = try await files.thread(entry, api: api)
+        guard !closed, entries.contains(where: { $0.id == entry.id && $0.x?.copyID == copy.version }) else {
+            throw CancellationError()
+        }
+        if stored {
+            threads.insert(copy.version)
+            updatedThreads.remove(copy.version)
+            failedDownloads.remove(copy.version)
+        } else {
+            threads.remove(copy.version)
+            downloadProblem = "Couldn’t store this X copy. Check the available space on this device."
+        }
+        return copy
+    }
+
+    func rememberX(_ position: String?, in entry: Entry) {
+        guard !closed, let key = entry.x?.key else { return }
+        var changed = false
+        for save in entries where save.x?.key == key && xPlaces[save.id] != position {
+            xPlaces[save.id] = position
+            changed = true
+        }
+        if changed { Task { try? await files.saveXPlaces(xPlaces) } }
+    }
+
     private func download(retry: Bool) {
         downloads?.cancel()
         downloads = nil
@@ -522,20 +566,28 @@ final class Library {
             failedDownloads.removeAll()
             downloadProblem = nil
         }
-        guard policy != .opened, syncProblem == nil, downloadProblem == nil, !closed else { return }
-        let targets = entries.lazy.filter { $0.readable != nil }.prefix(policy == .recent ? 20 : Int.max)
-        let missing = Array(targets.filter {
-            let id = $0.readable!.id
-            return !(self.articles.contains(id) && self.photographed.contains(id)) && !self.failedDownloads.contains(id)
-        })
+        guard syncProblem == nil, downloadProblem == nil, !closed else { return }
+        let limit = policy == .opened ? 0 : policy == .recent ? 20 : Int.max
+        var unique = Set<String>()
+        let missing = entries.filter { entry in
+            guard let id = entry.downloadID, unique.insert(id).inserted,
+                  unique.count <= limit || updatedThreads.contains(id), !failedDownloads.contains(id) else { return false }
+            if entry.x != nil { return !threads.contains(id) }
+            return !(articles.contains(id) && photographed.contains(id))
+        }
         guard !missing.isEmpty else { return }
         downloads = Task {
             defer { if !Task.isCancelled { downloads = nil } }
             var photos = true
             for entry in missing {
-                guard let id = entry.readable?.id else { continue }
+                guard let id = entry.downloadID else { continue }
                 do {
                     try Task.checkCancellation()
+                    if entry.x != nil {
+                        _ = try await thread(entry)
+                        if downloadProblem != nil { break }
+                        continue
+                    }
                     let data = try await body(id)
                     if downloadProblem != nil { break }
                     guard photos, !photographed.contains(id) else { continue }
@@ -674,11 +726,14 @@ final class Library {
     }
 
     func clearDownloads() async {
+        updatedThreads.removeAll()
         policy = .opened
         player.stop()
         do {
             try await files.clearDownloads()
             articles.removeAll()
+            threads.removeAll()
+            updatedThreads.removeAll()
             recordings.removeAll()
             photographed.removeAll()
         } catch { report(error) }

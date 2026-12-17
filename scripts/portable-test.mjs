@@ -104,6 +104,7 @@ try {
       "apps/ios/Shared/KeepClient.swift",
       "apps/ios/Shared/Outbox.swift",
       "apps/ios/App/LibraryAPI.swift",
+      "apps/ios/App/XThread.swift",
       "apps/ios/App/LibraryFiles.swift",
       "apps/ios/App/VideoLibrary.swift",
       "scripts/ClientSmoke.swift",

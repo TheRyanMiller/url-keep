@@ -4,6 +4,7 @@ struct Instance: Codable {
     struct Capabilities: Codable, Equatable {
         let narration: Bool
         let public_sharing: Bool
+        var x_threads: Bool? = nil
     }
     let capabilities: Capabilities
     struct Limits: Codable { let capture_bytes: Int }
@@ -27,6 +28,18 @@ struct Session: Codable {
 }
 
 extension URL {
+    // Same post identities as shared/x.ts. Keep the exact URL for Open original.
+    var xAddress: (id: String, handle: String?, article: Bool)? {
+        guard let scheme = scheme?.lowercased(), ["http", "https"].contains(scheme),
+              user == nil, password == nil, port == nil || port == (scheme == "https" ? 443 : 80),
+              host?.lowercased().wholeMatch(of: #/(?:(?:www|mobile|m)\.)?(?:x\.com|twitter\.com|fxtwitter\.com|fixupx\.com)/#) != nil,
+              let match = path(percentEncoded: true).wholeMatch(of:
+                #/(?i)\/(?:([a-z0-9_]{1,15})\/(?:status|article)|i\/web\/status)\/([1-9][0-9]{0,19})(?:\/(?:photo|video)\/[1-9][0-9]?)?\/?/#)
+        else { return nil }
+        let handle = match.1.map(String.init)
+        return (String(match.2), handle?.lowercased() == "i" ? nil : handle, path.lowercased().contains("/article/"))
+    }
+
     // The native share and the address after a publisher sign-in can differ
     // by this one attribution tag. Never strip an article selector or gift link.
     var articleAddress: URL {
@@ -51,7 +64,7 @@ struct SharedPage {
         self.url = url
         let clean = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         self.title = (1...300).contains(clean.utf16.count) ? clean : nil
-        self.html = html.flatMap { (1...Self.maxBytes).contains($0.utf8.count) ? $0 : nil }
+        self.html = url.xAddress == nil ? html.flatMap { (1...Self.maxBytes).contains($0.utf8.count) ? $0 : nil } : nil
     }
 }
 

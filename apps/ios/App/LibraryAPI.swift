@@ -9,7 +9,7 @@ struct Entry: Codable, Identifiable {
 
     struct Bookmark: Codable {
         let id: String
-        let title: String
+        var title: String
         let url: URL
         let bucket: String
         let created_at: String
@@ -19,6 +19,9 @@ struct Entry: Codable, Identifiable {
         var site_name: String? = nil
         var image_url: String? = nil
         var video: Video? = nil
+        var x: XSummary? = nil
+        var title_source: String? = nil
+        var updated_at: String? = nil
     }
 
     struct Article: Codable {
@@ -43,7 +46,10 @@ struct Entry: Codable, Identifiable {
     let narration: Recording?
 
     var id: String { bookmark.id }
-    var title: String { bookmark.title.isEmpty ? domain : bookmark.title }
+    var title: String {
+        if let x, bookmark.title_source != "user" { return x.title }
+        return bookmark.title.isEmpty ? domain : bookmark.title
+    }
     var domain: String {
         let host = bookmark.url.host ?? bookmark.url.absoluteString
         return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
@@ -54,8 +60,8 @@ struct Entry: Codable, Identifiable {
         return (try? format.parse(bookmark.created_at)) ?? (try? Date(bookmark.created_at, strategy: .iso8601))
     }
     var video: Bool { bookmark.bucket == "videos" }
-    var pending: Bool { bookmark.extraction_status == "pending" }
-    var failed: Bool { bookmark.extraction_status == "failed" }
+    var pending: Bool { bookmark.extraction_status == "pending" || x?.status == "loading" }
+    var failed: Bool { bookmark.extraction_status == "failed" && x == nil }
     var shared: Bool { bookmark.share_url != nil }
     var preview: Bool { readable?.preview == true }
     var minutes: Int { max(1, Int(ceil(Double(article?.word_count ?? 0) / 230))) }
@@ -64,6 +70,8 @@ struct Entry: Codable, Identifiable {
         query.isEmpty || title.localizedStandardContains(query) ||
             bookmark.url.absoluteString.localizedStandardContains(query) ||
             bookmark.site_name?.localizedStandardContains(query) == true ||
+            x?.name?.localizedStandardContains(query) == true ||
+            x?.handle.map { ("@" + $0).localizedStandardContains(query) } == true ||
             article?.author?.localizedStandardContains(query) == true
     }
 }
@@ -119,6 +127,7 @@ struct LibraryAPI {
             guard page.items.count <= 100 else { throw KeepError.incompatible }
             for entry in page.items {
                 guard UUID(uuidString: entry.id) != nil, SharedPage(entry.bookmark.url) != nil,
+                      entry.bookmark.x.map({ $0.valid && entry.bookmark.url.xAddress != nil && entry.readable == nil }) ?? true,
                       entry.article.map({ UUID(uuidString: $0.id) != nil }) ?? true,
                       entry.narration.map({ UUID(uuidString: $0.id) != nil && $0.article_id == entry.readable?.id }) ?? true
                 else { throw KeepError.incompatible }

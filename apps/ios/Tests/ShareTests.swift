@@ -1527,3 +1527,31 @@ extension ShareTests {
         try await library.close()
     }
 }
+
+extension ShareTests {
+    @MainActor
+    func testXStatusAndArticleSharedAsLinksWithoutWebViewOrHTML() async throws {
+        for value in ["https://www.twitter.com/test/status/123/photo/1?s=23",
+                      "https://x.com/i/web/status/123", "https://x.com/Author/article/123",
+                      "https://mobile.x.com/i/article/123", "https://fxtwitter.com/a/status/123"] {
+            let url = try XCTUnwrap(URL(string: value))
+            XCTAssertEqual(url.xAddress?.id, "123")
+            XCTAssertNil(SharedPage(url, html: "Signed-in timeline")?.html)
+        }
+        for value in ["https://x.com.example.com/a/status/123", "https://x.com/a", "https://x.com/home",
+                      "https://x.com/a/status/1/likes", "https://x.com/i/article/not-a-post"] {
+            XCTAssertNil(URL(string: value)?.xAddress)
+        }
+        let url = try XCTUnwrap(URL(string: "https://x.com/author/article/123"))
+        let post = try XCTUnwrap(ShareInput.fromText("Read https://example.org/essay · \(url)"))
+        XCTAssertEqual(post.url, url)
+        XCTAssertNil(ShareInput.fromText("\(url) and https://x.com/a/status/2"))
+        let outbox = Outbox(folder: .temporaryDirectory.appending(path: UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: outbox.folder) }
+        let result = await share(post, [response("link_saved")], outbox: outbox)
+        XCTAssertTrue(result.closed)
+        XCTAssertEqual(result.requests.map { $0.url!.path }, ["/api/bookmarks"])
+        XCTAssertNil(result.save.capture)
+        XCTAssertNil(outbox.upgrades(for: session).get(url))
+    }
+}

@@ -34,6 +34,9 @@ actor LibraryFiles {
     private let manager = FileManager.default
     private var closed = false
     private var allowed = Set<String>()
+    private var threadExpiry = [String: Double]()
+    private var threadTasks = [String: Task<Data, Error>]()
+    private var generation = 0
 
     init(id: UUID, root: URL = LibraryFiles.root) {
         directory = root.appending(path: id.uuidString, directoryHint: .isDirectory)
@@ -42,6 +45,8 @@ actor LibraryFiles {
     struct Local {
         let snapshot: LibrarySnapshot?
         let articles: Set<String>
+        let threads: Set<String>
+        let xPlaces: [String: String]
         let recordings: Set<String>
         let places: [String: ReadingPlace]
         // Articles whose photos have all been fetched or tried.
@@ -60,10 +65,14 @@ actor LibraryFiles {
         let places = read([String: ReadingPlace].self, "places") ?? [:]
         let files = try contents()
         if let snapshot { allow(snapshot) }
+        try pruneThreads(files)
+        let xPlaces = read([String: String].self, "x-places") ?? [:]
         let photographed = (files["photos"] ?? []).filter {
             manager.fileExists(atPath: directory.appending(path: $0 + ".photos/complete").path)
         }
-        return Local(snapshot: snapshot, articles: files["html"] ?? [], recordings: files["mp3"] ?? [],
+        return Local(snapshot: snapshot, articles: files["html"] ?? [],
+                     threads: (files["xread"] ?? []).intersection(threadExpiry.keys), xPlaces: xPlaces,
+                     recordings: files["mp3"] ?? [],
                      places: places, photographed: photographed)
     }
 
@@ -83,6 +92,20 @@ actor LibraryFiles {
     private func allow(_ snapshot: LibrarySnapshot) {
         allowed = Set(snapshot.entries.compactMap { $0.readable?.id })
         allowed.formUnion(snapshot.entries.compactMap { $0.narration?.id })
+        threadExpiry = [:]
+        if snapshot.capabilities.x_threads == true {
+            for entry in snapshot.entries {
+                guard let x = entry.x, let id = x.copyID, let expiry = x.expires_at, x.valid else { continue }
+                threadExpiry[id] = expiry
+            }
+        }
+        for (id, task) in threadTasks where threadExpiry[id] == nil { task.cancel() }
+    }
+
+    private func pruneThreads(_ files: [String: Set<String>]) throws {
+        for id in (files["xread"] ?? []).subtracting(threadExpiry.keys) {
+            try manager.removeItem(at: directory.appending(path: id + ".xread"))
+        }
     }
 
     func saveIndex(_ snapshot: LibrarySnapshot) throws {
@@ -92,7 +115,9 @@ actor LibraryFiles {
     func install(_ snapshot: LibrarySnapshot) throws {
         try saveIndex(snapshot)
         allow(snapshot)
-        for (ext, names) in try contents() where ["html", "mp3", "time", "photos"].contains(ext) {
+        let files = try contents()
+        try pruneThreads(files)
+        for (ext, names) in files where ["html", "mp3", "time", "photos"].contains(ext) {
             for name in names.subtracting(allowed) {
                 try manager.removeItem(at: directory.appending(path: name + "." + ext))
             }
@@ -106,6 +131,45 @@ actor LibraryFiles {
 
     func savePlaces(_ places: [String: ReadingPlace]) throws {
         try write(JSONEncoder().encode(places), "places")
+    }
+
+    func saveXPlaces(_ places: [String: String]) throws {
+        try write(JSONEncoder().encode(places), "x-places")
+    }
+
+    private func validThread(_ version: String) -> Bool {
+        !closed && (threadExpiry[version] ?? 0) > Date.now.timeIntervalSince1970 * 1000
+    }
+
+    // The posts and their inline images live in a single, atomic file. The
+    // foreground reader and the download queue can share its network request.
+    func thread(_ entry: Entry, api: LibraryAPI) async throws -> (XThread, stored: Bool) {
+        guard let x = entry.x, let version = x.copyID, validThread(version) else { throw KeepError.changed }
+        let name = version + ".xread"
+        let file = directory.appending(path: name)
+        if let data = try? Data(contentsOf: file), let copy = try? XThread.decode(data, for: x) {
+            return (copy, true)
+        }
+        let started = generation
+        let task: Task<Data, Error>
+        if let existing = threadTasks[version] { task = existing }
+        else {
+            task = Task { try await api.xThread(entry, version: version) }
+            threadTasks[version] = task
+        }
+        defer { if generation == started { threadTasks[version] = nil } }
+        let data = try await task.value
+        try Task.checkCancellation()
+        guard generation == started, validThread(version) else { throw CancellationError() }
+        let copy = try XThread.decode(data, for: x)
+        do { try write(data, name) } catch { return (copy, false) }
+        return (copy, true)
+    }
+
+    private func stopThreads() {
+        generation += 1
+        for task in threadTasks.values { task.cancel() }
+        threadTasks.removeAll()
     }
 
     func article(_ id: String) -> Data? {
@@ -185,14 +249,16 @@ actor LibraryFiles {
 
     func clearDownloads() throws {
         guard !closed else { return }
+        stopThreads()
         for file in try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            where ["html", "mp3", "photos"].contains(file.pathExtension) {
+            where ["html", "mp3", "photos", "xread"].contains(file.pathExtension) {
             try manager.removeItem(at: file)
         }
     }
 
     func close() throws {
         closed = true
+        stopThreads()
         if manager.fileExists(atPath: directory.path) { try manager.removeItem(at: directory) }
     }
 }
