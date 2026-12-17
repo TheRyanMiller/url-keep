@@ -2,54 +2,167 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <meta name="color-scheme" content="light dark" />
     <title>url-keep</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
-  <body>
+  <body class="booting">
+    <!-- The web app's icons (Lucide, ISC license), drawn here because the panel has no React. -->
+    <svg hidden>
+      <symbol id="i-settings" viewBox="0 0 24 24">
+        <path
+          d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"
+        />
+        <circle cx="12" cy="12" r="3" />
+      </symbol>
+      <symbol id="i-back" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7M19 12H5" /></symbol>
+      <symbol id="i-out" viewBox="0 0 24 24"><path d="M7 7h10v10M7 17 17 7" /></symbol>
+      <symbol id="i-update" viewBox="0 0 24 24">
+        <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5" />
+        <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5" />
+      </symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24">
+        <path d="M10 11v6M14 11v6M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M3 6h18" />
+        <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+      </symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12" /></symbol>
+      <symbol id="i-info" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="10" />
+        <path d="M12 16v-4M12 8h.01" />
+      </symbol>
+    </svg>
     <header>
       <a class="home" id="home" target="_blank" rel="noopener noreferrer">
-        <img src="./url-keep-logo.svg" alt="URL Keep" width="444" height="100" />
+        <span class="logo" role="img" aria-label="URL Keep"></span>
+        <svg class="icon" aria-hidden="true"><use href="#i-out" /></svg>
+        <span class="visually-hidden">open your reading list</span>
       </a>
-      <button class="text" id="settings-toggle" aria-expanded="false">settings</button>
+      <button class="icon-button" id="settings-toggle" type="button" aria-label="settings" title="Settings">
+        <svg class="icon when-closed" aria-hidden="true"><use href="#i-settings" /></svg>
+        <svg class="icon when-open" aria-hidden="true"><use href="#i-back" /></svg>
+      </button>
     </header>
     <main>
       <form hidden id="connect">
-        <label
-          >server URL<input type="url" required id="server" placeholder="https://keep.example.com"
-        /></label>
-        <button>connect</button>
+        <label class="field">
+          <span>server</span>
+          <input type="url" required id="server" placeholder="https://keep.example.com" />
+        </label>
+        <button class="button">connect</button>
       </form>
       <form hidden id="login">
-        <strong id="destination"></strong>
-        <p>Saving sends the loaded page, including personalized text, to this server.</p>
-        <button type="button" class="text" id="change">change server</button>
-        <label>email<input required id="email" type="email" autocomplete="email" /></label>
-        <label
-          >password<input required id="password" type="password" autocomplete="current-password"
-        /></label>
-        <button type="submit" id="sign-in">sign in</button>
-      </form>
-      <section id="page">
-        <div id="domain"></div>
-        <button disabled id="save">checking…</button>
         <div class="row">
-          <a id="open-app" target="_blank" rel="noopener noreferrer">reading list ↗</a>
-          <button class="text" hidden id="remove">remove</button>
+          <strong class="clip" id="destination"></strong>
+          <button type="button" class="text-action" id="change">change</button>
         </div>
+        <p class="muted">Saving sends the loaded page, including personalized text, to this server.</p>
+        <label class="field">
+          <span>email</span>
+          <input required id="email" type="email" autocomplete="email" />
+        </label>
+        <label class="field">
+          <span>password</span>
+          <input required id="password" type="password" autocomplete="current-password" />
+        </label>
+        <button class="button" type="submit" id="sign-in">sign in</button>
+      </form>
+      <section id="page" data-state="checking">
+        <div class="item">
+          <div class="item-title clip" id="title"></div>
+          <div class="item-meta">
+            <span class="clip" id="host"></span>
+            <span class="clip" id="note" role="alert"></span>
+            <span class="info-tip" id="note-tip" hidden>
+              <button
+                type="button"
+                class="info-tip-trigger"
+                aria-label="what happened"
+                aria-describedby="note-detail"
+                aria-expanded="false"
+              >
+                <svg class="icon" aria-hidden="true"><use href="#i-info" /></svg>
+              </button>
+              <span class="info-tip-bubble" role="tooltip" hidden>
+                <span class="info-tip-text" id="note-detail"></span>
+              </span>
+            </span>
+            <span class="item-actions">
+              <button
+                class="icon-button"
+                id="update"
+                type="button"
+                aria-label="save this page again"
+                title="Save this page again"
+                hidden
+              >
+                <svg class="icon" aria-hidden="true"><use href="#i-update" /></svg>
+              </button>
+              <button class="icon-button" id="remove" type="button" aria-label="remove" title="Remove" hidden>
+                <svg class="icon when-closed" aria-hidden="true"><use href="#i-trash" /></svg>
+                <svg class="icon when-open" aria-hidden="true"><use href="#i-x" /></svg>
+              </button>
+            </span>
+          </div>
+        </div>
+        <button class="bar" id="save" type="button" disabled>
+          <span class="bar-band"></span>
+          <span class="bar-ok"></span>
+          <span class="bar-name" id="save-name">checking</span>
+          <span class="spinner" aria-hidden="true"></span>
+          <svg class="icon bar-check" aria-hidden="true" viewBox="0 0 24 24">
+            <path pathLength="1" d="M4.5 12.5 9.5 17.5 19.5 6.5" />
+          </svg>
+        </button>
+        <p class="visually-hidden" role="status" id="status"></p>
       </section>
       <section hidden id="review">
-        <strong>review new copy</strong>
-        <p id="length"></p>
+        <div>
+          <strong>review new copy</strong>
+          <p class="muted" id="length"></p>
+        </div>
         <div id="preview" tabindex="0"></div>
-        <p>Replacing removes any public link and audio.</p>
-        <button id="keep">keep original</button>
-        <button class="text" id="replace">replace saved copy</button>
+        <p class="muted">Replacing removes any public link and audio.</p>
+        <div class="pair">
+          <button class="button" type="button" id="keep">keep original</button>
+          <button class="button button-secondary" type="button" id="replace">replace</button>
+        </div>
       </section>
       <section hidden id="settings">
-        <strong id="account"></strong>
-        <label class="row">one-click save<input id="quick-save" type="checkbox" /></label>
-        <p>Save the current page as soon as you open URL Keep.</p>
-        <button class="text" id="sign-out">sign out</button>
+        <div class="row">
+          <span>
+            <label for="quick-save">one-click save</label>
+            <span class="info-tip">
+              <button
+                type="button"
+                class="info-tip-trigger"
+                aria-label="about one-click save"
+                aria-describedby="quick-save-detail"
+                aria-expanded="false"
+              >
+                <svg class="icon" aria-hidden="true"><use href="#i-info" /></svg>
+              </button>
+              <span class="info-tip-bubble" role="tooltip" hidden>
+                <span class="info-tip-text" id="quick-save-detail"
+                  >Opening URL Keep saves the page.</span
+                >
+              </span>
+            </span>
+          </span>
+          <input
+            class="switch"
+            id="quick-save"
+            type="checkbox"
+            role="switch"
+            aria-describedby="quick-save-detail"
+          />
+        </div>
+        <div class="account" id="account" hidden>
+          <div>
+            <span class="clip" id="email-address"></span>
+            <span class="muted clip" id="account-server"></span>
+          </div>
+          <button class="text-action" type="button" id="sign-out">sign out</button>
+        </div>
       </section>
       <div role="alert" id="error"></div>
     </main>

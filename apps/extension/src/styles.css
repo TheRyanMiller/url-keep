@@ -1,31 +1,757 @@
-* { box-sizing: border-box; }
+/* The save panel. It opens for a second or two, so it shows one thing: the page, and
+   whether it is in the reading list. */
+
+/* ── Tokens ─────────────────────────────────────────────────────────────── */
+
+/* The web app's classic style in its graphite palette, from apps/web/src/styles.css.
+   styles.test.ts fails when a value here drifts from that file. The panel cannot read
+   the appearance chosen in the web app, so it follows the system's light or dark. */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#fafaf9, #24262b);
+  --fg: light-dark(#252930, #f1f2f4);
+  --muted: light-dark(#63666d, #b0b3bb);
+  --accent: light-dark(#363d47, #c2c8d2);
+  --border: color-mix(in srgb, var(--fg) 37%, var(--bg));
+  --subtle-border: color-mix(in srgb, var(--fg) 15%, var(--bg));
+  --control-border: color-mix(in srgb, var(--fg) 55%, var(--bg));
+  --hover: color-mix(in srgb, var(--fg) 5%, transparent);
+  --pressed: color-mix(in srgb, var(--fg) 10%, transparent);
+  --danger: light-dark(#a92d20, #ffafa5);
+  --danger-fill: #b43125;
+  --danger-fill-hover: #902117;
+  --accent-hover: color-mix(in srgb, var(--accent) 80%, light-dark(#000000, #ffffff));
+  --accent-pressed: color-mix(in srgb, var(--accent) 65%, light-dark(#000000, #ffffff));
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --control: 40px;
+  --control-sm: 32px;
+  --fast: 120ms;
+  --base: 180ms;
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+
+  /* The panel's own: a save the server has confirmed. Nothing else is green. */
+  --ok: light-dark(#1f7a3d, #67d58c);
+
+  color: var(--fg);
+  background: var(--bg);
+}
+
+/* ── Base ───────────────────────────────────────────────────────────────── */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+/* Chrome gives an extension page's body its own typeface and size; name ours here. */
 body {
   width: 324px;
   margin: 0;
-  padding: 16px 20px;
-  color: #111;
-  background: white;
-  font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  padding: 12px 20px 20px;
+  font-family: var(--mono);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+}
+
+::selection {
+  background: var(--fg);
+  color: var(--bg);
+}
+
+a,
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+a {
+  text-decoration: none;
+}
+
+button {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  cursor: pointer;
+}
+
+p {
+  margin: 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+:focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
+}
+
+.visually-hidden {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.muted {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+
+.clip {
+  overflow: hidden;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.spinner {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 700ms linear infinite;
+}
+
+/* ── Header ─────────────────────────────────────────────────────────────── */
+
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+/* The mark is the way to the reading list. */
+.home {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: var(--control-sm);
+  color: var(--muted);
+  transition: color var(--fast);
+}
+
+.logo {
+  width: 116px;
+  aspect-ratio: 444 / 100;
+  background: var(--fg);
+  mask: url("./url-keep-logo.svg") center / contain no-repeat;
+}
+
+.home .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.home:not([href]) > :not(.logo) {
+  display: none;
+}
+
+.icon-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-sm);
+  height: var(--control-sm);
+  color: var(--muted);
+  transition:
+    background-color var(--fast),
+    color var(--fast);
+}
+
+.icon-button:disabled {
+  cursor: default;
+}
+
+.icon-button:not(:disabled):active {
+  background: var(--pressed);
+  color: var(--fg);
+}
+
+/* Glyphs line up with the edge of the text, not their own padding. */
+header .icon-button {
+  margin-right: -8px;
+}
+
+#settings-toggle:not([data-open]) .when-open,
+#settings-toggle[data-open] .when-closed,
+#page:not([data-state="confirm"]) #remove .when-open,
+#page[data-state="confirm"] #remove .when-closed {
+  display: none;
+}
+
+/* ── Views ──────────────────────────────────────────────────────────────── */
+
+main,
+form,
+section {
+  display: grid;
+  /* A long title is clipped, not allowed to widen the panel. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+main {
+  padding-top: 14px;
+}
+
+/* The panel opens at the size of its usual view, and fills in once it knows which to show.
+   What it shows first is simply there: the bar does not fade into its first state. */
+.booting main {
+  visibility: hidden;
+}
+
+.booting :is(.bar, .bar-name, .bar .spinner) {
+  transition: none;
+}
+
+/* ── The page ───────────────────────────────────────────────────────────── */
+
+/* The page as a row of the reading list: its title, then where it is from. The row's own
+   actions sit at the end of the second line, which is as tall with them as without. */
+.item-title {
+  min-height: 20px;
+  font-weight: 500;
+}
+
+.item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+#note {
+  color: var(--fg);
+}
+
+#note[data-danger] {
+  color: var(--danger);
+}
+
+#note:empty {
+  display: none;
+}
+
+.item-actions {
+  display: flex;
+  margin: 0 -6px 0 auto;
+}
+
+.item-actions .icon-button {
+  width: 28px;
+  height: 28px;
+  animation: fade-in var(--fast) linear;
+}
+
+#page[data-state="confirm"] #remove {
+  color: var(--fg);
+}
+
+/* ── The bar ────────────────────────────────────────────────────────────── */
+
+/* One box for the whole life of a save. It is a button while there is something to
+   press, and the confirmation once there is not. */
+.bar {
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  width: 100%;
+  height: var(--control);
+  background: var(--accent);
+  color: var(--bg);
+  font-weight: 500;
+  user-select: none;
+  transition:
+    background-color var(--fast),
+    box-shadow var(--fast),
+    color var(--fast);
+}
+
+.bar > * {
+  grid-area: 1 / 1;
+}
+
+.bar:disabled {
+  cursor: default;
+}
+
+.bar:not(:disabled):active {
+  background: var(--accent-pressed);
+}
+
+.bar-band,
+.bar-ok {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transform-origin: left;
+  pointer-events: none;
+}
+
+/* Progress: a lighter band that advances quickly, then waits for the server. When the
+   wait ends it holds its place and fades, instead of snapping back. */
+.bar-band {
+  background: var(--bg);
+  transform: scaleX(0);
+  transition:
+    opacity 160ms linear,
+    transform 0s linear 160ms;
+}
+
+.bar-ok {
+  background: var(--ok);
+  transition: opacity var(--fast) linear;
+}
+
+.bar-name,
+.bar .spinner,
+.bar-check {
+  position: relative;
+  transition: opacity var(--fast) linear;
+}
+
+.bar .spinner,
+.bar-check {
+  opacity: 0;
+}
+
+.bar-check {
+  width: 22px;
+  height: 22px;
+  stroke-width: 2.25;
+}
+
+/* One dash as long as the path, so it can be drawn from its start. */
+.bar-check path {
+  stroke-dasharray: 1;
+}
+
+/* Only an action is spelled out. Work and its result are drawn, and named for screen readers. */
+#page:is([data-state="checking"], [data-state="working"], [data-state="saved"], [data-state="removing"])
+  .bar-name {
+  opacity: 0;
+}
+
+/* Nothing to press: an empty outline. */
+#page:is([data-state="checking"], [data-state="blocked"]) .bar {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--subtle-border);
+  color: var(--muted);
+}
+
+/* The lookup is usually over before a spinner would help. */
+#page[data-state="checking"] .bar .spinner {
+  opacity: 1;
+  animation:
+    spin 700ms linear infinite,
+    fade-in var(--base) linear 400ms backwards;
+}
+
+#page:is([data-state="working"], [data-state="removing"]) .bar .spinner {
+  opacity: 1;
+}
+
+#page[data-state="working"] .bar-band {
+  opacity: 0.18;
+  transform: scaleX(0.92);
+  transition:
+    transform 9s cubic-bezier(0.08, 0.6, 0.1, 1),
+    opacity 0s;
+}
+
+#page[data-state="saved"] .bar-ok {
+  opacity: 1;
+  transition: none;
+}
+
+#page[data-state="saved"] .bar-check {
+  opacity: 1;
+}
+
+/* A save that just finished: green crosses the bar, then the check is drawn. A page that
+   was already saved arrives green, with no show. */
+#page[data-state="saved"][data-animate] .bar-ok {
+  animation: wipe 360ms var(--ease-out);
+}
+
+#page[data-state="saved"][data-animate] .bar-check path {
+  animation: draw 280ms var(--ease-out) 200ms backwards;
+}
+
+#page:is([data-state="confirm"], [data-state="removing"]) .bar {
+  background: var(--danger-fill);
+  color: #ffffff;
+}
+
+#page[data-state="confirm"] .bar:active {
+  background: var(--danger-fill-hover);
+}
+
+/* ── Forms ──────────────────────────────────────────────────────────────── */
+
+.field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+input:not([type="checkbox"]) {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control);
+  margin: 0;
+  padding: 0 12px;
+  border: 1px solid var(--control-border);
+  border-radius: 0;
+  background-color: var(--bg);
+  color: var(--fg);
+  font-size: var(--text-sm);
+  appearance: none;
+  transition: border-color var(--fast);
+}
+
+::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+input:focus-visible {
+  border-color: var(--fg);
+  outline-offset: -1px;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--control);
+  padding: 0 16px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--bg);
+  font-weight: 500;
+  white-space: nowrap;
+  user-select: none;
+  transition:
+    background-color var(--fast),
+    border-color var(--fast);
+}
+
+.button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.button:not(:disabled):active {
+  border-color: var(--accent-pressed);
+  background: var(--accent-pressed);
+}
+
+.button-secondary {
+  border-color: var(--control-border);
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.button-secondary:not(:disabled):active {
+  border-color: var(--fg);
+  background: var(--pressed);
+}
+
+/* An action that reads as text. Always underlined so it looks operable. */
+.text-action {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-sm);
+  font-size: var(--text-xs);
+  text-decoration: underline;
+  text-decoration-color: var(--muted);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+  transition: text-decoration-color var(--fast);
+}
+
+.text-action:not(:disabled):active {
+  opacity: 0.6;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: var(--control-sm);
+}
+
+.row > :first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+/* A form's complaint has its line before there is one, so the panel keeps its height. */
+#error {
+  color: var(--danger);
+  font-size: var(--text-xs);
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
-header, .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-header { border-bottom: 1px solid; padding-bottom: 12px; margin-bottom: 18px; }
-.home { display: flex; align-items: center; min-height: 36px; }
-.home img { width: 130px; height: auto; }
-main, form, section, label { display: grid; gap: 12px; }
-label { gap: 6px; }
-button, input { font: inherit; padding: 0 10px; min-height: 38px; border: 1px solid #ccc; border-radius: 0; }
-input[type="checkbox"] { min-height: 0; width: 17px; height: 17px; accent-color: #111; }
-button, a { cursor: pointer; color: inherit; text-decoration: none; }
-button { color: white; background: #111; border-color: #111; }
-button:hover { background: #333; }
-button:disabled { cursor: default; }
-.text, a { font-size: 12px; color: #555; }
-.text { background: transparent; border: 0; padding: 0; min-height: 28px; }
-.text:hover, a:hover { background: transparent; color: #111; text-decoration: underline; text-underline-offset: 3px; }
-p { margin: 0; font-size: 12px; color: #666; }
-#error { color: #b42318; }
-#domain { font-weight: 600; }
-#sign-out { justify-self: start; }
-#error:empty, [hidden] { display: none; }
-#preview { max-height: 180px; overflow: auto; padding: 8px 0; border-block: 1px solid #ccc; font: 14px/1.5 system-ui, sans-serif; }
+
+:is(#connect, #login):not([hidden]) ~ #error {
+  min-height: 18px;
+}
+
+:is(#page, #review, #settings):not([hidden]) ~ #error:empty {
+  display: none;
+}
+
+#destination {
+  font-weight: 500;
+}
+
+/* ── Review ─────────────────────────────────────────────────────────────── */
+
+#review strong {
+  font-weight: 500;
+}
+
+#preview {
+  overflow: auto;
+  max-height: 132px;
+  padding: 10px 0;
+  border-block: 1px solid var(--subtle-border);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+/* ── Settings ───────────────────────────────────────────────────────────── */
+
+/* A switch with a sliding thumb. */
+.switch {
+  flex: none;
+  width: 40px;
+  height: 22px;
+  margin: 0;
+  border: 1px solid var(--control-border);
+  border-radius: 0;
+  background: linear-gradient(var(--muted), var(--muted)) no-repeat 3px 50% / 14px 14px;
+  background-color: var(--bg);
+  appearance: none;
+  cursor: pointer;
+  transition:
+    background-position var(--base) var(--ease-out),
+    background-color var(--base),
+    border-color var(--base);
+}
+
+.switch:checked {
+  border-color: var(--accent);
+  background-color: var(--accent);
+  background-image: linear-gradient(var(--bg), var(--bg));
+  background-position: calc(100% - 3px) 50%;
+}
+
+.account {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--subtle-border);
+}
+
+.account > div {
+  display: grid;
+  min-width: 0;
+}
+
+/* ── Info tips ──────────────────────────────────────────────────────────── */
+
+/* Extra detail behind a small icon: shown on hover, focus or click. */
+.info-tip {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.info-tip-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+  transition: color var(--fast);
+}
+
+.info-tip-trigger .icon {
+  width: 14px;
+  height: 14px;
+}
+
+/* A larger target around the small glyph. */
+.info-tip-trigger::after {
+  position: absolute;
+  inset: -6px;
+  content: "";
+}
+
+.info-tip-trigger[aria-expanded="true"] {
+  color: var(--fg);
+}
+
+/* Fixed, so a tip can cover the panel without stretching it. popup.ts places it. */
+.info-tip-bubble {
+  position: fixed;
+  z-index: 1;
+  width: max-content;
+  max-width: 264px;
+  padding-block: 6px;
+  cursor: default;
+  animation: fade-in var(--fast) linear;
+}
+
+.info-tip-text {
+  display: block;
+  padding: 8px 11px;
+  background: var(--fg);
+  color: var(--bg);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+/* ── Pointers and motion ────────────────────────────────────────────────── */
+
+@media (hover: hover) {
+  .home[href]:hover,
+  .info-tip-trigger:hover {
+    color: var(--fg);
+  }
+
+  .icon-button:not(:disabled, :active):hover {
+    background: var(--hover);
+    color: var(--fg);
+  }
+
+  .bar:not(:disabled, :active):hover {
+    background: var(--accent-hover);
+  }
+
+  #page[data-state="confirm"] .bar:not(:active):hover {
+    background: var(--danger-fill-hover);
+  }
+
+  .button:not(:disabled, :active):hover {
+    border-color: var(--accent-hover);
+    background: var(--accent-hover);
+  }
+
+  .button-secondary:not(:disabled, :active):hover {
+    border-color: var(--fg);
+    background: var(--hover);
+  }
+
+  .text-action:not(:disabled):hover {
+    text-decoration-color: currentColor;
+  }
+
+  input:not(:disabled, :focus-visible, [type="checkbox"]):hover {
+    border-color: var(--muted);
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes wipe {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+/* The stroke's round cap would show as a dot before the line starts. */
+@keyframes draw {
+  from {
+    opacity: 0;
+    stroke-dashoffset: 1;
+  }
+
+  12% {
+    opacity: 1;
+  }
+}
+
+/* Without motion, every state is simply shown as it ends. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+  }
+
+  .spinner {
+    animation: none !important;
+  }
+
+  .bar-band {
+    display: none;
+  }
+}
