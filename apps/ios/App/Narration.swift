@@ -11,18 +11,18 @@ struct NarrationJob: Decodable {
 }
 
 extension LibraryAPI {
-    func prepare(_ entry: Entry, retry: Bool) async throws -> NarrationJob.Item {
+    enum NarrationRequest { case generate, retry, status }
+
+    func narration(_ entry: Entry, _ action: NarrationRequest) async throws -> NarrationJob.Item {
         let path = "bookmarks/\(entry.id)/narration"
-        for attempt in 0..<60 {
-            let first = attempt == 0
-            let data = try await client.request(first && retry ? path + "/retry" : path,
-                                                method: first ? (retry ? "POST" : "PUT") : "GET",
-                                                token: session.token)
-            let job = try JSONDecoder().decode(NarrationJob.self, from: data).item
-            if job.status != "pending" { return job }
-            try await Task.sleep(for: .seconds(3))
+        let method = switch action {
+        case .generate: "PUT"
+        case .retry: "POST"
+        case .status: "GET"
         }
-        return .init(status: "pending", retryable: false)
+        let data = try await client.request(action == .retry ? path + "/retry" : path,
+                                            method: method, token: session.token)
+        return try JSONDecoder().decode(NarrationJob.self, from: data).item
     }
 }
 

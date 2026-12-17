@@ -37,9 +37,12 @@ actor LibraryFiles {
     private var threadExpiry = [String: Double]()
     private var threadTasks = [String: Task<Data, Error>]()
     private var generation = 0
+    typealias AudioTransport = (URLRequest) async throws -> (URL, URLResponse)
+    private let fetchAudio: AudioTransport
 
-    init(id: UUID, root: URL = LibraryFiles.root) {
+    init(id: UUID, root: URL = LibraryFiles.root, audio: AudioTransport? = nil) {
         directory = root.appending(path: id.uuidString, directoryHint: .isDirectory)
+        fetchAudio = audio ?? { try await KeepClient.session.download(for: $0) }
     }
 
     struct Local {
@@ -48,6 +51,7 @@ actor LibraryFiles {
         let threads: Set<String>
         let xPlaces: [String: String]
         let recordings: Set<String>
+        let pendingAudio: Set<String>
         let places: [String: ReadingPlace]
         // Articles whose photos have all been fetched or tried.
         let photographed: Set<String>
@@ -73,6 +77,7 @@ actor LibraryFiles {
         return Local(snapshot: snapshot, articles: files["html"] ?? [],
                      threads: (files["xread"] ?? []).intersection(threadExpiry.keys), xPlaces: xPlaces,
                      recordings: files["mp3"] ?? [],
+                     pendingAudio: files["narrating"] ?? [],
                      places: places, photographed: photographed)
     }
 
@@ -117,7 +122,7 @@ actor LibraryFiles {
         allow(snapshot)
         let files = try contents()
         try pruneThreads(files)
-        for (ext, names) in files where ["html", "mp3", "time", "photos"].contains(ext) {
+        for (ext, names) in files where ["html", "mp3", "time", "photos", "narrating"].contains(ext) {
             for name in names.subtracting(allowed) {
                 try manager.removeItem(at: directory.appending(path: name + "." + ext))
             }
@@ -215,19 +220,28 @@ actor LibraryFiles {
         try write(JSONEncoder().encode(seconds), id + ".time")
     }
 
-    func audio(_ recording: Entry.Recording, bookmark: String, api: LibraryAPI) async throws -> URL {
+    func markNarrating(_ article: String, pending: Bool) throws {
+        guard !closed, allowed.contains(article), UUID(uuidString: article) != nil else { throw KeepError.changed }
+        let name = article + ".narrating"
+        if pending { try write(Data(), name) }
+        else { try manager.removeItem(at: directory.appending(path: name)) }
+    }
+
+    func audio(_ recording: Entry.Recording, bookmark: String, api: LibraryAPI, prefetch: Bool) async throws -> URL {
         let id = recording.id
         guard !closed, allowed.contains(id), UUID(uuidString: id) != nil else { throw KeepError.changed }
         let file = directory.appending(path: id + ".mp3")
         if manager.fileExists(atPath: file.path) { return file }
+        let started = generation
         let path = "api/bookmarks/\(bookmark)/narration/audio"
         var request = URLRequest(url: api.session.origin.appending(path: path), timeoutInterval: 60)
+        request.allowsConstrainedNetworkAccess = !prefetch
         request.setValue("Bearer \(api.session.token)", forHTTPHeaderField: "Authorization")
-        let (temp, response) = try await KeepClient.session.download(for: request)
+        let (temp, response) = try await fetchAudio(request)
         defer { try? manager.removeItem(at: temp) }
         try KeepClient.validate(response, authenticated: true)
         try Task.checkCancellation()
-        guard !closed, allowed.contains(id) else { throw CancellationError() }
+        guard !closed, started == generation, allowed.contains(id) else { throw CancellationError() }
         try Self.verify(temp, recording)
         if !manager.fileExists(atPath: file.path) { try manager.moveItem(at: temp, to: file) }
         return file
@@ -244,14 +258,14 @@ actor LibraryFiles {
             hash.update(data: chunk)
         }
         let digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
-        guard count == expected.byte_size, digest == expected.sha256 else { throw KeepError.incompatible }
+        guard count == expected.byte_size, digest == expected.sha256 else { throw URLError(.cannotDecodeContentData) }
     }
 
     func clearDownloads() throws {
         guard !closed else { return }
         stopThreads()
         for file in try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            where ["html", "mp3", "photos", "xread"].contains(file.pathExtension) {
+            where ["html", "mp3", "photos", "xread", "narrating"].contains(file.pathExtension) {
             try manager.removeItem(at: file)
         }
     }

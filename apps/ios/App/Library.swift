@@ -26,6 +26,9 @@ final class Library {
     private(set) var xPlaces = [String: String]()
     private var updatedThreads = Set<String>()
     private(set) var recordings = Set<String>()
+    private(set) var pendingAudio = Set<String>()
+    private var preparingAudio = Set<String>()
+    private var audioTasks = [String: Task<URL, Error>]()
     private(set) var photographed = Set<String>()
     private(set) var places = [String: ReadingPlace]()
     var downloading: Bool { downloads != nil }
@@ -85,9 +88,9 @@ final class Library {
     var capabilities: Instance.Capabilities { snapshot?.capabilities ?? api.session.instance.capabilities }
 
     init(_ session: Session, client: KeepClient? = nil, root: URL = LibraryFiles.root, outbox: Outbox? = .shared,
-         photos: PhotoTransport? = nil) {
+         photos: PhotoTransport? = nil, audio: LibraryFiles.AudioTransport? = nil) {
         api = LibraryAPI(session, client: client)
-        files = LibraryFiles(id: session.libraryID, root: root)
+        files = LibraryFiles(id: session.libraryID, root: root, audio: audio)
         videos = VideoLibrary(api: api, root: root)
         self.outbox = outbox
         fetch = photos ?? { try await Library.photoSession.bytes(for: $0) }
@@ -138,6 +141,7 @@ final class Library {
                 threads = local.threads
                 xPlaces = local.xPlaces
                 recordings = local.recordings
+                pendingAudio = local.pendingAudio
                 places = local.places
                 photographed = local.photographed
             } catch {
@@ -176,8 +180,13 @@ final class Library {
                     let audio = Set(next.entries.compactMap { $0.narration?.id })
                     articles.formIntersection(readable)
                     photographed.formIntersection(readable)
-                    failedDownloads.formIntersection(readable.union(versions))
+                    failedDownloads.formIntersection(readable.union(versions).union(audio))
+                    for (id, task) in audioTasks where !audio.contains(id) {
+                        task.cancel()
+                        audioTasks[id] = nil
+                    }
                     recordings.formIntersection(audio)
+                    pendingAudio.formIntersection(readable)
                     let previousCount = places.count
                     places = places.filter { readable.contains($0.key) }
                     if places.count != previousCount { try? await files.savePlaces(places) }
@@ -192,7 +201,10 @@ final class Library {
                 // saves can go. Another pass shows what arrived.
                 if await sendWaiting() { again = true }
                 // Once every share has reached the server, and the library shows what it made of them.
-                if !again { finishShares() }
+                if !again {
+                    finishShares()
+                    try await checkPendingAudio()
+                }
             } catch KeepError.signIn {
                 expired = true
             } catch KeepError.limited {
@@ -525,6 +537,9 @@ final class Library {
             try await files.saveArticle(data, id: id)
             articles.insert(id)
             failedDownloads.remove(id)
+            if downloads == nil, entries.contains(where: { $0.narration?.article_id == id }) {
+                download(retry: false)
+            }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -575,7 +590,7 @@ final class Library {
             if entry.x != nil { return !threads.contains(id) }
             return !(articles.contains(id) && photographed.contains(id))
         }
-        guard !missing.isEmpty else { return }
+        guard !missing.isEmpty || entries.contains(where: needsRecording) else { return }
         downloads = Task {
             defer { if !Task.isCancelled { downloads = nil } }
             var photos = true
@@ -613,7 +628,26 @@ final class Library {
                     failedDownloads.insert(id)
                 }
             }
+            // Ready audio follows the article, including copies already on the
+            // device when a new recording appears. Never generate it here.
+            guard downloadProblem == nil else { return }
+            for entry in entries where needsRecording(entry) {
+                guard !Task.isCancelled, !closed, let audio = entry.narration else { return }
+                do { _ = try await recording(entry, prefetch: true) }
+                catch KeepError.signIn { expired = true; return }
+                catch KeepError.limited { downloadProblem = KeepError.limited.localizedDescription; return }
+                catch let error as URLError where error.networkUnavailableReason != nil { return }
+                catch {
+                    guard !Task.isCancelled, !(error is CancellationError) else { return }
+                    failedDownloads.insert(audio.id)
+                }
+            }
         }
+    }
+
+    private func needsRecording(_ entry: Entry) -> Bool {
+        guard let audio = entry.narration else { return false }
+        return articles.contains(audio.article_id) && !recordings.contains(audio.id) && !failedDownloads.contains(audio.id)
     }
 
     nonisolated static let photoSession: URLSession = {
@@ -715,27 +749,102 @@ final class Library {
         Task { try? await files.savePlaces(places) }
     }
 
+    // Only a confirmed tap can submit text. Remember an accepted job by
+    // article version so it can finish after the reader closes or the app quits.
+    func prepare(_ entry: Entry, retry: Bool) async throws -> NarrationJob.Item {
+        guard !closed, let id = entry.readable?.id else { throw KeepError.changed }
+        preparingAudio.insert(id)
+        defer { preparingAudio.remove(id) }
+        let action: LibraryAPI.NarrationRequest = pendingAudio.contains(id) ? .status : retry ? .retry : .generate
+        var job = try await api.narration(entry, action)
+        if job.status == "pending", !pendingAudio.contains(id) {
+            try await files.markNarrating(id, pending: true)
+            pendingAudio.insert(id)
+        }
+        for _ in 0..<60 {
+            if job.status != "pending" { break }
+            try await Task.sleep(for: .seconds(3))
+            job = try await api.narration(entry, .status)
+        }
+        if job.status != "pending" { await finishRequest(id) }
+        return job
+    }
+
+    private func finishRequest(_ id: String) async {
+        if pendingAudio.remove(id) != nil { try? await files.markNarrating(id, pending: false) }
+    }
+
+    // Sync lists only ready recordings. Checking an outstanding job lets the
+    // server publish it to the next manifest without submitting it again.
+    private func checkPendingAudio() async throws {
+        guard !pendingAudio.isEmpty, capabilities.narration else { return }
+        for entry in entries {
+            guard let id = entry.readable?.id, pendingAudio.contains(id), !preparingAudio.contains(id) else { continue }
+            if entry.narration == nil {
+                do {
+                    let job = try await api.narration(entry, .status)
+                    if job.status == "pending" { continue }
+                    if job.status == "ready" { again = true }
+                } catch KeepError.signIn { throw KeepError.signIn }
+                catch KeepError.changed, KeepError.unavailable { /* No matching job remains. */ }
+                catch { return }
+            }
+            await finishRequest(id)
+        }
+    }
+
+    // The download queue and Listen share one transfer. Leaving the reader
+    // cancels playback intent without discarding a requested offline copy.
+    func recording(_ entry: Entry, prefetch: Bool = false) async throws -> URL {
+        guard !closed, let audio = entry.narration else { throw KeepError.changed }
+        try Task.checkCancellation()
+        if let task = audioTasks[audio.id] {
+            do { return try await task.value }
+            catch let error as URLError where !prefetch && error.networkUnavailableReason != nil {
+                // A tap can proceed when Low Data Mode paused automatic downloads.
+            }
+        }
+        let task = Task {
+            let file = try await files.audio(audio, bookmark: entry.id, api: api, prefetch: prefetch)
+            try Task.checkCancellation()
+            guard !closed, entries.contains(where: { $0.narration?.id == audio.id }) else { throw CancellationError() }
+            recordings.insert(audio.id)
+            failedDownloads.remove(audio.id)
+            return file
+        }
+        audioTasks[audio.id] = task
+        defer { if audioTasks[audio.id] == task { audioTasks[audio.id] = nil } }
+        return try await task.value
+    }
+
     func listen(_ entry: Entry) async throws {
         guard let audio = entry.narration else { throw KeepError.changed }
-        let file = try await files.audio(audio, bookmark: entry.id, api: api)
+        let file = try await recording(entry)
         let time = await files.time(audio.id)
         try Task.checkCancellation()
-        guard !closed, entries.contains(where: { $0.narration?.id == audio.id }) else { return }
-        recordings.insert(audio.id)
+        guard !closed, recordings.contains(audio.id) else { return }
         try player.start(file, entry: entry, from: time, files: files)
     }
 
-    func clearDownloads() async {
-        updatedThreads.removeAll()
-        policy = .opened
+    private func stopDownloads() {
+        downloads?.cancel()
+        downloads = nil
+        audioTasks.values.forEach { $0.cancel() }
+        audioTasks.removeAll()
         player.stop()
+    }
+
+    func clearDownloads() async {
+        stopDownloads()
         do {
             try await files.clearDownloads()
             articles.removeAll()
             threads.removeAll()
             updatedThreads.removeAll()
             recordings.removeAll()
+            pendingAudio.removeAll()
             photographed.removeAll()
+            policy = .opened
         } catch { report(error) }
     }
 
@@ -749,8 +858,7 @@ final class Library {
         outbox?.upgrades(for: api.session).clear()
         outbox?.timings(for: api.session).clear()
         outbox?.keep(trail: nil, for: api.session)
-        downloads?.cancel()
-        player.stop()
+        stopDownloads()
         try await files.close()
     }
 }

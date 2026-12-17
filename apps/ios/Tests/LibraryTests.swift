@@ -1,3 +1,5 @@
+import AVFoundation
+import CryptoKit
 import SwiftUI
 import XCTest
 
@@ -613,6 +615,196 @@ final class LibraryTests: XCTestCase {
         catch KeepError.unavailable {}
     }
 
+    // Silent 16 kHz mono MPEG-2 Layer III frames, with no bit reservoir.
+    private var mp3: Data {
+        let frame: [UInt8] = [0xff, 0xf3, 0x28, 0xc4, 0, 0, 0, 3, 0x48] + Array(repeating: 0, count: 63)
+        return Data(Array(repeating: frame, count: 80).joined())
+    }
+
+    private var narrated: Entry {
+        let hash = SHA256.hash(data: mp3).map { String(format: "%02x", $0) }.joined()
+        return Entry(bookmark: entry.bookmark, article: entry.article,
+                     narration: .init(id: UUID().uuidString, article_id: article, byte_size: mp3.count, sha256: hash))
+    }
+
+    private func audioReply(_ request: URLRequest, bytes: Data) throws -> (URL, URLResponse) {
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        try bytes.write(to: file)
+        return (file, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    }
+
+    @MainActor
+    func testReadyAudioFollowsSavedTextAndPlaysAfterOfflineRelaunch() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let previous = UserDefaults.standard.string(forKey: "downloads")
+        defer { UserDefaults.standard.set(previous, forKey: "downloads") }
+        let copy = narrated
+        let recording = try XCTUnwrap(copy.narration)
+        let server = try json(info)
+        let rev = #"{"revision":2}"#
+        let manifest = #"{"items":[\#(try json(copy))],"next_cursor":null}"#
+        let api = api([server, rev, manifest, rev, server, rev])
+        let files = LibraryFiles(id: api.session.libraryID, root: root)
+        _ = try await files.open()
+        try await files.install(.init(revision: 1, entries: [entry], capabilities: info.capabilities))
+        try await files.saveArticle(Data("<p>Saved</p>".utf8), id: article)
+        try await files.finishPhotos(article)
+
+        var requests = [URLRequest]()
+        let started = expectation(description: "Automatic audio download")
+        let library = Library(api.session, client: api.client, root: root, outbox: nil, audio: { request in
+            requests.append(request)
+            started.fulfill()
+            try await Task.sleep(for: .milliseconds(100))
+            return try self.audioReply(request, bytes: self.mp3)
+        })
+        library.policy = .opened
+        await library.refresh()
+        await fulfillment(of: [started], timeout: 3)
+        let local = try await library.recording(copy)
+        await library.downloads?.value
+        XCTAssertEqual(try Data(contentsOf: local), mp3)
+        XCTAssertEqual(library.recordings, [recording.id])
+        await library.refresh()
+        await library.downloads?.value
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests.first?.url?.path, "/api/bookmarks/\(id)/narration/audio")
+        XCTAssertEqual(requests.first?.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
+        XCTAssertEqual(requests.first?.allowsConstrainedNetworkAccess, false)
+
+        let offline = Library(api.session, client: KeepClient(origin: origin) { _ in
+            throw URLError(.notConnectedToInternet)
+        }, root: root, outbox: nil, audio: { _ in
+            XCTFail("Listen tried the network despite a saved recording")
+            throw URLError(.notConnectedToInternet)
+        })
+        await offline.refresh()
+        XCTAssertEqual(offline.recordings, [recording.id])
+        try await offline.listen(try XCTUnwrap(offline.entries.first))
+        XCTAssertEqual(offline.player.recordingID, recording.id)
+        XCTAssertGreaterThan(offline.player.duration, 2)
+        await offline.clearDownloads()
+        XCTAssertTrue(offline.recordings.isEmpty)
+        XCTAssertNil(offline.player.entry)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: local.path))
+        try await offline.close()
+    }
+
+    @MainActor
+    func testPendingAudioSurvivesLeavingReaderAndFinishesOnNextSyncWithoutResubmission() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let previous = UserDefaults.standard.string(forKey: "downloads")
+        defer { UserDefaults.standard.set(previous, forKey: "downloads") }
+        let server = try json(info)
+        let before = #"{"revision":1}"#
+        let after = #"{"revision":2}"#
+        let copy = narrated
+        let old = #"{"items":[\#(try json(entry))],"next_cursor":null}"#
+        let ready = #"{"items":[\#(try json(copy))],"next_cursor":null}"#
+        var methods = [String]()
+        let api = api([server, before, old, before, "<p>Saved</p>",
+                       #"{"item":{"status":"pending","retryable":false}}"#,
+                       server, before, #"{"item":{"status":"ready","retryable":false}}"#,
+                       server, after, ready, after]) { request in
+            if request.url?.lastPathComponent == "narration" { methods.append(request.httpMethod!) }
+        }
+        let library = Library(api.session, client: api.client, root: root, outbox: nil)
+        library.policy = .opened
+        await library.refresh()
+        _ = try await library.body(article)
+        let generating = Task { try await library.prepare(entry, retry: false) }
+        for _ in 0..<100 where library.pendingAudio.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(library.pendingAudio, [article])
+        generating.cancel()
+        _ = await generating.result
+        let reopened = Library(api.session, client: api.client, root: root, outbox: nil, audio: { request in
+            try self.audioReply(request, bytes: self.mp3)
+        })
+        await reopened.refresh()
+        await reopened.downloads?.value
+        XCTAssertEqual(methods, ["PUT", "GET"])
+        XCTAssertTrue(reopened.pendingAudio.isEmpty)
+        XCTAssertEqual(reopened.recordings, [try XCTUnwrap(copy.narration?.id)])
+        let stored = try await reopened.files.open()
+        XCTAssertTrue(stored.pendingAudio.isEmpty)
+        try await reopened.close()
+    }
+
+    @MainActor
+    func testClearingDownloadsWhileAudioArrivesKeepsItOffTheDevice() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let previous = UserDefaults.standard.string(forKey: "downloads")
+        defer { UserDefaults.standard.set(previous, forKey: "downloads") }
+        let copy = narrated
+        let manifest = #"{"items":[\#(try json(copy))],"next_cursor":null}"#
+        let rev = #"{"revision":1}"#
+        let api = api([try json(info), rev, manifest, rev, "<p>Text</p>"])
+        let started = expectation(description: "Started")
+        let gate = AsyncStream<Void>.makeStream()
+        let library = Library(api.session, client: api.client, root: root, outbox: nil, audio: { request in
+            started.fulfill()
+            for await _ in gate.stream { break }
+            return try self.audioReply(request, bytes: self.mp3)
+        })
+        library.policy = .opened
+        await library.refresh()
+        XCTAssertNil(library.downloads, "When opened leaves unopened recordings alone")
+        _ = try await library.body(article)
+        await fulfillment(of: [started], timeout: 3)
+        let transfer = library.downloads
+        await library.clearDownloads()
+        gate.continuation.finish()
+        await transfer?.value
+        XCTAssertTrue(library.recordings.isEmpty)
+        let stored = try await library.files.open()
+        XCTAssertTrue(stored.recordings.isEmpty)
+        try await library.close()
+    }
+
+    @MainActor
+    func testInterruptedAndInvalidAudioNeverBecomeOfflineCopies() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let previous = UserDefaults.standard.string(forKey: "downloads")
+        defer { UserDefaults.standard.set(previous, forKey: "downloads") }
+        let copy = narrated
+        let manifest = #"{"items":[\#(try json(copy))],"next_cursor":null}"#
+        let server = try json(info)
+        let rev = #"{"revision":1}"#
+        let api = api([server, rev, manifest, rev, "<p>Story</p>", server, rev, server, rev, server, rev])
+        var calls = 0
+        let library = Library(api.session, client: api.client, root: root, outbox: nil, audio: { request in
+            calls += 1
+            if calls == 1 { throw URLError(.networkConnectionLost) }
+            var bytes = self.mp3
+            if calls == 2 { bytes[0] = 0 }
+            return try self.audioReply(request, bytes: bytes)
+        })
+        library.policy = .recent
+        await library.refresh()
+        await library.downloads?.value
+        XCTAssertEqual(library.articles, [article])
+        XCTAssertNotNil(library.downloadError)
+        XCTAssertTrue(library.recordings.isEmpty)
+        await library.refresh()
+        await library.downloads?.value
+        XCTAssertEqual(calls, 1)
+        await library.refresh(retryDownloads: true)
+        await library.downloads?.value
+        let failed = try await library.files.open()
+        XCTAssertTrue(failed.recordings.isEmpty)
+        XCTAssertNotNil(library.downloadError)
+        await library.refresh(retryDownloads: true)
+        await library.downloads?.value
+        XCTAssertEqual(calls, 3)
+        XCTAssertNil(library.downloadError)
+        XCTAssertEqual(library.recordings, [try XCTUnwrap(copy.narration?.id)])
+        try await library.close()
+    }
+
     @MainActor
     func testBrokenDownloadDoesNotBlockLaterCopiesOrRepeatOnPoll() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
@@ -798,14 +990,14 @@ final class LibraryTests: XCTestCase {
         let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=")!
         var fetched = [URLRequest]()
         let library = Library(current, client: KeepClient(origin: origin) { _ in throw URLError(.notConnectedToInternet) },
-                              root: root, outbox: nil) { request in
+                              root: root, outbox: nil, photos: { request in
             fetched.append(request)
             let name = request.url?.lastPathComponent
             let body = name == "gone" ? Data("<html>Not found</html>".utf8) : png
             let length = name == "huge.png" ? ["Content-Length": String(Library.photoLimit + 1)] : nil
             return (try await self.arriving(body),
                     HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: length)!)
-        }
+        })
         await library.refresh()
         XCTAssertEqual(library.articles, [article])
 

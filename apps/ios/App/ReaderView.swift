@@ -514,23 +514,50 @@ private struct ListenButton: View {
     @State private var message: String?
     @State private var playing = false
 
+    private var downloaded: Bool {
+        entry.narration.map { library.recordings.contains($0.id) } ?? false
+    }
+
+    private var pending: Bool {
+        entry.narration == nil && entry.readable.map { library.pendingAudio.contains($0.id) } == true
+    }
+
+    private var hint: String {
+        if downloaded { return "Plays offline" }
+        if pending || entry.narration != nil { return "Downloads and plays audio when ready" }
+        return "Asks before generating audio"
+    }
+
     var body: some View {
         VStack(alignment: .leading) {
-            if playing {
-                HStack {
-                    ProgressView()
-                    Text(entry.narration == nil ? "Preparing audio…" : "Loading audio…")
-                    Spacer()
-                    Button("Cancel") { playing = false }
+            if playing && !downloaded {
+                Button { playing = false } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: entry.narration == nil ? "waveform" : "arrow.down.circle")
+                            .symbolEffect(.pulse, options: .repeating)
+                        Text(entry.narration == nil ? "Preparing…" : "Downloading…")
+                        Image(systemName: "xmark").font(.caption.bold()).padding(.leading, 2)
+                    }
                 }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Cancel playback")
+                .accessibilityValue(entry.narration == nil ? "Preparing audio" : "Downloading audio")
+                .accessibilityHint("The recording will still be saved for offline listening")
             } else {
-                Button(retry ? "Retry narration" : "Listen", systemImage: "headphones") {
-                    if entry.narration == nil { confirm = true } else { playing = true }
-                }.buttonStyle(.bordered)
+                let remote = entry.narration != nil && !downloaded
+                Button(pending ? "Check audio" : retry ? "Retry narration" : "Listen",
+                       systemImage: pending ? "clock" : remote ? "arrow.down.circle" : "headphones") {
+                    if entry.narration == nil && !pending { confirm = true } else { playing = true }
+                }
+                .buttonStyle(.bordered)
+                .disabled(playing)
+                .accessibilityHint(hint)
             }
             if let message { Text(message).foregroundStyle(.secondary) }
         }
         .font(.footnote.monospaced())
+        .onChange(of: entry.narration?.id) { message = nil; retry = false }
+        .onChange(of: downloaded) { if downloaded { message = nil } }
         .confirmationDialog("Generate audio?", isPresented: $confirm, titleVisibility: .visible) {
             Button("Generate and play") { playing = true }
         } message: { Text("Your server will send this article to its narration provider. The recording will be saved on this iPhone.") }
@@ -540,16 +567,19 @@ private struct ListenButton: View {
             message = nil
             do {
                 if entry.narration == nil {
-                    let result = try await library.api.prepare(entry, retry: retry)
+                    let result = try await library.prepare(entry, retry: retry)
                     retry = result.retryable
                     if result.status == "failed" { message = "Couldn’t generate this recording."; return }
-                    if result.status == "pending" { message = "Still preparing. Check back in a few minutes."; return }
+                    if result.status == "pending" { message = "Still preparing. Audio will download when ready."; return }
                     await library.refresh()
                 }
                 guard let latest = library.entries.first(where: { $0.id == entry.id }),
                       latest.readable?.id == entry.readable?.id else { throw KeepError.changed }
                 try await library.listen(latest)
             } catch KeepError.signIn { library.report(KeepError.signIn) }
+            catch is URLError where entry.narration != nil {
+                if !Task.isCancelled { message = "Audio isn’t downloaded yet. Check your connection and tap Listen to retry." }
+            }
             catch { if !Task.isCancelled { message = error.localizedDescription } }
         }
     }

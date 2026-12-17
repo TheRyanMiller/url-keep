@@ -42,7 +42,7 @@ struct SettingsView: View {
                     LabeledContent("X posts and Articles", value: "\(library.threads.intersection(copies).count) of \(copies.count)")
                 }
                 if library.capabilities.narration {
-                    LabeledContent("Recordings", value: String(library.recordings.count))
+                    LabeledContent("Recordings", value: "\(library.recordings.count) of \(library.entries.filter { $0.narration != nil }.count)")
                 }
                 if let error = library.downloadError {
                     Text(error).font(.footnote)
@@ -78,7 +78,7 @@ struct SettingsView: View {
             }.font(.callout).listRowBackground(colors.panel)
             if library.capabilities.narration {
                 Section("Narration") {
-                    Text("Requested audio is downloaded for offline listening. Your server sends article text to its narration provider when generating a recording.")
+                    Text("Available recordings download with saved articles for offline listening. Headphones mark a recording saved on this device. Generating new audio sends the article text to your server’s narration provider.")
                         .font(.callout)
                 }.listRowBackground(colors.panel)
             }
