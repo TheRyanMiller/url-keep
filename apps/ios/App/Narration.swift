@@ -33,18 +33,17 @@ private let cover: MPMediaItemArtwork? = UIImage(named: "Cover").map { image in
 
 // AVAudioPlayer tells an NSObject when a recording ends.
 private final class Ending: NSObject, AVAudioPlayerDelegate {
-    private let done: @MainActor () -> Void
+    private let done: @MainActor (Bool) -> Void
 
-    init(_ done: @escaping @MainActor () -> Void) { self.done = done }
+    init(_ done: @escaping @MainActor (Bool) -> Void) { self.done = done }
 
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         let done = done
-        Task { @MainActor in done() }
+        Task { @MainActor in done(flag) }
     }
 
     func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
-        let done = done
-        Task { @MainActor in done() }
+        audioPlayerDidFinishPlaying(player, successfully: false)
     }
 }
 
@@ -58,6 +57,7 @@ final class Narration {
         set { UserDefaults.standard.set(newValue, forKey: "listening") }
     }
 
+    private let makePlayer: (URL) throws -> AVAudioPlayer
     private var audio: AVAudioPlayer?
     private var ending: Ending?
     private var source: URL?
@@ -89,17 +89,22 @@ final class Narration {
         }
     }
 
+    init(makePlayer: @escaping (URL) throws -> AVAudioPlayer = { try AVAudioPlayer(contentsOf: $0) }) {
+        self.makePlayer = makePlayer
+    }
+
     // Paused, the recording waits in the player without taking the phone's sound or its lock screen.
     func start(_ url: URL, entry: Entry, from position: Double, files: LibraryFiles, paused: Bool = false) throws {
         stop()
         guard let id = entry.narration?.id else { throw KeepError.changed }
-        let player = try AVAudioPlayer(contentsOf: url)
+        let player = try makePlayer(url)
         player.enableRate = true
         player.rate = rate
-        player.currentTime = position < player.duration - 1 ? position : 0
+        player.currentTime = position < player.duration ? position : 0
         starts += 1
-        let ending = Ending { [weak self, starts] in
-            if let self, self.starts == starts { self.finish() }
+        let ending = Ending { [weak self, starts] success in
+            guard let self, self.starts == starts else { return }
+            if success { self.finish() } else { self.reopen() }
         }
         player.delegate = ending
         self.ending = ending
@@ -138,7 +143,9 @@ final class Narration {
                 guard let self, let audio = self.audio else { return }
                 if !audio.isPlaying {
                     silenced = .now
-                    halt()
+                    playing = false
+                    // The decoder may already have reset before its delegate was called.
+                    update(at: elapsed)
                     return
                 }
                 elapsed = audio.currentTime
@@ -215,15 +222,14 @@ final class Narration {
         }
     }
 
-    // The phone's audio service restarted, which leaves every player dead. Open the recording
-    // again where it was, for the reader to start.
+    // A decoder error or audio service reset can leave the old player's clock at zero.
+    // Save the last good position even if the file can't be reopened right now.
     private func reopen() {
-        guard let source, let entry, let files, let id = recordingID else { return }
+        guard let source, let entry, let files else { return }
         let position = elapsed
-        try? start(source, entry: entry, from: position, files: files, paused: true)
-        guard recordingID == id else { return }
-        Self.remembered = id
         persist()
+        detachPlayer()
+        try? start(source, entry: entry, from: position, files: files, paused: true)
     }
 
     private func persist() {
@@ -232,9 +238,9 @@ final class Narration {
         Task { try? await files.saveTime(position, id: id) }
     }
 
-    private func update() {
+    private func update(at position: Double? = nil) {
         guard let audio, let entry else { return }
-        elapsed = audio.currentTime
+        elapsed = position ?? audio.currentTime
         persist()
         // The lock screen shows a recording once it has played.
         guard !commands.isEmpty else { return }
@@ -315,13 +321,19 @@ final class Narration {
     func stop() {
         guard audio != nil else { return }
         halt()
+        Self.remembered = nil
+        detachPlayer()
+    }
+
+    private func detachPlayer() {
+        clock?.cancel()
+        playing = false
         audio?.stop()
         for (command, target) in commands { command.removeTarget(target) }
         commands.removeAll()
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         observers.removeAll()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        Self.remembered = nil
         audio = nil
         ending = nil
         source = nil

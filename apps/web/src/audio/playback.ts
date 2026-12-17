@@ -250,6 +250,8 @@ function engine(): HTMLAudioElement {
   });
   element.addEventListener("play", () => {
     if (!objectUrl) return;
+    // Playing again after the end makes this the resumable recording again.
+    rememberTrack(state.track);
     set({ playing: true, starting: false });
     if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
     describePosition();

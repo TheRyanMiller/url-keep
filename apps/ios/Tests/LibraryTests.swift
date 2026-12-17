@@ -692,6 +692,51 @@ final class LibraryTests: XCTestCase {
     }
 
     @MainActor
+    func testNarrationKeepsItsPlaceAfterDecoderErrorsAndUnsuccessfulFinishes() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let previous = Narration.remembered
+        defer { Narration.remembered = previous }
+        let copy = narrated
+        let id = try XCTUnwrap(copy.narration?.id)
+        let files = LibraryFiles(id: session.libraryID, root: root)
+        _ = try await files.open()
+        try await files.install(.init(revision: 1, entries: [copy], capabilities: info.capabilities))
+        let url = root.appending(path: "test.mp3")
+        try mp3.write(to: url)
+
+        var current: AVAudioPlayer?
+        let player = Narration { url in
+            let audio = try AVAudioPlayer(contentsOf: url)
+            current = audio
+            return audio
+        }
+        defer { player.stop() }
+        try player.start(url, entry: copy, from: 1, files: files)
+        for decodeError in [true, false] {
+            let audio = try XCTUnwrap(current)
+            let delegate = try XCTUnwrap(audio.delegate)
+            // Simulate a failed decoder that has already lost its own clock.
+            audio.pause()
+            audio.currentTime = 0
+            if decodeError {
+                delegate.audioPlayerDecodeErrorDidOccur?(audio, error: nil)
+            } else {
+                delegate.audioPlayerDidFinishPlaying?(audio, successfully: false)
+            }
+            for _ in 0..<50 where player.playing { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertFalse(player.playing)
+            XCTAssertEqual(player.elapsed, 1, accuracy: 0.1)
+            XCTAssertEqual(Narration.remembered, id)
+            let saved = await files.time(id)
+            XCTAssertEqual(saved, 1, accuracy: 0.1)
+            player.toggle()
+            XCTAssertTrue(player.playing)
+            XCTAssertEqual(player.elapsed, 1, accuracy: 0.1)
+        }
+    }
+
+    @MainActor
     func testNarrationResumesAfterInterruptionsAndWaitsPausedAfterRelaunch() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

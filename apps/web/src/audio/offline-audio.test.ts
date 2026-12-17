@@ -9,6 +9,7 @@ import {
   getPrivateStorageGeneration,
 } from "../offline/db";
 import {
+  clearOfflineAudio,
   downloadVerifiedAudio,
   getAudioSettings,
   getOfflineAudioUsage,
@@ -54,6 +55,19 @@ let cachePutBarrier: {
 } | null = null;
 const articleId = "00000000-0000-4000-8000-000000000002";
 const narrationId = "00000000-0000-4000-8000-000000000001";
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => (resolve = done));
+  return { promise, resolve };
+}
+
+function holdCacheWrite() {
+  const writing = deferred<void>();
+  const release = deferred<void>();
+  cachePutBarrier = { started: writing.resolve, wait: release.promise };
+  return { started: writing.promise, release: release.resolve };
+}
 
 function audioFixture(value = "verified audio bytes") {
   const bytes = new TextEncoder().encode(value);
@@ -231,15 +245,7 @@ describe("offline narration audio", () => {
     const controller = new AbortController();
     await updateAudioSettings({ enabled: true });
     const oldGeneration = getPrivateStorageGeneration();
-    let announcePut!: () => void;
-    const putStarted = new Promise<void>((resolve) => {
-      announcePut = resolve;
-    });
-    let releasePut!: () => void;
-    const waitForRelease = new Promise<void>((resolve) => {
-      releasePut = resolve;
-    });
-    cachePutBarrier = { started: announcePut, wait: waitForRelease };
+    const write = holdCacheWrite();
 
     const persistence = persistVerifiedAudio(
       fixture.summary,
@@ -247,10 +253,10 @@ describe("offline narration audio", () => {
       controller.signal,
       oldGeneration,
     );
-    await putStarted;
+    await write.started;
     const staleCache = stores.get("url-keep-audio:test")!;
     await clearOfflineData();
-    releasePut();
+    write.release();
 
     expect(await persistence).toBe(false);
     expect(await staleCache.keys()).toEqual([]);
@@ -283,6 +289,59 @@ describe("offline narration audio", () => {
       "verified audio bytes",
     );
     expect(client.getNarrationAudio).toHaveBeenCalledTimes(1);
+  });
+
+  it("plays the verified bytes immediately while the offline copy is still being written", async () => {
+    const fixture = audioFixture();
+    const download = vi.fn(async () => fixture.response());
+    const client = { getNarrationAudio: download } as unknown as UrlKeepClient;
+    const write = holdCacheWrite();
+    const warming = warmAudio(client, "bookmark-1", fixture.summary);
+    await write.started;
+    try {
+      const playing = await loadVerifiedAudio(client, "bookmark-1", fixture.summary);
+      expect(new Uint8Array(playing)).toEqual(fixture.bytes);
+      expect(download).toHaveBeenCalledTimes(1);
+    } finally {
+      write.release();
+      await warming;
+    }
+    expect(await hasOfflineAudio(fixture.summary)).toBe(true);
+  });
+
+  it("keeps audio cleared when an earlier download finishes, even if someone is listening", async () => {
+    const fixture = audioFixture();
+    const response = deferred<Response>();
+    const download = vi.fn(() => response.promise);
+    const client = { getNarrationAudio: download } as unknown as UrlKeepClient;
+    const warming = warmAudio(client, "bookmark-1", fixture.summary);
+    await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
+    const playing = loadVerifiedAudio(client, "bookmark-1", fixture.summary);
+    await clearOfflineAudio();
+    response.resolve(fixture.response());
+    expect(new Uint8Array(await playing)).toEqual(fixture.bytes);
+    expect(await warming).toBe(false);
+    expect(await getOfflineAudioUsage()).toEqual({ bytes: 0, count: 0 });
+    expect([...stores.values()].every((cache) => !cache.rows.size)).toBe(true);
+
+    download.mockResolvedValueOnce(fixture.response());
+    expect(await warmAudio(client, "bookmark-1", fixture.summary)).toBe(true);
+    expect(await hasOfflineAudio(fixture.summary)).toBe(true);
+    expect(download).toHaveBeenCalledTimes(2);
+  });
+
+  it("cleans up an offline write already in progress when audio is cleared", async () => {
+    const fixture = audioFixture();
+    const client = { getNarrationAudio: async () => fixture.response() } as unknown as UrlKeepClient;
+    const write = holdCacheWrite();
+    const warming = warmAudio(client, "bookmark-1", fixture.summary);
+    await write.started;
+    const oldCache = stores.get("url-keep-audio:test")!;
+    await clearOfflineAudio();
+    write.release();
+    expect(await warming).toBe(false);
+    expect(await oldCache.keys()).toEqual([]);
+    expect(await hasOfflineAudio(fixture.summary)).toBe(false);
   });
 
   it("does not fetch ahead when offline copies are off, data is being saved, or there is no connection", async () => {

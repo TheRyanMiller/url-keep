@@ -99,6 +99,10 @@ async function deleteRecord(record: OfflineAudioRecord, generation: number): Pro
 }
 
 export async function clearOfflineAudio(): Promise<void> {
+  // A download shared with playback may finish, but it must not refill the cleared cache.
+  cacheWrites.abort();
+  cacheWrites = new AbortController();
+  transfers.clear();
   const db = getOfflineDb();
   await caches.delete(audioCacheName());
   await (await db).clear("offline_audio");
@@ -197,40 +201,42 @@ export async function downloadVerifiedAudio(
 /** No copy on this device and no connection to fetch one. */
 export class OfflineAudioUnavailable extends Error {}
 
+type Recording = { bytes: ArrayBuffer; saved: Promise<boolean> };
+
 type Transfer = {
-  promise: Promise<ArrayBuffer>;
+  promise: Promise<Recording>;
   fraction: number | null;
   watchers: Set<(fraction: number) => void>;
 };
 
 // The reader warming a recording and a tap on Listen share one transfer.
 const transfers = new Map<string, Transfer>();
-const unaborted = new AbortController().signal;
+let cacheWrites = new AbortController();
 
-/** The recording's verified bytes: from this device, or downloaded once and then kept here. */
-export function loadVerifiedAudio(
+function transferAudio(
   client: UrlKeepClient,
   bookmarkId: string,
   narration: ReadyNarrationSummary,
   onProgress?: (fraction: number) => void,
-): Promise<ArrayBuffer> {
+): Promise<Recording> {
   const generation = getPrivateStorageGeneration();
   const key = `${generation}:${narration.id}:${narration.sha256}`;
   let transfer = transfers.get(key);
   if (!transfer) {
+    const { signal } = cacheWrites;
     const created: Transfer = {
       fraction: null,
       watchers: new Set(),
       promise: (async () => {
-        const cached = await readVerifiedCachedAudio(narration, undefined, generation);
-        if (cached) return cached;
+        const cached = await readVerifiedCachedAudio(narration, signal, generation);
+        if (cached) return { bytes: cached, saved: Promise.resolve(!signal.aborted) };
         if (!navigator.onLine) throw new OfflineAudioUnavailable();
         const bytes = await downloadVerifiedAudio(client, bookmarkId, narration, undefined, (fraction) => {
           created.fraction = fraction;
           for (const watch of created.watchers) watch(fraction);
         });
-        void persistVerifiedAudio(narration, bytes, unaborted, generation).catch(() => false);
-        return bytes;
+        const saved = persistVerifiedAudio(narration, bytes, signal, generation).catch(() => false);
+        return { bytes, saved };
       })(),
     };
     transfer = created;
@@ -238,13 +244,24 @@ export function loadVerifiedAudio(
     const forget = () => {
       if (transfers.get(key) === created) transfers.delete(key);
     };
-    created.promise.then(forget, forget);
+    // Keep sharing the verified bytes until the offline copy is actually readable.
+    created.promise.then(({ saved }) => saved).then(forget, forget);
   }
   if (onProgress) {
     transfer.watchers.add(onProgress);
     if (transfer.fraction !== null) onProgress(transfer.fraction);
   }
   return transfer.promise;
+}
+
+/** Playback can start as soon as the bytes are verified, even while the cache is writing. */
+export async function loadVerifiedAudio(
+  client: UrlKeepClient,
+  bookmarkId: string,
+  narration: ReadyNarrationSummary,
+  onProgress?: (fraction: number) => void,
+): Promise<ArrayBuffer> {
+  return (await transferAudio(client, bookmarkId, narration, onProgress)).bytes;
 }
 
 export async function hasOfflineAudio(narration: ReadyNarrationSummary): Promise<boolean> {
@@ -265,13 +282,15 @@ export async function warmAudio(
   bookmarkId: string,
   narration: ReadyNarrationSummary,
 ): Promise<boolean> {
-  if (await hasOfflineAudio(narration)) return true;
+  const { signal } = cacheWrites;
+  const generation = getPrivateStorageGeneration();
+  if (await hasOfflineAudio(narration)) return persistenceActive(signal, generation);
   const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
   if (!navigator.onLine || connection?.saveData) return false;
   const settings = await getAudioSettings().catch(() => null);
-  if (!settings?.enabled || narration.byte_size > settings.byte_limit) return false;
-  await loadVerifiedAudio(client, bookmarkId, narration);
-  return true;
+  if (!settings?.enabled || narration.byte_size > settings.byte_limit || !persistenceActive(signal, generation))
+    return false;
+  return (await transferAudio(client, bookmarkId, narration)).saved;
 }
 
 function persistenceActive(signal: AbortSignal, storageGeneration: number): boolean {

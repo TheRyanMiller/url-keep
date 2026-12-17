@@ -194,6 +194,23 @@ describe("the app's audio player", () => {
     expect(window.localStorage.getItem("url_keep_audio_track:reader")).toBeNull();
   });
 
+  it("offers a replay at its new position after reopening the app", async () => {
+    await started();
+    media.time = 120;
+    media.send("ended");
+    await play();
+    media.advance(32);
+    pause();
+    close(false);
+
+    restore(client);
+    expect(getPlayback()).toMatchObject({ track, status: "resting", playing: false });
+    await play();
+    await settle();
+    media.send("loadedmetadata");
+    expect(media.time).toBe(32);
+  });
+
   it("answers the lock screen and headphone controls", async () => {
     await started();
     handlers.get("pause")!({ action: "pause" });
