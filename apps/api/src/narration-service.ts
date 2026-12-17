@@ -170,17 +170,18 @@ export async function getServiceJob(env: ServerContext, jobId: string): Promise<
 export function getServiceAudio(
   env: ServerContext,
   jobId: string,
-  options: { method?: "GET" | "HEAD"; headers?: HeadersInit } = {},
+  options: { method?: "GET" | "HEAD"; headers?: HeadersInit; signal?: AbortSignal } = {},
 ): Promise<Response> {
   const headers = new Headers(options.headers);
   headers.set("Accept-Encoding", "identity");
+  const timeout = AbortSignal.timeout(60_000);
   return serviceRequest(
     env,
     `/jobs/${encodeURIComponent(jobId)}/audio`,
     {
       method: options.method ?? "GET",
       headers,
-      signal: AbortSignal.timeout(60_000),
+      signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
     },
     new Set([304, 416]),
   );

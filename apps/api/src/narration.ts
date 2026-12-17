@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { narrationEnabled } from "./instance";
 import type { Database } from "./database";
 import { deriveNarrationText, NarrationTextError } from "./narration-text";
@@ -600,6 +601,82 @@ function verifiedAudioResponse(
   });
 }
 
+function matchesRecording(response: Response, narration: NarrationRecord): boolean {
+  const headers = response.headers;
+  return (
+    headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() === "audio/mpeg" &&
+    headers.get("x-content-sha256") === narration.audioSha256 &&
+    headers.get("x-engine-fingerprint") === narration.engineFingerprint &&
+    Number(headers.get("x-audio-duration-ms")) === narration.durationMs
+  );
+}
+
+// A slow client can outlive the provider's response deadline. Drain one
+// bounded range at a time, and never forward bytes from a broken range.
+const AUDIO_PART = 4 * 1024 * 1024;
+
+async function downloadRecording(env: ServerContext, narration: NarrationRecord): Promise<Response> {
+  const size = narration.byteSize!;
+  const stop = new AbortController();
+  const digest = createHash("sha256");
+  let start = 0;
+
+  function request(end: number) {
+    return getServiceAudio(env, narration.serviceJobId, {
+      headers: { Range: `bytes=${start}-${end}` },
+      signal: stop.signal,
+    });
+  }
+
+  // Preserve the normal full-file fallback if the provider ignores Range.
+  const first = await request(AUDIO_PART - 1);
+  if (first.status === 200) return first;
+
+  async function part(initial?: Response) {
+    const end = Math.min(size, start + AUDIO_PART) - 1;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = !attempt && initial ? initial : await request(end);
+        if (
+          response.status !== 206 ||
+          !matchesRecording(response, narration) ||
+          response.headers.get("content-range") !== `bytes ${start}-${end}/${size}` ||
+          Number(response.headers.get("content-length")) !== end - start + 1
+        ) {
+          await response.body?.cancel();
+          throw new NarrationServiceError(502, "invalid_service_output", false);
+        }
+        const bytes = await response.bytes();
+        if (bytes.length !== end - start + 1) throw new Error("Incomplete audio range");
+        digest.update(bytes);
+        start = end + 1;
+        return bytes;
+      } catch (error) {
+        if (attempt || stop.signal.aborted || (error instanceof NarrationServiceError && !error.transient))
+          throw error;
+      }
+    }
+  }
+
+  // Check the first range before committing to a successful response.
+  const head = await part(first);
+  const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    start(controller) { controller.enqueue(head); },
+    async pull(controller) {
+      const bytes = await part();
+      if (start === size && digest.digest("hex") !== narration.audioSha256)
+        throw new Error("Recording checksum mismatch");
+      controller.enqueue(bytes);
+      if (start === size) controller.close();
+    },
+    cancel() { stop.abort(); },
+  }, { highWaterMark: 0 });
+  const headers = new Headers(first.headers);
+  headers.delete("Content-Range");
+  headers.set("Content-Length", String(size));
+  return new Response(stream, { headers });
+}
+
 function failReadyAudio(env: ServerContext, narration: NarrationRecord): void {
   const now = nowIso();
   env.DB.run(
@@ -641,10 +718,10 @@ export async function authorizedNarrationAudio(
 
   let upstream: Response;
   try {
-    upstream = await getServiceAudio(env, narration.serviceJobId, {
-      method,
-      headers: forwardedAudioRequestHeaders(requestHeaders),
-    });
+    const headers = forwardedAudioRequestHeaders(requestHeaders);
+    upstream = method === "GET" && narration.byteSize > AUDIO_PART && !headers.has("range") && !headers.has("if-none-match")
+      ? await downloadRecording(env, narration)
+      : await getServiceAudio(env, narration.serviceJobId, { method, headers });
   } catch (caught) {
     if (caught instanceof NarrationServiceError && caught.status === 404) {
       failReadyAudio(env, narration);
@@ -661,16 +738,9 @@ export async function authorizedNarrationAudio(
     return verifiedAudioResponse(narration, upstream, method);
   }
 
-  const contentType = upstream.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
-  const checksum = upstream.headers.get("x-content-sha256");
-  const fingerprint = upstream.headers.get("x-engine-fingerprint");
-  const durationMs = Number(upstream.headers.get("x-audio-duration-ms"));
   const valid =
     (upstream.status === 200 || upstream.status === 206) &&
-    contentType === "audio/mpeg" &&
-    checksum === narration.audioSha256 &&
-    fingerprint === narration.engineFingerprint &&
-    durationMs === narration.durationMs &&
+    matchesRecording(upstream, narration) &&
     (upstream.status !== 200 || Number(upstream.headers.get("content-length")) === narration.byteSize);
   if (!valid) {
     await upstream.body?.cancel();

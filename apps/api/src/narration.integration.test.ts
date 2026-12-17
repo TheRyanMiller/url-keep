@@ -62,6 +62,70 @@ function environment(): ServerContext {
 }
 
 describe("URL Keep narration domain", () => {
+  it.each(["resume", "wrong range", "changed file", "corrupt", "ignored range", "short", "cancel"])(
+    "downloads long recordings in bounded ranges (%s)",
+    async (behavior) => {
+      const env = environment();
+      const part = 4 * 1024 * 1024;
+      const audio = new Uint8Array(part + 123).fill(7);
+      const digest = hash("sha256", audio);
+      env.DB.run(
+        "INSERT INTO narrations(id, article_id, service_job_id, text_sha256, status, engine_fingerprint, " +
+          "audio_sha256, byte_size, duration_ms, created_at, updated_at, finished_at) " +
+          "VALUES ('recording', ?, 'job', ?, 'ready', 'engine', ?, ?, 1234, 'now', 'now', 'now')",
+        ARTICLE_ID, hash("sha256", "text"), digest, audio.length,
+      );
+      const ranges: (string | null)[] = [];
+      vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+        ranges.push(new Headers(init.headers).get("Range"));
+        const start = ranges.length === 1 ? 0 : part;
+        const end = Math.min(start + part, audio.length);
+        const headers = new Headers({
+          "Content-Type": "audio/mpeg",
+          "Content-Length": String(end - start),
+          "Content-Range": `bytes ${start}-${end - 1}/${audio.length}`,
+          "X-Content-SHA256": digest,
+          "X-Audio-Duration-Ms": "1234",
+          "X-Engine-Fingerprint": "engine",
+        });
+        if (behavior === "ignored range") {
+          headers.delete("Content-Range");
+          headers.set("Content-Length", String(audio.length));
+          return new Response(audio, { headers });
+        }
+        let bytes = audio.slice(start, end);
+        if (start) {
+          if (behavior === "wrong range") headers.set("Content-Range", `bytes 0-122/${audio.length}`);
+          if (behavior === "changed file") headers.set("X-Content-SHA256", hash("sha256", "new"));
+          if (behavior === "corrupt") bytes[0] = 0;
+          if (behavior === "short") bytes = bytes.slice(0, 50);
+          if (behavior === "resume" && ranges.length === 2) {
+            return new Response(new ReadableStream({
+              start(controller) { controller.enqueue(new Uint8Array([99])); },
+              pull(controller) { controller.error(new TypeError("terminated")); },
+            }), { status: 206, headers });
+          }
+        }
+        return new Response(bytes, { status: 206, headers });
+      });
+      const response = await authorizedNarrationAudio(env, USER_ID, BOOKMARK_ID, new Headers(), "GET");
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-length")).toBe(String(audio.length));
+      expect(response.headers.has("content-range")).toBe(false);
+      const first = `bytes=0-${part - 1}`;
+      const last = `bytes=${part}-${audio.length - 1}`;
+      expect(ranges).toEqual([first]);
+      if (behavior === "cancel") await response.body!.cancel();
+      else if (behavior === "resume" || behavior === "ignored range")
+        expect(hash("sha256", await response.bytes())).toBe(digest);
+      else await expect(response.bytes()).rejects.toThrow();
+      if (behavior === "cancel" || behavior === "ignored range") expect(ranges).toEqual([first]);
+      else if (behavior === "short" || behavior === "resume") expect(ranges).toEqual([first, last, last]);
+      else expect(ranges).toEqual([first, last]);
+      expect(getBookmarkNarration(env, USER_ID, BOOKMARK_ID)?.status).toBe("ready");
+    },
+  );
+
   it.each([true, false])("only recounts confirmed popups and preserves the archived copy (%s)", popup => {
     const { DB: db } = environment();
     const html = popup
