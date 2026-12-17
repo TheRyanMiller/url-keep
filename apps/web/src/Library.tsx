@@ -84,9 +84,13 @@ export function DeleteConfirmation({
       <p>&ldquo;{bookmark.title}&rdquo;</p>
       {multiple && <label className="field"><span>remove</span>
         <select value={choice} onChange={e => setChoice(e.target.value)} disabled={busy}>
-          {saves.map(item => <option key={item.id} value={item.id}>
-            {item.x?.handle ? "@" + item.x.handle : "post"} · {item.x?.post_id} · {formatDate(item.created_at)}
-          </option>)}
+          {saves.map((item, index) => (
+            <option key={item.id} value={item.id}>
+              {item.x?.post_number ? "Post " + item.x.post_number + " of " + item.x.count : "Save " + (index + 1)}
+              {" · "}{formatDate(item.created_at)}
+              {index === 0 ? " · latest" : ""}
+            </option>
+          ))}
           <option value="all">all {saves.length} saves in this thread</option>
         </select>
       </label>}
@@ -387,7 +391,7 @@ function BookmarkRow({
             {x && destination.kind === "x" && x.count > 1 && (
               <Link className="menu-item" role="menuitem" to={destination.href + "#post-" + x.post_id}
                 state={{ from: "/" + location.search }} onClick={onRemember}>
-                <BookOpen aria-hidden="true" /> jump to saved post
+                <BookOpen aria-hidden="true" /> {x.post_number ? "jump to post " + x.post_number : "jump to saved post"}
               </Link>
             )}
             {(reader || video || x) && offline.online && (

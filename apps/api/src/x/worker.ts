@@ -162,10 +162,10 @@ function publish(db: Database, job: Job, received: XThread) {
   );
   db.run("DELETE FROM x_members WHERE thread_id=?", group);
   const member = db.connection.prepare(
-    "INSERT OR IGNORE INTO x_members(user_id,thread_id,post_id,quoted,article_id) VALUES(?,?,?,?,?)",
+    "INSERT OR IGNORE INTO x_members(user_id,thread_id,post_id,quoted,article_id,post_number) VALUES(?,?,?,?,?,?)",
   );
-  for (const post of thread.posts) {
-    member.run(user, group, post.id, 0, post.article_id ?? null);
+  for (const [index, post] of thread.posts.entries()) {
+    member.run(user, group, post.id, 0, post.article_id ?? null, index + 1);
     // On X, /i/article can name the internal draft ID. Associate it only
     // when an actual published status proves the mapping for this account.
     if (post.article_id)
@@ -175,7 +175,7 @@ function publish(db: Database, job: Job, received: XThread) {
         user,
         post.article_id,
       );
-    if (post.quote) member.run(user, group, post.quote.id, 1, null);
+    if (post.quote) member.run(user, group, post.quote.id, 1, null, null);
   }
   // Never move a save from another branch simply because the roots coincide.
   db.run(

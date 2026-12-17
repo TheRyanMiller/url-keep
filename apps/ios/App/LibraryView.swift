@@ -89,9 +89,15 @@ struct LibraryView: View {
         .alert("Delete this save?", isPresented: .init(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                presenting: deleting) { entry in
             let saves = entry.saves(in: library.entries)
-            Button(saves.count > 1 ? "Delete latest save" : "Delete", role: .destructive) { remove([entry]) }
             if saves.count > 1 {
+                ForEach(Array(saves.enumerated()), id: \.element.id) { index, save in
+                    let label = save.x?.post_number.map { "Remove save at post \($0) of \(save.x?.count ?? 0)" }
+                        ?? "Remove save \(index + 1)"
+                    Button(label + (index == 0 ? " (latest)" : ""), role: .destructive) { remove([save]) }
+                }
                 Button("Delete all \(saves.count) saves", role: .destructive) { remove(saves) }
+            } else {
+                Button("Delete", role: .destructive) { remove([entry]) }
             }
             Button("Cancel", role: .cancel) {}
         } message: { entry in
@@ -377,7 +383,8 @@ struct LibraryView: View {
                 }
             }
         }
-        Button("Delete", systemImage: "trash", role: .destructive) { deleting = entry }
+        Button(entry.saves(in: library.entries).count > 1 ? "Manage saves" : "Delete",
+               systemImage: "trash", role: .destructive) { deleting = entry }
     }
 
     // Publishes the saved copy, then offers its link in the share sheet.

@@ -207,10 +207,17 @@ it("saves alternate URLs once and merges verified saves without double charging 
   expect(summary(first.id).status).toBe("loading");
   expect(await process()).toBe(true);
   expect(copy(first.id).posts).toHaveLength(3);
+  expect(summary(first.id).post_number).toBe(2);
   const group = summary(first.id).group_id;
   const other = save("i/web/status/3");
   expect(await process()).toBe(true);
-  expect(summary(other.id)).toMatchObject({ group_id: group, status: "ready", post_id: "3", count: 3 });
+  expect(summary(other.id)).toMatchObject({
+    group_id: group,
+    status: "ready",
+    post_id: "3",
+    post_number: 3,
+    count: 3,
+  });
   expect(db.all("SELECT id FROM x_threads")).toHaveLength(1);
   expect(db.get("SELECT stored_bytes FROM users")).toEqual({
     stored_bytes: Buffer.byteLength(threadBody(db, user, first.id)!.body),

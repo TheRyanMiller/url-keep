@@ -2,6 +2,7 @@ import Foundation
 
 struct XSummary: Codable {
     let post_id: String
+    var post_number: Int?
     let title: String
     let handle: String?
     var article: Bool
@@ -18,7 +19,7 @@ struct XSummary: Codable {
         post_id.wholeMatch(of: #/[1-9][0-9]{0,19}/#) != nil &&
         (group_id.map { UUID(uuidString: $0) != nil } ?? true) &&
         (version.map { UUID(uuidString: $0) != nil } ?? true) &&
-        (0...100).contains(count) && words >= 0
+        (0...100).contains(count) && (post_number.map { $0 > 0 && $0 <= count } ?? true) && words >= 0
     }
     var copyID: String? {
         guard let expires_at, expires_at / 1000 > Date.now.timeIntervalSince1970 else { return nil }

@@ -55,6 +55,30 @@ afterEach(() => {
 });
 
 describe("DeleteConfirmation", () => {
+  it("shows readable post positions and removes only the selected save unless all are requested", () => {
+    const onConfirm = vi.fn();
+    const saves = [4, 1].map((position) => ({
+      ...bookmark,
+      id: "save-" + position,
+      x: {
+        post_id: "213359677214867885" + position, post_number: position, count: 7, group_id: "group",
+        version: "version", expires_at: null, handle: "reader", name: "Reader", title: "One thread",
+        article: false, words: 0, status: "ready" as const, partial: false,
+      },
+    }));
+    const row = { ...saves[0], saves };
+    render(<DeleteConfirmation bookmark={row} busy={false} error={null} onCancel={() => {}} onConfirm={onConfirm} />);
+    const select = screen.getByRole("combobox", { name: "remove" });
+    expect(screen.getByRole("option", { name: /Post 4 of 7.*latest/ })).toBeVisible();
+    expect(select).not.toHaveTextContent("213359677214867885");
+    fireEvent.change(select, { target: { value: "save-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "delete" }));
+    expect(onConfirm).toHaveBeenLastCalledWith(["save-1"]);
+    fireEvent.change(select, { target: { value: "all" } });
+    fireEvent.click(screen.getByRole("button", { name: "delete" }));
+    expect(onConfirm).toHaveBeenLastCalledWith(["save-4", "save-1"]);
+  });
+
   it("opens a clear modal and exposes explicit cancel and delete actions", () => {
     const onCancel = vi.fn();
     const onConfirm = vi.fn();

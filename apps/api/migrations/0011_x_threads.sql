@@ -23,6 +23,7 @@ CREATE TABLE x_members (
   post_id TEXT NOT NULL,
   article_id TEXT,
   quoted INTEGER NOT NULL DEFAULT 0,
+  post_number INTEGER CHECK(post_number BETWEEN 1 AND 100),
   PRIMARY KEY(user_id,post_id,thread_id,quoted),
   FOREIGN KEY(user_id,thread_id) REFERENCES x_threads(user_id,id) ON DELETE CASCADE
 );

@@ -66,6 +66,7 @@ const link = z
   .regex(/^https?:\/\//);
 export const xSummarySchema = z.object({
   post_id: id,
+  post_number: z.number().int().min(1).max(100).optional(),
   status: z.enum(["link", "loading", "ready", "error", "unavailable", "quota"]),
   handle: handle.nullable(),
   name: z.string().nullable(),

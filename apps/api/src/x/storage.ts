@@ -10,7 +10,7 @@ export function xSaveStatement(bookmark: BookmarkRecord, enabled: boolean): Stat
      SELECT b.id,b.user_id,coalesce((SELECT post_id FROM x_members WHERE user_id=b.user_id
        AND article_id=? AND quoted=0 LIMIT 1),?),?,CASE WHEN ? THEN 'loading' ELSE 'link' END,
        CASE WHEN ? THEN 0 ELSE NULL END
-     FROM bookmarks b JOIN users u ON b.user_id=u.id WHERE b.id=? AND b.user_id=?`,
+     FROM bookmarks b WHERE b.id=? AND b.user_id=?`,
     address.article ? address.id : null,
     address.id,
     address.article ? address.id : null,
@@ -32,6 +32,7 @@ export function queueX(db: Database, user: string, bookmark: string) {
 
 type SummaryRow = {
   post_id: string;
+  post_number: number | null;
   article_words: number | null;
   state: XSummary["status"];
   group_id: string | null;
@@ -53,9 +54,10 @@ export function xSummary(
   if (!address || bookmark.extractionStatus === "complete") return;
   const row = available
     ? db.get<SummaryRow>(
-        `SELECT s.state,s.post_id,t.article_words,t.id AS group_id,t.version,t.title,t.handle,t.name,t.post_count,t.partial,t.expires_at
+        `SELECT s.state,s.post_id,m.post_number,t.article_words,t.id AS group_id,t.version,t.title,t.handle,t.name,t.post_count,t.partial,t.expires_at
      FROM x_saves s
      LEFT JOIN x_threads t ON t.id=s.thread_id AND t.user_id=s.user_id AND t.expires_at>?
+     LEFT JOIN x_members m ON m.thread_id=t.id AND m.user_id=s.user_id AND m.post_id=s.post_id AND m.quoted=0
      WHERE s.bookmark_id=? AND s.user_id=?`,
         Date.now(),
         bookmark.id,
@@ -68,6 +70,7 @@ export function xSummary(
       : row?.title || xTitle(bookmark.title, address.handle);
   return {
     post_id: row?.post_id || address.id,
+    post_number: row?.post_number ?? undefined,
     title,
     article: address.article || row?.article_words != null,
     words: row?.article_words ?? 0,
