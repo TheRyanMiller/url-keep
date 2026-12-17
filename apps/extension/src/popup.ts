@@ -122,7 +122,7 @@ async function savePage() {
     });
     tab.bookmarkId = item.bookmark.id;
     if (x) {
-      saved(item.bookmark.x?.enabled ? "✓ saved to X reader" : "✓ X link saved");
+      saved("✓ saved to X");
     } else if (outcome === "link_saved") {
       saved(item.bookmark.bucket === "videos" ? "✓ video saved" : "✓ link saved");
     } else {

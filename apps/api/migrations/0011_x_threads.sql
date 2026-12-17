@@ -1,7 +1,5 @@
 -- The original bookmark remains the authority for titles, links and deletion.
 -- A thread is a private, expiring cache shared by saves in one account.
-ALTER TABLE users ADD COLUMN x_enabled INTEGER NOT NULL DEFAULT 0 CHECK(x_enabled IN (0,1));
-
 CREATE TABLE x_threads (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -64,12 +62,6 @@ CREATE TRIGGER x_sync_save AFTER UPDATE OF state,thread_id ON x_saves
 WHEN OLD.state IS NOT NEW.state OR OLD.thread_id IS NOT NEW.thread_id
 BEGIN
   UPDATE offline_sync_state SET revision=revision+1 WHERE user_id=NEW.user_id;
-END;
-CREATE TRIGGER x_sync_setting AFTER UPDATE OF x_enabled ON users
-WHEN OLD.x_enabled IS NOT NEW.x_enabled
-BEGIN
-  INSERT INTO offline_sync_state(user_id,revision) VALUES(NEW.id,1)
-    ON CONFLICT(user_id) DO UPDATE SET revision=revision+1;
 END;
 CREATE TRIGGER x_charge_insert AFTER INSERT ON x_threads
 BEGIN

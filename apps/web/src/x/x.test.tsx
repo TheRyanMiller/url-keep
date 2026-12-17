@@ -62,7 +62,6 @@ function item(id: string): ManifestItem {
       share_url: null,
       x: {
         status: "ready",
-        enabled: true,
         post_id: id,
         group_id: group,
         version: story.version,

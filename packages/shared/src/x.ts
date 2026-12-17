@@ -66,7 +66,6 @@ const link = z
   .regex(/^https?:\/\//);
 export const xSummarySchema = z.object({
   post_id: id,
-  enabled: z.boolean(),
   status: z.enum(["link", "loading", "ready", "error", "unavailable", "quota"]),
   handle: handle.nullable(),
   name: z.string().nullable(),
@@ -151,7 +150,6 @@ export type XThread = z.infer<typeof xThreadSchema>;
 export type XPost = z.infer<typeof post>;
 export type XContent = z.infer<typeof content>;
 export type XPart = z.infer<typeof part>;
-export const xPreferenceSchema = z.object({ enabled: z.boolean() });
 
 export function xPostUrl(post: Pick<XContent, "handle" | "id">) {
   return "https://x.com/" + post.handle + "/status/" + post.id;

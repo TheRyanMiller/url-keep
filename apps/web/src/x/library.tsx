@@ -37,7 +37,6 @@ export function asXBookmark(item: LibraryBookmark): LibraryBookmark {
     article: address.article,
     words: 0,
     status: "link",
-    enabled: false,
     name: null,
     handle: address.handle,
     title: xTitle(item.title, address.handle),

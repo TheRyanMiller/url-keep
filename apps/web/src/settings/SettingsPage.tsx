@@ -14,7 +14,6 @@ import {
   LibraryTransfer,
   ManageAccess,
   OfflineReading,
-  XSettings,
   copyWithToast,
 } from "./LibrarySettings";
 
@@ -361,7 +360,6 @@ export function SettingsPage() {
       <main className="settings-sections">
         <AppearanceSettings />
         <OfflineReading />
-        {auth.instance.capabilities.x_threads && <XSettings />}
         {auth.instance.capabilities.narration ? (
           <Suspense fallback={<TransitionHold />}>
             <OfflineAudioSettings />

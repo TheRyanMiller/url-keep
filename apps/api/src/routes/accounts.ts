@@ -106,7 +106,7 @@ accounts.use("*", async (c, next) => {
     if (!allowed(c.env, "write:" + user.id, 600, 3600)) return limited();
     if (/\/(capture|extract)$/.test(path) && !allowed(c.env, "extract:" + user.id, 240, 3600))
       return limited();
-    if ((path.endsWith("/x/refresh") || path === "/x/preferences") &&
+    if (path.endsWith("/x/refresh") &&
         !allowed(c.env, "x:" + user.id, 120, 3600)) return limited();
     if (path.includes("/narration") && !allowed(c.env, "audio:" + user.id, 30, 86400)) return limited();
   }

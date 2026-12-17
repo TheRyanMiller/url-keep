@@ -9,7 +9,7 @@ import {
   RefreshCw,
   WifiOff,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ReaderDocument } from "../Reader";
 import { useAuth, useOffline } from "../session";
@@ -124,8 +124,7 @@ function Reader({ id }: { id: string }) {
     setBusy(true);
     setError("");
     try {
-      if (x.enabled) await client.refreshX(id);
-      else await client.xPreferences(true, id);
+      await client.refreshX(id);
       await refresh(true);
     } catch (e) {
       toast.error(formatError(e, "Couldn’t start the lookup"));
@@ -133,6 +132,16 @@ function Reader({ id }: { id: string }) {
       setBusy(false);
     }
   }
+
+  // Opening an older save requests just this post. An error leaves a manual
+  // retry, never a new lookup on each manifest poll.
+  const requested = useRef(false);
+  useEffect(() => {
+    if (!x || !canLoad || loading || busy || requested.current || xHasCopy(x)) return;
+    if (x.status !== "link" && x.status !== "ready") return;
+    requested.current = true;
+    void check();
+  }, [x, canLoad, loading, busy]);
 
   const back = (
     <Link
@@ -227,13 +236,6 @@ function Reader({ id }: { id: string }) {
                     {error ||
                       (loading ? "Opening…" : !online ? "Connect to download this copy." : message(x))}
                   </p>
-                  {!x.enabled && canLoad && (
-                    <p className="x-explain">
-                      Turning on the X reader sends this post ID and new X saves to FxEmbed through your
-                      server. Images come from X. Other existing saves stay link-only until you load
-                      them. You can turn this off in Settings.
-                    </p>
-                  )}
                   {x.status === "unavailable" && xAddress(row.url)?.article && (
                     <p className="x-explain">
                       An internal Article link may require sign-in.{" "}
@@ -253,13 +255,11 @@ function Reader({ id }: { id: string }) {
                       >
                         {busy
                           ? "loading…"
-                          : !x.enabled
-                            ? "enable X reader & load"
-                            : x.status === "link"
-                              ? isArticle
-                                ? "load article"
-                                : "load thread"
-                              : "try again"}
+                          : x.status === "link"
+                            ? isArticle
+                              ? "load article"
+                              : "load thread"
+                            : "try again"}
                       </button>
                     )}
                     {online && (

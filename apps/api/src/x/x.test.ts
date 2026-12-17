@@ -15,7 +15,7 @@ import { articleBlocks } from "./article";
 import { normalizePost } from "./content";
 import { chain, lookupThread, LookupFailure, RETENTION } from "./thread";
 import { runOneX, joinWindows, maintainX } from "./worker";
-import { setPreference, xSummary, threadBody, queueX } from "./storage";
+import { xSummary, threadBody, queueX } from "./storage";
 
 const post = (id: number, parent = id - 1, author = "123") => ({
   type: "status",
@@ -35,13 +35,17 @@ const fixture = (rows = [post(3), post(2), post(1)]) =>
     return Response.json({ code: status ? 200 : 404, status, thread: rows });
   });
 
-function setup(opt = true) {
+function setup(automatic = true) {
   const store = testDatabase();
   const db = store.db;
   const user = "user-1";
-  if (opt) setPreference(db, user, true);
   const save = (path: string, title?: string) => {
-    const r = saveBookmark(store, user, { url: "https://x.com/" + path, saved_via: "web", title }, true);
+    const r = saveBookmark(
+      store,
+      user,
+      { url: "https://x.com/" + path, saved_via: "web", title },
+      automatic,
+    );
     if (r instanceof Response) throw Error(String(r.status));
     return r.bookmark;
   };
@@ -245,7 +249,7 @@ it("links a raw article ID only after the publisher post proves it, retaining th
   expect(save("writer/status/1").id).toBe(bookmark.id);
 });
 
-it("holds the best copy across a short response, limits retries, and purges on opt-out and expiry", async () => {
+it("holds the best copy across a short response, limits retries, and purges when the server disables lookups or the copy expires", async () => {
   const { db, user, save, process, summary, copy } = setup();
   const item = save("i/status/1");
   await process();
@@ -261,10 +265,10 @@ it("holds the best copy across a short response, limits retries, and purges on o
     Date.now() + 590000,
   );
   expect(summary(item.id).count).toBe(3);
-  setPreference(db, user, false);
-  expect(summary(item.id)).toMatchObject({ version: null, enabled: false, status: "link" });
+  maintainX(db, false);
+  expect(summary(item.id)).toMatchObject({ version: null, status: "link" });
   expect(await process()).toBe(false);
-  setPreference(db, user, true, item.id);
+  queueX(db, user, item.id);
   await process();
   db.run("UPDATE x_threads SET expires_at=expires_at-?", RETENTION + 1000);
   maintainX(db, true);
@@ -272,7 +276,7 @@ it("holds the best copy across a short response, limits retries, and purges on o
   expect(threadBody(db, user, item.id)).toBeNull();
 });
 
-it("never re-creates a deleted or opted-out save from a late response and respects the account limit", async () => {
+it("never re-creates a deleted or cancelled save from a late response and respects the account limit", async () => {
   const { db, user, store, save, process, summary } = setup();
   const item = save("a/status/1");
   await process(async (url) => {
@@ -282,11 +286,11 @@ it("never re-creates a deleted or opted-out save from a late response and respec
   expect(db.all("SELECT * FROM x_threads")).toHaveLength(0);
   const other = save("a/status/2");
   await process(async (url) => {
-    setPreference(db, user, false);
+    maintainX(db, false);
     return fixture()(url);
   });
   expect(summary(other.id).version).toBeNull();
-  setPreference(db, user, true, other.id);
+  queueX(db, user, other.id);
   db.run("UPDATE users SET max_bytes=2");
   await process();
   expect(summary(other.id)).toMatchObject({ status: "quota", version: null });
@@ -303,7 +307,7 @@ it("refuses mismatched IDs, malformed payloads, and oversized replies without fo
   await expect(lookupThread("../", fixture())).rejects.toBeInstanceOf(LookupFailure);
 });
 
-it("enforces opt-in, versioned access, deletion, and limited tokens through the HTTP API", async () => {
+it("loads a legacy link on demand, enforces versioned access, deletion and limited tokens", async () => {
   const { db, user, store, save, process } = setup(false);
   const app = api();
   const env = {
@@ -340,10 +344,7 @@ it("enforces opt-in, versioned access, deletion, and limited tokens through the 
   const path = "/bookmarks/" + link.id + "/x";
   expect(await process()).toBe(false);
   expect((await request(path)).status).toBe(404);
-  expect((await request(path + "/refresh", "POST")).status).toBe(409);
-  expect((await request("/x/preferences", "PUT", { enabled: true, bookmark_id: link.id })).status).toBe(
-    200,
-  );
+  expect((await request(path + "/refresh", "POST")).status).toBe(202);
   const revision = store.getSyncRevision(user);
   await process();
   expect(store.getSyncRevision(user)).toBeGreaterThan(revision);

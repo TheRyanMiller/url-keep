@@ -1,6 +1,5 @@
 import {
   instanceSchema,
-  xPreferenceSchema,
   xThreadSchema,
   type XThread,
   watchChangesSchema,
@@ -299,13 +298,6 @@ export class UrlKeepClient {
     return this.request(`/sync/manifest${suffix}`, {
       cache: "no-store",
       schema: manifestResponseSchema,
-    });
-  }
-
-  async xPreferences(enabled?: boolean, bookmark_id?: string): Promise<{ enabled: boolean }> {
-    return this.request("/x/preferences", {
-      ...(enabled === undefined ? {} : { method: "PUT" as const, body: { enabled, bookmark_id } }),
-      schema: xPreferenceSchema,
     });
   }
 

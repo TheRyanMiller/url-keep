@@ -196,12 +196,7 @@ function publish(db: Database, job: Job, received: XThread) {
 }
 
 function hasLease(db: Database, job: Job) {
-  return db.get(
-    `SELECT 1 FROM x_saves s JOIN users u ON u.id=s.user_id
-    WHERE s.bookmark_id=? AND s.lease=? AND u.x_enabled=1`,
-    job.bookmark_id,
-    job.lease,
-  );
+  return db.get(`SELECT 1 FROM x_saves WHERE bookmark_id=? AND lease=?`, job.bookmark_id, job.lease);
 }
 
 function finishFailure(db: Database, job: Job, error: unknown) {
@@ -230,8 +225,7 @@ export async function runOneX(
   const db = env.DB;
   const job = db.get<Job>(
     `UPDATE x_saves SET lease=?,next_at=?,attempts=attempts+1
-     WHERE bookmark_id=(SELECT s.bookmark_id FROM x_saves s JOIN users u ON u.id=s.user_id
-       WHERE s.next_at<=? AND u.x_enabled=1 ORDER BY s.next_at LIMIT 1)
+     WHERE bookmark_id=(SELECT bookmark_id FROM x_saves WHERE next_at<=? ORDER BY next_at LIMIT 1)
      RETURNING bookmark_id,user_id,post_id,attempts,lease`,
     makeId(),
     Date.now() + 60_000,
@@ -257,13 +251,18 @@ export function maintainX(db: Database, enabled: boolean) {
   const now = Date.now();
   db.run("DELETE FROM x_threads WHERE expires_at<=?", now);
   if (!enabled) {
-    db.run("UPDATE x_saves SET next_at=NULL,lease=NULL,state='link' WHERE next_at IS NOT NULL");
+    db.transaction(() => {
+      db.run("DELETE FROM x_threads");
+      db.run(
+        "UPDATE x_saves SET next_at=NULL,lease=NULL,state='link' WHERE state!='link' OR next_at IS NOT NULL",
+      );
+    });
     return;
   }
   db.run(
     `UPDATE x_saves SET state='loading',next_at=?,attempts=0 WHERE bookmark_id IN (
        SELECT min(s.bookmark_id) FROM x_saves s JOIN x_threads t ON s.thread_id=t.id
-       JOIN users u ON u.id=s.user_id WHERE u.x_enabled AND t.last_attempt<?
+       WHERE t.last_attempt<?
        AND EXISTS(SELECT 1 FROM access_tokens a WHERE a.user_id=s.user_id
          AND a.revoked_at IS NULL AND a.last_used_at>?)
        GROUP BY t.id HAVING min(s.state='ready' AND s.next_at IS NULL)=1 LIMIT 5)`,
