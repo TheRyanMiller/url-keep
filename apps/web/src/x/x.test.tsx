@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "fake-indexeddb/auto";
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import type { UrlKeepClient } from "@url-keep/api-client";
 import type { ManifestItem, XThread } from "@url-keep/shared";
@@ -179,7 +179,9 @@ it("renders native article blocks, byline, saved marker, quote and offline photo
     "src",
     Object.values(story.images)[0],
   );
-  expect(screen.getByLabelText("Quoted post by @test")).toBeVisible();
+  const quote = screen.getByLabelText("Quoted post by @test");
+  expect(quote).toBeVisible();
+  expect(within(quote).queryByRole("button")).toBeNull();
   Object.defineProperties(HTMLDialogElement.prototype, {
     showModal: {
       configurable: true,
@@ -196,6 +198,39 @@ it("renders native article blocks, byline, saved marker, quote and offline photo
   });
   fireEvent.click(screen.getByRole("button", { name: "An offline image" }));
   expect(screen.getByRole("dialog")).toBeVisible();
+});
+
+it.each(["post", "article"])("uses an icon to expand and collapse a quoted %s offline", (kind) => {
+  const quote = {
+    ...story.posts[1],
+    parts: [{ text: kind === "post" ? "A long quote. ".repeat(30) : "Preview" }],
+    blocks: kind === "article" ? [{ kind: "paragraph" as const, parts: [{ text: "Full article" }] }] : [],
+    media: [
+      { url: Object.keys(story.images)[0], alt: "Quoted photo", video: false, width: 35, height: 20 },
+    ],
+  };
+  const post = { ...story.posts[0], quote };
+  render(
+    <MemoryRouter>
+      <ReadingPost post={post} size="m" index={0} count={1} saved images={story.images} online={false} />
+    </MemoryRouter>,
+  );
+  const card = within(screen.getByLabelText("Quoted post by @test"));
+  const button = card.getByRole("button", { name: "Expand quote", expanded: false });
+  expect(button.textContent).toBe("");
+  expect(button.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+  expect(card.queryByRole("img", { name: "Quoted photo" })).toBeNull();
+  expect(card.queryByText("Full article")).toBeNull();
+  button.focus();
+  fireEvent.click(button);
+  expect(card.getByRole("button", { name: "Collapse quote", expanded: true })).toHaveFocus();
+  expect(button.textContent).toBe("");
+  expect(card.getByRole("img", { name: "Quoted photo" })).toBeVisible();
+  if (kind === "article") expect(card.getByText("Full article")).toBeVisible();
+  fireEvent.click(button);
+  expect(card.getByRole("button", { name: "Expand quote", expanded: false })).toHaveFocus();
+  expect(card.queryByRole("img", { name: "Quoted photo" })).toBeNull();
+  expect(card.queryByText("Full article")).toBeNull();
 });
 
 it("keeps previously opened X reads downloaded through later versions outside the latest 20", async () => {

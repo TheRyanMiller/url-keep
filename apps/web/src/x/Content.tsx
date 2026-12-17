@@ -6,7 +6,7 @@ import {
   type XPost,
   type XThread,
 } from "@url-keep/shared";
-import { ArrowUpRight, Bookmark, ImageOff, Play, Plus } from "lucide-react";
+import { ArrowUpRight, Bookmark, ChevronDown, ImageOff, Play, Plus } from "lucide-react";
 import { Fragment, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Dialog, formatDate } from "../ui";
@@ -255,21 +255,22 @@ function QuotedPost({ post, images }: { post: XContent; images: Images }) {
       <div className={long && !expanded ? "x-text x-collapsed" : "x-text"} dir="auto">
         <TextParts parts={post.parts} />
       </div>
-      {long && (
-        <button
-          type="button"
-          className="text-action"
-          aria-expanded={expanded}
-          onClick={() => setExpanded(!expanded)}
-        >
-          {expanded ? "Collapse quote" : "Read quote"}
-        </button>
-      )}
       {(!long || expanded) && (
         <>
           <Attachments post={post} images={images} />
           {post.blocks?.length ? <ArticleBlocks post={post} images={images} /> : null}
         </>
+      )}
+      {long && (
+        <button
+          type="button"
+          className="x-quote-toggle"
+          aria-label={expanded ? "Collapse quote" : "Expand quote"}
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          <ChevronDown size={22} aria-hidden="true" />
+        </button>
       )}
     </aside>
   );

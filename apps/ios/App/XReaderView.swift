@@ -525,7 +525,16 @@ private struct XQuote: View {
                 }
             }
             if long {
-                Button(expanded ? "Show less" : "Read quoted post") { expanded.toggle() }.font(.footnote.weight(.medium))
+                Button { expanded.toggle() } label: {
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(colors.muted)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(expanded ? "Collapse quote" : "Expand quote")
+                .padding(.vertical, -10)
             }
         }
         .font(.callout).lineSpacing(3).padding(15)

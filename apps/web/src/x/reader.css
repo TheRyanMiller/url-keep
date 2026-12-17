@@ -121,7 +121,20 @@
 .x-quote .x-author { text-decoration: none; color: var(--muted); }
 .x-quote .x-author img { width: 28px; height: 28px; }
 .x-quote .x-text { margin-top: 0; }
-.x-quote .text-action { margin-top: 8px; font-size: var(--text-xs); }
+.x-quote .x-quote-toggle {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-height: 44px;
+  margin: 4px 0 -10px;
+  color: var(--muted);
+  border-radius: var(--radius);
+}
+.x-quote-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.x-quote-toggle:is(:focus-visible, :active) { color: var(--fg); background: var(--pressed); }
+@media (hover: hover) {
+  .x-quote-toggle:hover { color: var(--fg); background: var(--hover); }
+}
 .x-collapsed { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .x-start .stack { padding-top: 25px; line-height: 1.65; }
 .x-explain { color: var(--muted); font-size: var(--text-sm); max-width: 62ch; }
