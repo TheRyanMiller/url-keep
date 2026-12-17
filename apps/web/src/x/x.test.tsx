@@ -203,8 +203,7 @@ it("renders native article blocks, byline, saved marker, quote and offline photo
   expect(screen.getByRole("dialog")).toBeVisible();
 });
 
-it("ends a thread at the last post and keeps saved-post mode in the jump menu", async () => {
-  const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+function renderReader() {
   render(
     <MemoryRouter initialEntries={["/x/2"]}>
       <Routes>
@@ -212,7 +211,64 @@ it("ends a thread at the last post and keeps saved-post mode in the jump menu", 
       </Routes>
     </MemoryRouter>,
   );
-  const body = await screen.findByRole("main");
+  return screen.findByRole("main");
+}
+
+it("opens a standalone post directly at the author even when it quotes another post", async () => {
+  const { bookmark } = item("2");
+  bookmark.x!.count = 1;
+  vi.spyOn(readerManager, "getBookmarks").mockResolvedValue([bookmark]);
+  vi.spyOn(readerManager, "getThread").mockResolvedValue({
+    ...story,
+    posts: [{ ...story.posts[1], parent: null, quote: story.posts[0] }],
+  });
+  const body = await renderReader();
+  expect(body.firstElementChild).toHaveAttribute("id", "post-2");
+  expect(screen.getByLabelText("Quoted post by @test")).toBeVisible();
+  expect(screen.queryByText("1 post")).toBeNull();
+  expect(screen.queryByText("available offline")).toBeNull();
+});
+
+it("keeps missing-post and refresh warnings above a single downloaded post", async () => {
+  const { bookmark } = item("2");
+  bookmark.x = { ...bookmark.x!, count: 1, partial: true, status: "error" };
+  vi.spyOn(readerManager, "getBookmarks").mockResolvedValue([bookmark]);
+  vi.spyOn(readerManager, "getThread").mockResolvedValue({
+    ...story,
+    posts: [story.posts[1]],
+    earlier: true,
+  });
+  await renderReader();
+  expect(screen.queryByText("Partial thread")).toBeNull();
+  expect(screen.getByText("Earlier replies may be missing.")).toBeVisible();
+  expect(screen.getByText(/Couldn’t update/)).toBeVisible();
+  expect(screen.queryByText("1 post")).toBeNull();
+});
+
+it("keeps reading time and section navigation for a single X Article", async () => {
+  const { bookmark } = item("2");
+  bookmark.x = { ...bookmark.x!, count: 1, article: true, words: 450 };
+  vi.spyOn(readerManager, "getBookmarks").mockResolvedValue([bookmark]);
+  vi.spyOn(readerManager, "getThread").mockResolvedValue({
+    ...story,
+    posts: [{
+      ...story.posts[1],
+      parent: null,
+      blocks: [
+        { kind: "heading", parts: [{ text: "Introduction" }] },
+        { kind: "heading", parts: [{ text: "Conclusion" }] },
+      ],
+    }],
+  });
+  await renderReader();
+  expect(screen.getByText("Article · 2 min")).toBeVisible();
+  expect(screen.getByRole("button", { name: "2 sections" })).toBeVisible();
+});
+
+it("ends a thread at the last post and keeps saved-post mode in the jump menu", async () => {
+  const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  const body = await renderReader();
+  expect(screen.getByText("2 posts")).toBeVisible();
   expect(body.lastElementChild).toHaveAttribute("id", "post-2");
   expect(body.querySelector("footer")).toBeNull();
   expect(screen.getByRole("button", { name: "Check for more posts" })).toBeVisible();

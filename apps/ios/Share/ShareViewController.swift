@@ -88,13 +88,13 @@ private struct SaveView: View {
     // Every save: the mark, and one word once the bookmark is in.
     private var moment: some View {
         VStack(spacing: 10) {
-            Mark(placed: share.sliding)
+            Mark(sliding: share.sliding, placed: share.placed)
                 .animation(.easeOut(duration: ShareSave.slip), value: share.sliding)
             Text("Saved").font(.headline.monospaced())
                 .opacity(share.placed ? 1 : 0)
                 .accessibilityHidden(!share.placed)
-                .animation(.easeOut(duration: 0.09), value: share.placed)
         }
+        .animation(.easeOut(duration: 0.09), value: share.placed)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -120,15 +120,25 @@ private struct SaveView: View {
 // The globe of the logo, whose bookmark slips into place once a save is kept.
 private struct Mark: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.pageColors) private var colors
+    let sliding: Bool
     let placed: Bool
+
+    private var jade: Color {
+        scheme == .dark
+            ? Color(red: 89 / 255, green: 214 / 255, blue: 155 / 255)
+            : Color(red: 25 / 255, green: 130 / 255, blue: 82 / 255)
+    }
 
     var body: some View {
         ZStack {
             part("url-keep-globe")
             // From just above, the way a bookmark goes into a book. With Reduce Motion it only appears.
             part("url-keep-bookmark")
-                .offset(y: placed || reduceMotion ? 0 : -14)
-                .opacity(placed ? 1 : 0)
+                .foregroundStyle(placed ? jade : colors.ink)
+                .offset(y: sliding || reduceMotion ? 0 : -14)
+                .opacity(sliding ? 1 : 0)
         }
         .frame(width: 50, height: 50)
         .accessibilityHidden(true)

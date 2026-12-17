@@ -57,7 +57,7 @@ struct XReaderView<Actions: View>: View {
                 }.foregroundStyle(colors.ink)
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if let thread, thread.posts.count > 1 || thread.posts.contains(where: { $0.blocks?.contains { $0.title != nil } == true }) {
+                if let thread, thread.hasOutline {
                     Button("Jump to post or section", systemImage: "list.bullet") { outline = true }
                 }
                 Button("Reading style", systemImage: "textformat.size") { preferences = true }
@@ -203,11 +203,16 @@ private struct XDocument: View {
     private var saved: [Entry] { entry.saves(in: library.entries) }
     private var ids: Set<String> { Set(saved.compactMap { $0.x?.post_id }) }
 
+    private var showsSummary: Bool { copy.hasOutline || entry.x?.article == true }
+    private var refreshFailed: Bool { ["error", "quota", "unavailable"].contains(entry.x?.status ?? "") }
+    private var hasHeader: Bool { showsSummary || entry.x?.partial == true || copy.earlier || refreshFailed }
+    private var startID: String { hasHeader ? "start" : copy.posts.first?.id ?? "start" }
+
     var body: some View {
         let anchors = ids
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18 * leading / 0.31) {
-                overview.id("start")
+                if hasHeader { overview.id("start") }
                 ForEach(single ? items.filter { $0.post.id == entry.x?.post_id } : items) { item in
                     section(item, saved: anchors.contains(item.post.id)).id(item.id)
                 }
@@ -242,7 +247,10 @@ private struct XDocument: View {
             }
         }
         .onChange(of: jump) {
-            if let jump { position = jump; self.jump = nil }
+            if let jump {
+                position = jump == "start" ? startID : jump
+                self.jump = nil
+            }
         }
         .task(id: position) {
             do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
@@ -261,30 +269,34 @@ private struct XDocument: View {
 
     private func remember() {
         guard !single, !items.isEmpty else { return }
-        library.rememberX(atEnd || position == "start" ? nil : position, in: entry)
+        library.rememberX(atEnd || position == startID ? nil : position, in: entry)
     }
 
     private var overview: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Text(single ? "Saved post" : entry.x?.label ?? "X")
-                if !single && entry.x?.partial == true { Text("· partial") }
-                if library.threads.contains(copy.version) {
-                    Image(systemName: "arrow.down.circle.fill").accessibilityLabel("Downloaded")
-                }
-                Spacer()
-                if single {
-                    Button("Show thread") { single = false; jump = entry.x?.post_id }
-                } else if ids.count > 1 {
-                    Button("\(ids.count) saves ↓") { outline = true }
-                } else if copy.posts.count > 1, let i = copy.posts.firstIndex(where: { $0.id == entry.x?.post_id }) {
-                    Button("Saved at \(i + 1) ↓") { jump = entry.x?.post_id }
-                } else if items.contains(where: { if case let .block(b) = $0.kind { return b.title != nil }; return false }) {
-                    Button("Contents ↓") { outline = true }
-                }
-            }.font(.footnote.monospaced())
+            if showsSummary {
+                HStack(spacing: 8) {
+                    Text(single ? "Saved post" : entry.x?.label ?? "X")
+                    if !single && entry.x?.partial == true { Text("· partial") }
+                    if library.threads.contains(copy.version) {
+                        Image(systemName: "arrow.down.circle.fill").accessibilityLabel("Downloaded")
+                    }
+                    Spacer()
+                    if single {
+                        Button("Show thread") { single = false; jump = entry.x?.post_id }
+                    } else if ids.count > 1 {
+                        Button("\(ids.count) saves ↓") { outline = true }
+                    } else if copy.posts.count > 1, let i = copy.posts.firstIndex(where: { $0.id == entry.x?.post_id }) {
+                        Button("Saved at \(i + 1) ↓") { jump = entry.x?.post_id }
+                    } else if copy.hasOutline {
+                        Button("Contents ↓") { outline = true }
+                    }
+                }.font(.footnote.monospaced())
+            } else if !copy.earlier, entry.x?.partial == true {
+                Text(copy.posts.first?.preview == true ? "Preview only" : "Partial thread")
+            }
             if !single, copy.earlier { Text("Earlier posts could not be retrieved.") }
-            if let state = entry.x?.status, ["error", "quota", "unavailable"].contains(state) {
+            if refreshFailed {
                 Text("Refresh failed. Showing your previous download.")
             }
         }.font(.callout).foregroundStyle(colors.muted)

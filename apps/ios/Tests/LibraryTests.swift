@@ -1308,6 +1308,17 @@ extension LibraryTests {
         XCTAssertNil(old.x?.copyID)
     }
 
+    func testXReaderOffersAnOutlineForThreadsAndArticleHeadingsOnly() throws {
+        let copy = try XThread.decode(Data(xCopy.utf8), for: XCTUnwrap(post("102").x))
+        func alone(_ post: XThread.Post) -> XThread {
+            XThread(version: copy.version, checked_at: copy.checked_at, earlier: false, later: false,
+                    branches: [], posts: [post], images: copy.images)
+        }
+        XCTAssertTrue(copy.hasOutline)
+        XCTAssertTrue(alone(copy.posts[0]).hasOutline)
+        XCTAssertFalse(alone(copy.posts[1]).hasOutline)
+    }
+
     func testXReaderKeepsExactSectionIDsAndRejectsWrongVersionOrAnchor() throws {
         let data = Data(xCopy.utf8)
         let x = try XCTUnwrap(post("102").x)

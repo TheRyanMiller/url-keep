@@ -176,6 +176,7 @@ function Reader({ id }: { id: string }) {
   };
   const show = thread && thread.version === x?.version && xHasCopy(x) ? thread : null;
   const isArticle = x?.article;
+  const showsSummary = posts.length > 1 || isArticle || sections.length > 0;
   const checkLabel = isArticle ? "Refresh Article" : "Check for more posts";
   return (
     <div className="page reader-page x-page" aria-busy={loading || preparing}>
@@ -273,48 +274,53 @@ function Reader({ id }: { id: string }) {
               </article>
             ) : (
               <main className="reader-shell x-read">
-                <div className="x-overview">
-                  <div className="reader-meta">
-                    <span>{single ? "Saved post" : xLabel(x)}</span>
-                    {!single && x.partial && <span>partial</span>}
-                    <span
-                      className="x-available"
-                      title={"Downloaded " + new Date(show.checked_at).toLocaleString()}
-                    >
-                      {online ? <CloudCheck size={14} /> : <WifiOff size={14} />}
-                      {online ? "available offline" : "offline"}
-                    </span>
+                {showsSummary && (
+                  <div className="x-overview">
+                    <div className="reader-meta">
+                      <span>{single ? "Saved post" : xLabel(x)}</span>
+                      {!single && x.partial && <span>partial</span>}
+                      <span
+                        className="x-available"
+                        title={"Downloaded " + new Date(show.checked_at).toLocaleString()}
+                      >
+                        {online ? <CloudCheck size={14} /> : <WifiOff size={14} />}
+                        {online ? "available offline" : "offline"}
+                      </span>
+                    </div>
+                    {single ? (
+                      <button
+                        type="button"
+                        className="text-action x-jump"
+                        aria-label="Show thread"
+                        title="Show thread"
+                        onClick={() => jump("post-" + x.post_id)}
+                      >
+                        <List size={15} /> {xLabel(x)}
+                      </button>
+                    ) : canFocusPost && (
+                      <button
+                        type="button"
+                        className="text-action x-jump"
+                        onClick={() => (postIds.size > 1 ? setOutline(true) : jump("post-" + x.post_id))}
+                      >
+                        <Bookmark size={14} />{" "}
+                        {postIds.size > 1 ? postIds.size + " saves" : "Saved at " + (here + 1)}
+                      </button>
+                    )}
+                    {!!sections.length && posts.length === 1 && (
+                      <button
+                        type="button"
+                        className="text-action x-jump"
+                        onClick={() => setOutline(true)}
+                      >
+                        <List size={15} /> {sections.length} sections
+                      </button>
+                    )}
                   </div>
-                  {single ? (
-                    <button
-                      type="button"
-                      className="text-action x-jump"
-                      aria-label="Show thread"
-                      title="Show thread"
-                      onClick={() => jump("post-" + x.post_id)}
-                    >
-                      <List size={15} /> {xLabel(x)}
-                    </button>
-                  ) : canFocusPost && (
-                    <button
-                      type="button"
-                      className="text-action x-jump"
-                      onClick={() => (postIds.size > 1 ? setOutline(true) : jump("post-" + x.post_id))}
-                    >
-                      <Bookmark size={14} />{" "}
-                      {postIds.size > 1 ? postIds.size + " saves" : "Saved at " + (here + 1)}
-                    </button>
-                  )}
-                  {!!sections.length && posts.length === 1 && (
-                    <button
-                      type="button"
-                      className="text-action x-jump"
-                      onClick={() => setOutline(true)}
-                    >
-                      <List size={15} /> {sections.length} sections
-                    </button>
-                  )}
-                </div>
+                )}
+                {!showsSummary && !show.earlier && x.partial && (
+                  <p className="x-notice">{posts[0]?.preview ? "Preview only" : "Partial thread"}</p>
+                )}
                 {preparing && (
                   <p role="status" className="x-notice">
                     Checking for updates…

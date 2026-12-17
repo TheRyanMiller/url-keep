@@ -189,6 +189,10 @@ extension LibraryAPI {
 // Flatten the article into scroll targets. A position survives an earlier post
 // being discovered or a new version changing the thread's ordinal numbers.
 extension XThread {
+    var hasOutline: Bool {
+        posts.count > 1 || posts.first?.blocks?.contains(where: { $0.title != nil }) == true
+    }
+
     struct SectionItem: Identifiable {
         enum Kind {
             case opening(String?)

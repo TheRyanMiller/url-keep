@@ -572,7 +572,15 @@ final class ShareTests: XCTestCase {
         let outbox = Outbox(folder: .temporaryDirectory.appending(path: UUID().uuidString))
         defer { try? FileManager.default.removeItem(at: outbox.folder) }
         // A refusal while the sheet is up is said there, and nothing waits.
-        var run = await share(shared, ["refused"], outbox: outbox)
+        // Let the request reach the mock before presentation so cold WebKit startup
+        // can't turn this into the late response covered below.
+        let early = ShareSave()
+        let requested = expectation(description: "Link reaches the server")
+        early.appeared = { await self.fulfillment(of: [requested], timeout: 10) }
+        var run = await share(shared, ["refused"], outbox: outbox, save: early) { _ in
+            XCTAssertFalse(early.placed)
+            requested.fulfill()
+        }
         XCTAssertFalse(run.closed)
         XCTAssertFalse(run.save.placed, "a rejection must never trigger the success feedback")
         XCTAssertEqual(run.save.stage, .failed(KeepError.rejectedLink.localizedDescription))
