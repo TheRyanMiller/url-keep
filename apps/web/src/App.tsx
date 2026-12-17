@@ -15,6 +15,7 @@ import { freshImport } from "./fresh-import";
 const SettingsPage = lazy(() =>
   freshImport(() => import("./settings/SettingsPage")).then(({ SettingsPage }) => ({ default: SettingsPage })),
 );
+const XReader = lazy(() => freshImport(() => import("./x/XReader")));
 const Watch = lazy(() => freshImport(() => import("./video/Watch")));
 
 // The list and its add-url dialog are one screen at three addresses.
@@ -201,6 +202,11 @@ function AppRoutes() {
             </RequireAuth>
           }
         />
+        <Route path="/x/:id" element={
+          <RequireAuth>
+            <Suspense fallback={null}><XReader /></Suspense>
+          </RequireAuth>
+        } />
         <Route
           path="/watch/:id"
           element={

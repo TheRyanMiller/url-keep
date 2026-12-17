@@ -34,7 +34,7 @@ afterEach(() => {
 });
 
 it("shows the actual offline count without suggesting that limited downloads failed", () => {
-  expect(screen.getByText("20 of 96 articles on this device")).toBeVisible();
+  expect(screen.getByText("20 of 96 items on this device")).toBeVisible();
   expect(screen.queryByText(/retry downloads/)).toBeNull();
 });
 

@@ -204,7 +204,9 @@ export function ReaderDocument({
   shareAction,
   moreActions,
   audioControl,
+  renderBody,
 }: {
+  renderBody?: (size: ReaderTextSize) => ReactNode;
   header: ReactNode;
   title: string;
   sourceUrl: string;
@@ -259,7 +261,7 @@ export function ReaderDocument({
     () => Boolean(!preview && imageUrl && html && !articleContainsImage(html, imageUrl, sourceUrl)),
     [preview, html, imageUrl, sourceUrl],
   );
-  const readable = extractionStatus === "complete" && Boolean(html);
+  const readable = extractionStatus === "complete" && Boolean(html || renderBody);
   const sample = useMemo(() => preview && html ? previewParts(html) : null, [preview, html]);
   const photo = sample?.image || imageUrl;
 
@@ -351,7 +353,7 @@ export function ReaderDocument({
         <div className="reader-dock" ref={setDock} />
         {readable && !preview ? <span aria-hidden="true" className="reader-progress" /> : null}
       </header>
-      <article className="reader-shell">
+      {renderBody ? renderBody(textSize) : <article className="reader-shell">
         <header className="reader-header">
           <h1>{title}</h1>
           <div className="reader-meta">
@@ -437,7 +439,7 @@ export function ReaderDocument({
             </p>
           </div>
         )}
-      </article>
+      </article>}
     </ReaderDockContext.Provider>
   );
 }

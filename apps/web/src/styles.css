@@ -2579,3 +2579,24 @@ kbd {
   }
   .reader-noteref { padding: 0.65em 0.4em; margin: -0.65em -0.24em; }
 }
+
+/* An X save keeps the full title in the accessible name, including in compact mode. */
+.x-row .bookmark-copy { display: grid; }
+.x-row .bookmark-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.x-row.compact .bookmark-title { -webkit-line-clamp: 1; }
+.x-row .item-type { margin: 0; }
+.x-row .x-offline { display: inline-flex; align-items: center; }
+@media (max-width: 480px) {
+  .toolbar .list-tabs { gap: clamp(7px, 3.4vw, 16px); min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .toolbar .list-tab { min-width: 40px; flex-shrink: 0; }
+  .toolbar .list-tab[aria-current]::after { bottom: 0; }
+  .toolbar .search-toggle { flex-shrink: 0; }
+  .x-row .bookmark-copy { column-gap: 9px; }
+  .x-row .bookmark-link { padding-right: 0; }
+  .x-row .item-type { width: 16px; }
+}

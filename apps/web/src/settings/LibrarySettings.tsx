@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { haptic } from "../haptics";
 import { useAuth, useOffline } from "../session";
@@ -22,13 +22,13 @@ export function OfflineReading() {
     <Section title="offline reading">
       <span>
         {coverage
-          ? `${coverage.stored} of ${coverage.total} articles on this device`
+          ? `${coverage.stored} of ${coverage.total} items on this device`
           : "checking this device…"}
       </span>
       <SettingSwitch
         disabled={!online}
         checked={full}
-        description="When off, this device keeps the 20 most recently updated articles and any you open. Images may still need a connection."
+        description="When off, this device keeps the latest 20 articles and X reads, plus any you open. Some images still need a connection."
         label="download the entire library"
         onChange={setFull}
       />
@@ -363,6 +363,54 @@ export function DeleteAccount() {
         </button>
       </div>
       {confirming ? <DeleteAccountDialog onClose={() => setConfirming(false)} /> : null}
+    </Section>
+  );
+}
+
+export function XSettings() {
+  const { client } = useAuth();
+  const { online, refresh } = useOffline();
+  const [enabled, setEnabled] = useState<boolean>();
+  const [removing, setRemoving] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState(false);
+  useEffect(() => {
+    if (!online) return;
+    let live = true;
+    void client.xPreferences().then(state => {
+      if (live) { setEnabled(state.enabled); setProblem(false); }
+    }).catch(() => { if (live) setProblem(true); });
+    return () => { live = false; };
+  }, [online, client]);
+  async function change(next: boolean) {
+    setBusy(true);
+    try {
+      const result = await client.xPreferences(next);
+      setEnabled(result.enabled);
+      setRemoving(false);
+      await refresh(true);
+      toast(next ? "X reader enabled" : "X copies removed · links kept");
+    } catch (err) {
+      toast.error(formatError(err, "couldn’t change X preferences"));
+    } finally { setBusy(false); }
+  }
+  return (
+    <Section title="X reader" busy={busy}>
+      <SettingSwitch checked={enabled === true} disabled={!online || busy || enabled == null}
+        label="download new X posts, threads and articles"
+        onChange={next => next ? void change(true) : setRemoving(true)} />
+      <p className="settings-note">
+        URL Keep sends post IDs to FxEmbed and requests images from X. Only public posts are available.
+        Open an existing X save to load it. Copies expire after 30 days without an update.
+      </p>
+      {problem && <p role="alert">couldn’t load X preferences</p>}
+      {removing && <Dialog busy={busy} onClose={() => setRemoving(false)} title="turn off the X reader?">
+        <p>This removes downloaded X copies on your next sync. Your saved links and custom titles stay in the library.</p>
+        <div className="dialog-actions">
+          <button type="button" className="button button-secondary" disabled={busy} onClick={() => setRemoving(false)}>cancel</button>
+          <button type="button" className="button button-danger" disabled={!online || busy} onClick={() => void change(false)}>turn off</button>
+        </div>
+      </Dialog>}
     </Section>
   );
 }

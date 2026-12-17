@@ -1,0 +1,200 @@
+// @vitest-environment jsdom
+import "fake-indexeddb/auto";
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import type { UrlKeepClient } from "@url-keep/api-client";
+import type { ManifestItem, XThread } from "@url-keep/shared";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { resolveBookmarkDestination } from "../bookmark-destination";
+import { sharedUrl } from "../SaveDialog";
+import {
+  bindPrivateStorage,
+  clearOfflineData,
+  getBodyCoverage,
+  getOfflineBookmarks,
+  getOfflineDb,
+  getOfflineReadableBookmarkIds,
+  getPrivateStorageGeneration,
+  putOfflineX,
+  replaceOfflineManifest,
+} from "../offline/db";
+import { SyncManager } from "../offline/sync";
+import { ReadingPost } from "./Content";
+import { libraryRows, shelf } from "./library";
+
+const story: XThread = {
+  version: crypto.randomUUID(),
+  earlier: false,
+  later: false,
+  checked_at: Date.now(),
+  branches: [],
+  posts: ["1", "2"].map((id, i) => ({
+    id,
+    name: "Name",
+    handle: "test",
+    author_id: "9",
+    parent: i ? "1" : null,
+    media: [],
+    sensitive: false,
+    preview: false,
+    published: "2026-01-01",
+    parts: [{ text: "A full post\n\nAnother paragraph" }],
+  })),
+  images: { "https://pbs.twimg.com/media/image.jpg": "data:image/jpeg;base64,YWJj" },
+};
+const group = crypto.randomUUID();
+function item(id: string): ManifestItem {
+  return {
+    bookmark: {
+      id,
+      url: "https://x.com/oldname/status/" + id,
+      normalized_url: "https://x.com/i/status/" + id,
+      bucket: "reading",
+      title: 'Name on X: "A full post" / X',
+      title_source: "client",
+      site_name: null,
+      image_url: null,
+      saved_via: "web",
+      created_at: "2026-01-01",
+      updated_at: "2026-01-01",
+      extraction_status: null,
+      share_url: null,
+      x: {
+        status: "ready",
+        enabled: true,
+        post_id: id,
+        group_id: group,
+        version: story.version,
+        count: 2,
+        article: false,
+        words: 0,
+        partial: false,
+        name: "Name",
+        handle: "test",
+        title: "A full post",
+        expires_at: Date.now() + 50000,
+      },
+    },
+    article: null,
+    narration: null,
+  };
+}
+beforeEach(async () => {
+  bindPrivateStorage("x-tests");
+  await clearOfflineData();
+});
+afterEach(cleanup);
+
+it("downloads one offline copy with images for multiple saves, searches every anchor and clears on last delete", async () => {
+  const items = [item("1"), item("2")];
+  const client = {
+    getSyncRevision: async () => ({ revision: 1 }),
+    getManifest: async () => ({ items, next_cursor: null }),
+    getXThread: vi.fn(async () => story),
+  };
+  const manager = new SyncManager(client as unknown as UrlKeepClient);
+  await manager.syncOnce();
+  await manager.waitForHydrationForTests();
+  expect(client.getXThread).toHaveBeenCalledOnce();
+  expect((await getBodyCoverage()).stored).toBe(1);
+  expect(await manager.getThread("2")).toEqual(story);
+  expect(await getOfflineReadableBookmarkIds()).toEqual(new Set(["1", "2"]));
+  const all = await manager.getBookmarks();
+  const rows = libraryRows(all, "");
+  expect(rows).toHaveLength(1);
+  expect(rows[0].saves).toHaveLength(2);
+  expect(libraryRows(all, "@test")).toHaveLength(1);
+  expect(libraryRows(all, "status/1")).toHaveLength(1);
+  expect(shelf(rows[0])).toBe("x");
+  expect(resolveBookmarkDestination(rows[0], false, true).kind).toBe("x");
+  expect(resolveBookmarkDestination(rows[0], false, false).kind).toBe("unavailable");
+  await replaceOfflineManifest([items[0]], 2);
+  expect((await manager.getThread("1"))?.images).toEqual(story.images);
+  await replaceOfflineManifest([], 3);
+  expect(await (await getOfflineDb()).count("x_threads")).toBe(0);
+});
+
+it("rejects late versions, expired copies and downloads for a signed-out account", async () => {
+  const data = item("1");
+  await replaceOfflineManifest([data], 1);
+  const generation = getPrivateStorageGeneration();
+  expect(await putOfflineX("1", { ...story, version: crypto.randomUUID() }, generation)).toBe(false);
+  expect(await putOfflineX("1", story, generation)).toBe(true);
+  data.bookmark.x!.expires_at = 1;
+  await replaceOfflineManifest([data], 2);
+  expect(await (await getOfflineDb()).count("x_threads")).toBe(0);
+  expect(await putOfflineX("1", story, generation)).toBe(false);
+  await clearOfflineData();
+  await replaceOfflineManifest([item("1")], 3);
+  expect(await putOfflineX("1", story, generation)).toBe(false);
+});
+
+it("recognizes offline legacy titles, keeps saved articles in Reading and respects explicit links", async () => {
+  const old = item("1");
+  delete old.bookmark.x;
+  await replaceOfflineManifest([old], 1);
+  const [b] = await getOfflineBookmarks();
+  expect(libraryRows([b], "")[0].title).toBe("A full post");
+  expect(libraryRows([{ ...b, extraction_status: "complete" }], "")[0].x).toBeUndefined();
+  const text = "https://example.com/essay https://x.com/writer/article/123";
+  expect(sharedUrl(new URLSearchParams({ text }))).toBe("https://x.com/writer/article/123");
+  expect(sharedUrl(new URLSearchParams({ text, url: "https://example.com/" }))).toBe(
+    "https://example.com/",
+  );
+});
+
+it("renders native article blocks, byline, saved marker, quote and offline photos as data, never HTML", async () => {
+  const post = {
+    ...story.posts[0],
+    headline: "My Article",
+    blocks: [
+      { kind: "heading" as const, parts: [{ text: "First section" }] },
+      { kind: "paragraph" as const, parts: [{ text: "<script>hi</script>", bold: true }] },
+      { kind: "list" as const, parts: [{ text: "List item" }] },
+      { kind: "code" as const, parts: [{ text: "some code" }] },
+    ],
+    media: [
+      {
+        url: Object.keys(story.images)[0],
+        alt: "An offline image",
+        video: false,
+        width: 35,
+        height: 20,
+      },
+    ],
+    quote: story.posts[1],
+  };
+  render(
+    <MemoryRouter>
+      <ReadingPost post={post} size="m" index={0} count={2} saved images={story.images} online={false} />
+    </MemoryRouter>,
+  );
+  expect(screen.getByRole("heading", { name: "First section" })).toBeVisible();
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("My Article");
+  expect(screen.getByText("Saved here")).toBeVisible();
+  expect(screen.getByRole("listitem")).toHaveTextContent("List item");
+  expect(screen.getByText("<script>hi</script>").tagName).toBe("STRONG");
+  expect(document.querySelector("script")).toBeNull();
+  expect(screen.getByRole("img", { name: "An offline image" })).toHaveAttribute(
+    "src",
+    Object.values(story.images)[0],
+  );
+  expect(screen.getByLabelText("Quoted post by @test")).toBeVisible();
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        this.open = true;
+      },
+    },
+    close: {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        this.open = false;
+      },
+    },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "An offline image" }));
+  expect(screen.getByRole("dialog")).toBeVisible();
+});

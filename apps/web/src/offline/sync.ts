@@ -1,5 +1,5 @@
 import { ApiError, type UrlKeepClient } from "@url-keep/api-client";
-import { MANIFEST_MAX_LIMIT, type ManifestItem } from "@url-keep/shared";
+import { MANIFEST_MAX_LIMIT, type ManifestItem, type XThread } from "@url-keep/shared";
 import {
   deleteUnreferencedBodies,
   getBodyCoverage,
@@ -10,6 +10,8 @@ import {
   getOfflineSyncState,
   getReadyNarrations,
   putOfflineArticleBody,
+  getOfflineX,
+  putOfflineX,
   replaceOfflineManifest,
   setOfflineShareUrl,
 } from "./db";
@@ -24,6 +26,7 @@ export class SyncManager {
   private readonly generation = getPrivateStorageGeneration();
   private readonly downloads = new Map<string, Promise<void>>();
   private hydrateAgain = false;
+  private threadDownloads = new Map<string, Promise<XThread>>();
 
   constructor(
     private readonly client: UrlKeepClient,
@@ -162,7 +165,8 @@ export class SyncManager {
         ) {
           const meta = missing[index++];
           try {
-            await this.hydrateArticle(meta.id);
+            if (meta.thread) await this.hydrateThread(meta.bookmark_id, meta.id);
+            else await this.hydrateArticle(meta.id);
             if (!isPrivateStorageGenerationCurrent(this.generation)) return;
             this.onCoverage({ stored: ++count, total });
           } catch (caught) {
@@ -180,6 +184,26 @@ export class SyncManager {
     if (missing.length) await this.reportCoverage();
     if (isPrivateStorageGenerationCurrent(this.generation))
       await deleteUnreferencedBodies(25).catch(() => 0);
+  }
+
+  async getThread(bookmarkId: string) {
+    if (isPrivateStorageGenerationCurrent(this.generation)) return getOfflineX(bookmarkId);
+  }
+
+  async hydrateThread(bookmarkId: string, version: string): Promise<XThread> {
+    if (!isPrivateStorageGenerationCurrent(this.generation)) throw new Error("Library changed");
+    const active = this.threadDownloads.get(version);
+    if (active) return active;
+    const download = this.client.getXThread(bookmarkId, version).then(async thread => {
+      if (thread.version !== version || !isPrivateStorageGenerationCurrent(this.generation) ||
+          !await putOfflineX(bookmarkId, thread, this.generation))
+        throw new Error("Thread changed");
+      if (typeof window !== "undefined" && isPrivateStorageGenerationCurrent(this.generation))
+        window.dispatchEvent(new Event("url-keep:x-ready"));
+      return thread;
+    }).finally(() => this.threadDownloads.delete(version));
+    this.threadDownloads.set(version, download);
+    return download;
   }
 
   async hydrateArticle(articleId: string): Promise<void> {

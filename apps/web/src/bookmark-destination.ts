@@ -1,7 +1,7 @@
-import { toReadableBookmarkUrl, type Bookmark } from "@url-keep/shared";
+import { xHasCopy, toReadableBookmarkUrl, type Bookmark } from "@url-keep/shared";
 
 export type BookmarkDestination =
-  | { kind: "reader" | "watch"; href: string }
+  | { kind: "reader" | "watch" | "x"; href: string }
   | { kind: "source"; href: string }
   | { kind: "unavailable"; href: null };
 
@@ -9,7 +9,10 @@ export function resolveBookmarkDestination(
   bookmark: Bookmark,
   online: boolean,
   availableOffline: boolean,
+  lookup = false,
 ): BookmarkDestination {
+  if (bookmark.x && ((online && lookup) || (xHasCopy(bookmark.x) && (online || availableOffline))))
+    return { kind: "x", href: "/x/" + bookmark.id };
   // The server names the videos this app can play. Any other video opens at its source.
   if (bookmark.video && online) {
     return { kind: "watch", href: `/watch/${bookmark.id}` };

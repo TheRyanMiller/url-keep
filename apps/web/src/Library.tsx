@@ -8,6 +8,7 @@ import {
   ArrowUpRight,
   BookOpen,
   CircleCheck,
+  CloudCheck,
   Ellipsis,
   Globe,
   Link2,
@@ -27,6 +28,7 @@ import { formatTime } from "./video/progress";
 import { resolveBookmarkDestination } from "./bookmark-destination";
 import { haptic } from "./haptics";
 import { getOfflineReadableBookmarkIds, type LibraryBookmark } from "./offline/db";
+import { libraryRows, shelf, xLabel, XMark, type LibraryRow } from "./x/library";
 import { readPositions } from "./reading-position";
 import { useTransitionHold } from "./screen-transition";
 import { SaveDialog, sharedUrl } from "./SaveDialog";
@@ -50,8 +52,8 @@ const PAGE_SIZE = 80;
 let lastListPosition: { key: string; top: number; count: number } | undefined;
 // The list as last read, per session, so coming back to it shows it at once and in place.
 const lastList = new WeakMap<object, { items: LibraryBookmark[]; ids: Set<string> }>();
-const tabs = ["all", "reading", "videos"] as const;
-const bucketIcons = { reading: BookOpen, videos: SquarePlay };
+const tabs = ["all", "reading", "videos", "x"] as const;
+const bucketIcons = { reading: BookOpen, videos: SquarePlay, x: XMark };
 const sources = {
   web: "web",
   mobile_web: "mobile web",
@@ -72,11 +74,22 @@ export function DeleteConfirmation({
   busy: boolean;
   error: string | null;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm: (ids: string[]) => void;
 }) {
+  const saves = (bookmark as LibraryRow).saves ?? [];
+  const [choice, setChoice] = useState(bookmark.id);
+  const multiple = saves.length > 1;
   return (
-    <Dialog busy={busy} dismissable={false} onClose={onCancel} title="delete bookmark?">
+    <Dialog busy={busy} dismissable={false} onClose={onCancel} title={multiple ? "remove saved posts?" : "delete bookmark?"}>
       <p>&ldquo;{bookmark.title}&rdquo;</p>
+      {multiple && <label className="field"><span>remove</span>
+        <select value={choice} onChange={e => setChoice(e.target.value)} disabled={busy}>
+          {saves.map(item => <option key={item.id} value={item.id}>
+            {item.x?.handle ? "@" + item.x.handle : "post"} · {item.x?.post_id} · {formatDate(item.created_at)}
+          </option>)}
+          <option value="all">all {saves.length} saves in this thread</option>
+        </select>
+      </label>}
       {error ? (
         <p className="error" role="alert">
           {error}
@@ -92,7 +105,7 @@ export function DeleteConfirmation({
         >
           cancel
         </button>
-        <button className="button button-danger" disabled={busy} onClick={onConfirm} type="button">
+        <button className="button button-danger" disabled={busy} onClick={() => onConfirm(choice === "all" ? saves.map(s => s.id) : [choice])} type="button">
           {busy ? "deleting…" : "delete"}
         </button>
       </div>
@@ -188,7 +201,7 @@ function BookmarkRow({
   onRename,
   sharing,
 }: {
-  bookmark: LibraryBookmark;
+  bookmark: LibraryRow;
   compact: boolean;
   available: boolean;
   progress?: number;
@@ -210,12 +223,13 @@ function BookmarkRow({
   const { history } = useVideos();
   const video = bookmark.bucket === "videos";
   const watch = history.get(bookmark.id);
-  const destination = resolveBookmarkDestination(bookmark, offline.online, available);
+  const destination = resolveBookmarkDestination(bookmark, offline.online, available, auth.instance.capabilities.x_threads);
   const reader = destination.kind === "reader";
   const canRetry =
     classifyBookmarkUrl(bookmark.normalized_url).autoExtract &&
     bookmark.extraction_status !== "complete";
-  const Icon = bucketIcons[bookmark.bucket];
+  const Icon = bucketIcons[shelf(bookmark)];
+  const x = bookmark.x;
   const minutes = estimateReadMinutes(bookmark.wordCount);
 
   useDismiss(open, menu, (reason) => {
@@ -246,7 +260,7 @@ function BookmarkRow({
         <Icon
           className="item-type"
           role="img"
-          aria-label={video ? "video" : "reading"}
+          aria-label={x ? "X" : video ? "video" : "reading"}
           size={18}
           strokeWidth={1.7}
         />
@@ -255,7 +269,12 @@ function BookmarkRow({
           {destination.kind === "source" && <ArrowUpRight aria-label="opens original" size={14} />}
         </span>
         <span className="bookmark-meta">
-          <span>{(video && bookmark.site_name) || getDomain(bookmark.url).replace(/^www\./, "")}</span>
+          {x ? <>
+            {x.handle && <span>@{x.handle}</span>}
+            <span>{xLabel(x)}</span>
+            {x.partial && <span>partial</span>}
+            {x.version && x.status === "loading" && <span>checking…</span>}
+          </> : <span>{(video && bookmark.site_name) || getDomain(bookmark.url).replace(/^www\./, "")}</span>}
           {bookmark.video?.provider === "youtube" && bookmark.site_name && <span>YouTube</span>}
           {reader && !bookmark.preview && bookmark.wordCount > 0 && (
             <span>
@@ -282,7 +301,7 @@ function BookmarkRow({
                   : "link only"}
             </span>
           )}
-          {destination.kind === "unavailable" && <span>online only</span>}
+          {destination.kind === "unavailable" && (!x || x.version) && <span>online only</span>}
           {bookmark.share_url && (
             <span className="shared-mark" title="reader view is shared">
               <Globe aria-label="reader view is shared" size={12} />
@@ -291,6 +310,9 @@ function BookmarkRow({
           <time dateTime={bookmark.created_at} title={`saved via ${sources[bookmark.saved_via]}`}>
             {formatDate(bookmark.created_at)}
           </time>
+          {x && available && <span className="x-offline" title="available offline">
+            <CloudCheck size={14} aria-label="available offline" />
+          </span>}
         </span>
       </span>
       {!compact && bookmark.image_url && bookmark.image_url !== failedImage && (
@@ -307,8 +329,8 @@ function BookmarkRow({
   );
 
   return (
-    <article className={compact ? "bookmark-row compact" : "bookmark-row"}>
-      {reader || destination.kind === "watch" ? (
+    <article className={`bookmark-row${compact ? " compact" : ""}${x ? " x-row" : ""}`}>
+      {reader || destination.kind === "watch" || destination.kind === "x" ? (
         <Link
           className="bookmark-link"
           to={destination.href}
@@ -362,7 +384,13 @@ function BookmarkRow({
                 <CircleCheck aria-hidden="true" /> {watch.watched ? "mark unwatched" : "mark watched"}
               </button>
             )}
-            {(reader || video) && offline.online && (
+            {x && destination.kind === "x" && x.count > 1 && (
+              <Link className="menu-item" role="menuitem" to={destination.href + "#post-" + x.post_id}
+                state={{ from: "/" + location.search }} onClick={onRemember}>
+                <BookOpen aria-hidden="true" /> jump to saved post
+              </Link>
+            )}
+            {(reader || video || x) && offline.online && (
               <a
                 className="menu-item"
                 href={toReadableBookmarkUrl(bookmark.url)}
@@ -432,7 +460,7 @@ function BookmarkRow({
               role="menuitem"
               type="button"
             >
-              <Trash2 aria-hidden="true" /> delete
+              <Trash2 aria-hidden="true" /> {(bookmark.saves?.length ?? 0) > 1 ? "manage saves" : "delete"}
             </button>
           </div>
         )}
@@ -469,18 +497,10 @@ export function Library() {
   const activeTab = tabs.find((tab) => tab === params.get("tab")) ?? "all";
   const query = shared ? "" : (params.get("q") ?? "");
   const needle = query.trim().toLowerCase();
-  const matches = useMemo(
-    () =>
-      needle
-        ? bookmarks.filter((b) =>
-            [b.title, b.url, b.site_name].join(" ").toLowerCase().includes(needle),
-          )
-        : bookmarks,
-    [bookmarks, needle],
-  );
+  const matches = useMemo(() => libraryRows(bookmarks, needle), [bookmarks, needle]);
   const videoFilter = activeTab === "videos" ? params.get("show") ?? "all" : "all";
   const filtered = activeTab === "all" ? matches : matches.filter((b) => {
-    if (b.bucket !== activeTab) return false;
+    if (shelf(b) !== activeTab) return false;
     switch (videoFilter) {
       case "watched": return history.get(b.id).watched;
       case "unwatched": return !history.get(b.id).watched;
@@ -492,7 +512,7 @@ export function Library() {
   // A playable video gets its title and channel from the provider shortly after it is saved.
   const preparing = bookmarks.some(
     (item) =>
-      item.extraction_status === "pending" ||
+      item.x?.status === "loading" || item.extraction_status === "pending" ||
       (item.video &&
         item.video.provider !== "file" &&
         !item.site_name &&
@@ -543,7 +563,7 @@ export function Library() {
     let active = true;
     void Promise.all([
       offline.manager.getBookmarks(),
-      offline.online ? new Set<string>() : getOfflineReadableBookmarkIds(),
+      getOfflineReadableBookmarkIds(),
     ])
       .then(([items, ids]) => {
         if (!active) return;
@@ -562,6 +582,14 @@ export function Library() {
       active = false;
     };
   }, [offline.manager, offline.online, offline.syncVersion]);
+
+  useEffect(() => {
+    let active = true;
+    const downloaded = () => void getOfflineReadableBookmarkIds()
+      .then(ids => { if (active) setReadable(ids); }).catch(() => {});
+    window.addEventListener("url-keep:x-ready", downloaded);
+    return () => { active = false; window.removeEventListener("url-keep:x-ready", downloaded); };
+  }, [offline.manager]);
 
   useEffect(() => {
     const typing = (target: EventTarget | null) =>
@@ -617,7 +645,7 @@ export function Library() {
     else navigate("/", { replace: true });
   }
 
-  async function confirmDelete() {
+  async function confirmDelete(ids: string[]) {
     if (!deleting || deleteBusy) return;
     if (!offline.online) {
       setDeleteError("deleting requires a connection");
@@ -625,8 +653,10 @@ export function Library() {
     }
     setDeleteBusy(true);
     try {
-      await client.deleteBookmark(deleting.id);
-      setBookmarks((items) => items.filter((item) => item.id !== deleting.id));
+      for (const id of ids) {
+        await client.deleteBookmark(id);
+        setBookmarks(items => items.filter(item => item.id !== id));
+      }
       setDeleting(null);
       toast("deleted");
       await offline.refresh(true);
@@ -651,15 +681,15 @@ export function Library() {
               if (tab === "all") next.delete("tab");
               else next.set("tab", tab);
               const total =
-                tab === "all" ? matches.length : matches.filter((b) => b.bucket === tab).length;
+                tab === "all" ? matches.length : matches.filter((b) => shelf(b) === tab).length;
               return (
                 <Link
                   key={tab}
                   aria-current={activeTab === tab ? "page" : undefined}
-                  aria-label={`${tab}, ${total}`}
+                  aria-label={`${tab === "x" ? "X posts and threads" : tab}, ${total}`}
                   className="list-tab"
                   data-haptic="selection"
-                  title={Icon ? tab : undefined}
+                  title={tab === "x" ? "X posts, threads and articles" : Icon ? tab : undefined}
                   to={{ pathname: "/", search: next.toString() }}
                 >
                   {Icon ? <Icon aria-hidden="true" size={20} /> : tab}
@@ -781,7 +811,7 @@ export function Library() {
               ) : videoFilter !== "all" ? (
                 <p>no videos in this view</p>
               ) : bookmarks.length > 0 ? (
-                <p>no {activeTab === "videos" ? "videos" : "links"} here yet</p>
+                <p>no {activeTab === "x" ? "X posts, threads or articles" : activeTab === "videos" ? "videos" : "links"} here yet</p>
               ) : (
                 <>
                   <p>nothing saved yet</p>
@@ -821,7 +851,7 @@ export function Library() {
           busy={deleteBusy}
           error={deleteError}
           onCancel={() => setDeleting(null)}
-          onConfirm={() => void confirmDelete()}
+          onConfirm={ids => void confirmDelete(ids)}
         />
       )}
       {renaming && <RenameDialog bookmark={renaming} onClose={() => setRenaming(null)} />}

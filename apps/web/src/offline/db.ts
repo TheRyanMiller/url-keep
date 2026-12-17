@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
-import type { ArticleMetadata, Bookmark, ManifestItem, ReadyNarrationSummary } from "@url-keep/shared";
+import { xHasCopy, type XThread, type ArticleMetadata, type Bookmark, type ManifestItem, type ReadyNarrationSummary } from "@url-keep/shared";
 
 let scope: string | null = null;
 export function storageScope(origin: string, instance: { id: string; epoch: string }, userId: string) {
@@ -27,6 +27,7 @@ export function clearDetachedStorage(old: string) {
         key.startsWith("url_keep_audio_position:" + old + ":") ||
         key === "download-all:" + old ||
         key === "url_keep_watch:" + old ||
+        key === "url_keep_x_position:" + old ||
         key === "url_keep_reading:" + old
       )
         localStorage.removeItem(key);
@@ -90,6 +91,10 @@ interface OfflineDBSchema extends DBSchema {
       "by-article": string;
     };
   };
+  x_threads: {
+    key: string;
+    value: XThread;
+  };
   article_bodies: {
     key: string;
     value: OfflineArticleBody;
@@ -135,8 +140,14 @@ function notifyBlockedUpgrade() {
 export function getOfflineDb() {
   if (!scope) throw new Error("No active library");
   const identity = scope;
-  dbPromise ??= openDB<OfflineDBSchema>("url-keep:" + identity, 1, {
-    upgrade(db) {
+  dbPromise ??= openDB<OfflineDBSchema>("url-keep:" + identity, 2, {
+    upgrade(db, previous, _next, tx) {
+      db.createObjectStore("x_threads", { keyPath: "version" });
+      if (previous >= 1) {
+        // An older client may have discarded optional X fields at this revision.
+        void tx.objectStore("sync_meta").clear();
+        return;
+      }
       db.createObjectStore("bookmarks", { keyPath: "id" });
       db.createObjectStore("sync_meta", { keyPath: "key" });
       db.createObjectStore("audio_settings", { keyPath: "key" });
@@ -216,7 +227,13 @@ export async function replaceOfflineManifest(
 ) {
   const db = await getOfflineDb();
   if (!isPrivateStorageGenerationCurrent(generation)) return;
-  const tx = db.transaction(["bookmarks", "article_meta", "sync_meta"], "readwrite");
+  const tx = db.transaction(["bookmarks", "article_meta", "sync_meta", "x_threads"], "readwrite");
+  const versions = new Set(items.flatMap(({ bookmark }) =>
+    xHasCopy(bookmark.x) ? [bookmark.x!.version!] : []));
+  const threads = tx.objectStore("x_threads");
+  for (const version of await threads.getAllKeys()) {
+    if (!versions.has(version)) await threads.delete(version);
+  }
   await Promise.all([tx.objectStore("bookmarks").clear(), tx.objectStore("article_meta").clear()]);
   for (const item of items) {
     await tx.objectStore("bookmarks").put(item.bookmark);
@@ -270,18 +287,49 @@ export async function putOfflineArticleBody(
   });
 }
 
+export async function getOfflineX(bookmarkId: string) {
+  const db = await getOfflineDb();
+  const tx = db.transaction(["bookmarks", "x_threads"]);
+  const entry = await tx.objectStore("bookmarks").get(bookmarkId);
+  return entry && xHasCopy(entry.x) ? tx.objectStore("x_threads").get(entry.x!.version!) : undefined;
+}
+
+export async function putOfflineX(bookmarkId: string, thread: XThread, generation: number) {
+  const db = await getOfflineDb();
+  if (!isPrivateStorageGenerationCurrent(generation)) return false;
+  const tx = db.transaction(["bookmarks", "x_threads"], "readwrite");
+  const bookmark = await tx.objectStore("bookmarks").get(bookmarkId);
+  const valid = bookmark?.x?.version === thread.version && xHasCopy(bookmark.x) &&
+    thread.posts.some(p => p.id === bookmark.x!.post_id);
+  if (valid) await tx.objectStore("x_threads").put(thread);
+  await tx.done;
+  return valid;
+}
+
 export async function getBodyCoverage(downloadLimit = 0) {
   const db = await getOfflineDb();
   const metadata = await db.getAll("article_meta");
   const bodies = new Set(await db.getAllKeys("article_bodies"));
-  const all = metadata.filter((meta) => meta.status === "complete");
+  const versions = new Set(await db.getAllKeys("x_threads"));
+  const entries = await db.getAll("bookmarks");
+  const all = metadata.filter((meta) => meta.status === "complete").map(meta => ({
+    id: meta.id, bookmark_id: meta.bookmark_id, updated_at: meta.updated_at,
+    thread: false, stored: bodies.has(meta.id),
+  }));
+  const seen = new Set<string>();
+  for (const item of entries.sort((a,b) => b.created_at.localeCompare(a.created_at))) {
+    const id = item.x?.version;
+    if (!id || seen.has(id) || !xHasCopy(item.x)) continue;
+    seen.add(id);
+    all.push({id, bookmark_id: item.id, updated_at: item.created_at, thread: true, stored: versions.has(id)});
+  }
   const target = downloadLimit
     ? all.sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, downloadLimit)
     : [];
   return {
     total: all.length,
-    stored: all.filter((item) => bodies.has(item.id)).length,
-    missing: target.filter((meta) => !bodies.has(meta.id)),
+    stored: all.filter((item) => item.stored).length,
+    missing: target.filter((meta) => !meta.stored),
   };
 }
 
@@ -301,11 +349,12 @@ export async function getOfflineReadableBookmarkIds(): Promise<Set<string>> {
   const db = await getOfflineDb();
   const metadata = await db.getAll("article_meta");
   const bodies = new Set(await db.getAllKeys("article_bodies"));
-  return new Set(
-    metadata
-      .filter((meta) => meta.status === "complete" && bodies.has(meta.id))
-      .map((meta) => meta.bookmark_id),
-  );
+  const versions = new Set(await db.getAllKeys("x_threads"));
+  const entries = await db.getAll("bookmarks");
+  return new Set([
+    ...metadata.filter((meta) => meta.status === "complete" && bodies.has(meta.id)).map(meta => meta.bookmark_id),
+    ...entries.filter(item => xHasCopy(item.x) && versions.has(item.x!.version!)).map(item => item.id),
+  ]);
 }
 
 export async function getReadyNarrations(): Promise<ReadyNarrationSummary[]> {
@@ -322,13 +371,14 @@ export async function clearOfflineData() {
   invalidatePrivateStorage();
   const db = await getOfflineDb();
   const tx = db.transaction(
-    ["bookmarks", "article_meta", "article_bodies", "sync_meta", "offline_audio"],
+    ["bookmarks", "article_meta", "article_bodies", "x_threads", "sync_meta", "offline_audio"],
     "readwrite",
   );
   await Promise.all([
     tx.objectStore("bookmarks").clear(),
     tx.objectStore("article_meta").clear(),
     tx.objectStore("article_bodies").clear(),
+    tx.objectStore("x_threads").clear(),
     tx.objectStore("sync_meta").clear(),
     tx.objectStore("offline_audio").clear(),
   ]);

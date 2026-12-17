@@ -22,7 +22,7 @@ describe("offline account storage", () => {
   it("creates the scoped read-model schema", async () => {
     const db = await getOfflineDb();
     expect(db.name).toBe("url-keep:test");
-    expect(db.version).toBe(1);
+    expect(db.version).toBe(2);
     expect([...db.objectStoreNames]).toEqual([
       "article_bodies",
       "article_meta",
@@ -30,6 +30,7 @@ describe("offline account storage", () => {
       "bookmarks",
       "offline_audio",
       "sync_meta",
+      "x_threads",
     ]);
   });
 

@@ -146,7 +146,7 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
       : failure === "sync"
         ? "couldn’t sync your list"
         : partial
-          ? "some articles couldn’t download"
+          ? "some saved items couldn’t download"
           : null;
   const notice = blocked || (auth.user && connected && problem);
 

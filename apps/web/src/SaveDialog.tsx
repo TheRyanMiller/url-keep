@@ -1,4 +1,4 @@
-import { ARTICLE_TITLE_MAX_CHARS } from "@url-keep/shared";
+import { ARTICLE_TITLE_MAX_CHARS, xAddress } from "@url-keep/shared";
 import { useState, type FormEvent } from "react";
 import { haptic } from "./haptics";
 import { useAuth, useOffline } from "./session";
@@ -7,7 +7,10 @@ import { Dialog, formatError } from "./ui";
 
 /** Finds the link in a share-target request or in pasted text. */
 export function sharedUrl(params: URLSearchParams) {
-  const raw = params.get("url")?.trim() || params.get("text")?.match(/https?:\/\/\S+/i)?.[0];
+  const text = params.get("text") ?? "";
+  const links = (text.match(/https?:\/\/\S+/gi) ?? []).map(link => link.replace(/[.,;!?)\]]+$/, ""));
+  const x = links.filter(link => xAddress(link));
+  const raw = params.get("url")?.trim() || (x.length > 1 ? "" : x[0] || links[0]);
   return raw && /^https?:\/\//i.test(raw) && URL.canParse(raw) ? raw : "";
 }
 
@@ -57,7 +60,8 @@ export function SaveDialog({
       });
       // Back can dismiss the dialog while the request is in flight.
       if (form.isConnected) {
-        toast(result.item.bookmark.bucket === "videos" ? "video saved" : OUTCOMES[result.outcome]);
+        toast(result.item.bookmark.x?.status === "loading" ? "saved · preparing X reader" :
+          result.item.bookmark.bucket === "videos" ? "video saved" : OUTCOMES[result.outcome]);
         onClose();
       }
       void refresh(true);
@@ -87,6 +91,16 @@ export function SaveDialog({
             onChange={(event) => {
               setUrl(event.target.value);
               setError("");
+            }}
+            onPaste={event => {
+              const text = event.clipboardData.getData("text");
+              if (!/\s/.test(text.trim())) return;
+              const link = sharedUrl(new URLSearchParams({ text }));
+              if (link && xAddress(link)) {
+                event.preventDefault();
+                setUrl(link);
+                setError("");
+              }
             }}
             placeholder="https://…"
             spellCheck={false}
