@@ -401,16 +401,28 @@ struct LibraryView: View {
     }
 
     private func miniPlayer(_ current: Entry) -> some View {
-        HStack {
+        let remaining = Duration.seconds(max(0, library.player.duration - library.player.elapsed))
+        return HStack {
             Button { path = [current.id] } label: {
-                Label(current.title, systemImage: "waveform").font(.subheadline.weight(.medium))
-                    .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 10) {
+                    Image(systemName: "waveform").accessibilityHidden(true)
+                    Text(current.title).foregroundStyle(colors.ink).lineLimit(1)
+                }.font(.subheadline.weight(.medium))
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
             }
+            Text("−\(remaining.formatted(.time(pattern: .minuteSecond)))")
+                .font(.caption.monospaced()).foregroundStyle(colors.muted).lineLimit(1)
+                .accessibilityLabel("Time remaining")
+                .accessibilityValue(remaining.formatted(.units(allowed: [.minutes, .seconds], width: .wide)))
             Button { library.player.toggle() } label: { icon(library.player.playing ? "pause.fill" : "play.fill") }
                 .accessibilityLabel(library.player.playing ? "Pause" : "Play")
-            Button { library.player.stop() } label: { icon("xmark") }.accessibilityLabel("Close player")
+            Button { library.player.stop() } label: { icon("xmark") }.accessibilityLabel("Close player").tint(colors.muted)
         }.padding(.leading, 18).padding(.trailing, 8).padding(.vertical, 6)
-            .background(.regularMaterial).overlay(alignment: .top) { Divider() }
+            .background(.regularMaterial).overlay(alignment: .top) {
+                // How far the recording has come, along the bar's top edge.
+                ProgressView(value: min(library.player.elapsed, library.player.duration), total: max(1, library.player.duration))
+                    .scaleEffect(x: 1, y: 0.5, anchor: .top).accessibilityHidden(true)
+            }
     }
 }
 

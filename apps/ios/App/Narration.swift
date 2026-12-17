@@ -26,34 +26,90 @@ extension LibraryAPI {
     }
 }
 
+// The lock screen shows the app's icon beside the title.
+private let cover: MPMediaItemArtwork? = UIImage(named: "Cover").map { image in
+    MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+}
+
+// AVAudioPlayer tells an NSObject when a recording ends.
+private final class Ending: NSObject, AVAudioPlayerDelegate {
+    private let done: @MainActor () -> Void
+
+    init(_ done: @escaping @MainActor () -> Void) { self.done = done }
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let done = done
+        Task { @MainActor in done() }
+    }
+
+    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        let done = done
+        Task { @MainActor in done() }
+    }
+}
+
 @MainActor @Observable
 final class Narration {
+    static let rates: [Float] = [0.75, 1, 1.25, 1.5, 1.75, 2]
+    static let skip = 15.0
+    // The recording left in the player, to offer again after the app has been closed.
+    static var remembered: String? {
+        get { UserDefaults.standard.string(forKey: "listening") }
+        set { UserDefaults.standard.set(newValue, forKey: "listening") }
+    }
+
     private var audio: AVAudioPlayer?
+    private var ending: Ending?
+    private var source: URL?
+    private var starts = 0
     private var clock: Task<Void, Never>?
     private var commands: [(MPRemoteCommand, Any)] = []
     private var observers: [NSObjectProtocol] = []
     private var files: LibraryFiles?
+    // This app holds the phone's sound, and gives it back when the player closes or the recording ends.
+    private var active = false
+    // A call, Siri or another app took the sound mid-recording. It picks up again when that ends.
+    private var interrupted = false
+    // When the sound stopped without a pause from the reader. The reason usually follows.
+    private var silenced: Date?
     private(set) var recordingID: String?
     private(set) var entry: Entry?
     private(set) var elapsed = 0.0
     private(set) var playing = false
     var duration: Double { audio?.duration ?? 0 }
-    var rate: Float = 1 {
-        didSet { audio?.rate = rate; update() }
+    private static var keptRate: Float {
+        let kept = UserDefaults.standard.float(forKey: "listeningRate")
+        return rates.contains(kept) ? kept : 1
+    }
+    var rate: Float = Narration.keptRate {
+        didSet {
+            UserDefaults.standard.set(rate, forKey: "listeningRate")
+            audio?.rate = rate
+            update()
+        }
     }
 
-    func start(_ url: URL, entry: Entry, from position: Double, files: LibraryFiles) throws {
+    // Paused, the recording waits in the player without taking the phone's sound or its lock screen.
+    func start(_ url: URL, entry: Entry, from position: Double, files: LibraryFiles, paused: Bool = false) throws {
         stop()
         guard let id = entry.narration?.id else { throw KeepError.changed }
         let player = try AVAudioPlayer(contentsOf: url)
         player.enableRate = true
         player.rate = rate
         player.currentTime = position < player.duration - 1 ? position : 0
+        starts += 1
+        let ending = Ending { [weak self, starts] in
+            if let self, self.starts == starts { self.finish() }
+        }
+        player.delegate = ending
+        self.ending = ending
         self.files = files
         self.entry = entry
+        source = url
         recordingID = id
         audio = player
-        installControls()
+        elapsed = player.currentTime
+        if paused { return }
         guard play() else { stop(); throw KeepError.server }
     }
 
@@ -63,10 +119,16 @@ final class Narration {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .spokenAudio)
             try session.setActive(true)
+            active = true
         } catch { return false }
         if audio.currentTime >= audio.duration - 0.1 { audio.currentTime = 0 }
+        audio.rate = rate
         guard audio.play() else { return false }
+        if commands.isEmpty { installControls() }
         playing = true
+        interrupted = false
+        silenced = nil
+        Self.remembered = recordingID
         update()
         clock?.cancel()
         clock = Task { [weak self] in
@@ -74,7 +136,11 @@ final class Narration {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(0.5)) } catch { return }
                 guard let self, let audio = self.audio else { return }
-                if !audio.isPlaying { pause(); return }
+                if !audio.isPlaying {
+                    silenced = .now
+                    halt()
+                    return
+                }
                 elapsed = audio.currentTime
                 ticks += 1
                 if ticks % 20 == 0 { persist() }
@@ -87,17 +153,77 @@ final class Narration {
         if playing { pause() } else { play() }
     }
 
+    // The reader's own pause. The app keeps the sound, so the lock screen keeps its controls.
     private func pause() {
+        interrupted = false
+        silenced = nil
+        halt()
+    }
+
+    private func halt() {
         clock?.cancel()
         audio?.pause()
         playing = false
         update()
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     func seek(_ seconds: Double) {
-        audio?.currentTime = min(duration, max(0, seconds))
+        guard let audio else { return }
+        // Short of the end, so a recording moved there still finishes by playing out.
+        audio.currentTime = min(max(0, audio.duration - 0.25), max(0, seconds))
         update()
+    }
+
+    // Played out: rest at the start, and let whatever played before have the sound back.
+    private func finish() {
+        guard let audio else { return }
+        clock?.cancel()
+        audio.pause()
+        audio.currentTime = 0
+        playing = false
+        interrupted = false
+        silenced = nil
+        Self.remembered = nil
+        update()
+        release()
+    }
+
+    private func release() {
+        guard active else { return }
+        active = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    private func interruption(began: Bool, resume: Bool) {
+        guard audio != nil else { return }
+        if began {
+            // The sound is already off. Keeping hold of it is what brings word that this is over.
+            let heard = playing || silenced.map { $0.timeIntervalSinceNow > -3 } == true
+            silenced = nil
+            if playing { halt() }
+            interrupted = heard
+        } else {
+            guard interrupted, resume else { interrupted = false; return }
+            if play() { return }
+            // The phone can still be letting go of the sound. Ask once more.
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, interrupted, !playing else { return }
+                interrupted = false
+                play()
+            }
+        }
+    }
+
+    // The phone's audio service restarted, which leaves every player dead. Open the recording
+    // again where it was, for the reader to start.
+    private func reopen() {
+        guard let source, let entry, let files, let id = recordingID else { return }
+        let position = elapsed
+        try? start(source, entry: entry, from: position, files: files, paused: true)
+        guard recordingID == id else { return }
+        Self.remembered = id
+        persist()
     }
 
     private func persist() {
@@ -110,37 +236,71 @@ final class Narration {
         guard let audio, let entry else { return }
         elapsed = audio.currentTime
         persist()
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+        // The lock screen shows a recording once it has played.
+        guard !commands.isEmpty else { return }
+        var info: [String: Any] = [
             MPMediaItemPropertyTitle: entry.title,
             MPMediaItemPropertyArtist: entry.domain,
             MPMediaItemPropertyPlaybackDuration: audio.duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
-            MPNowPlayingInfoPropertyPlaybackRate: playing ? rate : 0
+            MPNowPlayingInfoPropertyPlaybackRate: playing ? rate : 0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: rate,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue
         ]
+        if let cover { info[MPMediaItemPropertyArtwork] = cover }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
     private func installControls() {
         let center = MPRemoteCommandCenter.shared()
-        center.skipForwardCommand.preferredIntervals = [15]
-        center.skipBackwardCommand.preferredIntervals = [15]
+        let skip = Self.skip
+        center.skipForwardCommand.preferredIntervals = [NSNumber(value: skip)]
+        center.skipBackwardCommand.preferredIntervals = [NSNumber(value: skip)]
+        center.changePlaybackRateCommand.supportedPlaybackRates = Self.rates.map { NSNumber(value: $0) }
         register(center.playCommand) { $0.play() }
         register(center.pauseCommand) { $0.pause() }
         register(center.togglePlayPauseCommand) { $0.toggle() }
-        register(center.skipForwardCommand) { $0.seek($0.elapsed + 15) }
-        register(center.skipBackwardCommand) { $0.seek($0.elapsed - 15) }
+        register(center.skipForwardCommand) { $0.seek($0.elapsed + skip) }
+        register(center.skipBackwardCommand) { $0.seek($0.elapsed - skip) }
+        // Headphones and cars have these buttons and no others. One recording has nowhere else to go.
+        register(center.nextTrackCommand) { $0.seek($0.elapsed + skip) }
+        register(center.previousTrackCommand) { $0.seek($0.elapsed - skip) }
+        // Dragging the lock screen's own timeline.
+        let position = center.changePlaybackPositionCommand
+        commands.append((position, position.addTarget { [weak self] event in
+            guard let time = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime else { return .commandFailed }
+            Task { @MainActor in self?.seek(time) }
+            return .success
+        }))
+        let speed = center.changePlaybackRateCommand
+        let rates = Self.rates
+        commands.append((speed, speed.addTarget { [weak self] event in
+            guard let wanted = (event as? MPChangePlaybackRateCommandEvent)?.playbackRate,
+                  let rate = rates.first(where: { $0 == wanted }) else { return .commandFailed }
+            Task { @MainActor in self?.rate = rate }
+            return .success
+        }))
 
         let notifications = NotificationCenter.default
         observers.append(notifications.addObserver(forName: AVAudioSession.interruptionNotification,
                                                     object: nil, queue: .main) { [weak self] note in
-            if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
-                Task { @MainActor in self?.pause() }
-            }
+            guard let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
+            let options = AVAudioSession.InterruptionOptions(
+                rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            let began = type == AVAudioSession.InterruptionType.began.rawValue
+            let resume = options.contains(.shouldResume)
+            Task { @MainActor in self?.interruption(began: began, resume: resume) }
         })
         observers.append(notifications.addObserver(forName: AVAudioSession.routeChangeNotification,
                                                     object: nil, queue: .main) { [weak self] note in
+            // Headphones came out, or their battery died. Never carry on through the speaker.
             if note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
                 Task { @MainActor in self?.pause() }
             }
+        })
+        observers.append(notifications.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification,
+                                                    object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.reopen() }
         })
     }
 
@@ -154,16 +314,22 @@ final class Narration {
 
     func stop() {
         guard audio != nil else { return }
-        pause()
+        halt()
         audio?.stop()
         for (command, target) in commands { command.removeTarget(target) }
         commands.removeAll()
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         observers.removeAll()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        Self.remembered = nil
         audio = nil
+        ending = nil
+        source = nil
         entry = nil
         recordingID = nil
         files = nil
+        interrupted = false
+        silenced = nil
+        release()
     }
 }

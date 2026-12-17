@@ -2,17 +2,11 @@ import { ApiError, type UrlKeepClient } from "@url-keep/api-client";
 import type { Narration, ReadyNarrationSummary } from "@url-keep/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useOnlineStatus } from "../hooks/useOnlineStatus";
-import { getPrivateStorageGeneration } from "../offline/db";
-import { downloadVerifiedAudio, persistVerifiedAudio, readVerifiedCachedAudio } from "./offline-audio";
+import type { PlaybackFailure } from "./playback";
 
 const POLL_DELAYS_MS = [5_000, 10_000, 15_000];
 
-type ReadyAsset =
-  | { kind: "unloaded" }
-  | { kind: "loading" }
-  | { kind: "load-failed"; message: string; retryable: boolean }
-  | { kind: "loaded"; audioUrl: string; playOnMount: boolean };
-
+// Whether an article has a recording. Loading and playing one belongs to the app's player.
 type NarrationView =
   | { kind: "checking" }
   | { kind: "check-failed" }
@@ -24,9 +18,7 @@ type NarrationView =
       retryable: boolean;
       retryMode: "request" | "retry";
     }
-  | { kind: "ready"; summary: ReadyNarrationSummary; asset: ReadyAsset };
-
-class OfflineAudioUnavailable extends Error {}
+  | { kind: "ready"; summary: ReadyNarrationSummary };
 
 export function narrationIdentity(summary: ReadyNarrationSummary): string {
   return `${summary.id}:${summary.sha256}`;
@@ -81,31 +73,17 @@ export type AudioProps = {
   initialNarration: ReadyNarrationSummary | null;
   title: string;
   artist?: string | null;
-  reveal?: boolean;
 };
-export function useArticleAudio({
-  client,
-  bookmarkId,
-  articleId,
-  initialNarration,
-  reveal = false,
-}: AudioProps) {
+export function useArticleAudio({ client, bookmarkId, articleId, initialNarration }: AudioProps) {
   const online = useOnlineStatus();
   const initialView: NarrationView = initialNarration
-    ? { kind: "ready", summary: initialNarration, asset: { kind: "unloaded" } }
+    ? { kind: "ready", summary: initialNarration }
     : { kind: "checking" };
   const [view, setView] = useState<NarrationView>(initialView);
   const viewRef = useRef<NarrationView>(initialView);
   const onlineRef = useRef(online);
   const statusControllerRef = useRef<AbortController | null>(null);
   const mutationControllerRef = useRef<AbortController | null>(null);
-  const audioControllerRef = useRef<AbortController | null>(null);
-  const audioUrlRef = useRef<string | null>(null);
-  const loadPromiseRef = useRef<{
-    identity: string;
-    controller: AbortController;
-    promise: Promise<void>;
-  } | null>(null);
   const rejectedReadyIdentitiesRef = useRef(new Set<string>());
   const resubmissionRef = useRef<{
     articleId: string;
@@ -120,25 +98,15 @@ export function useArticleAudio({
     setView(next);
   }, []);
 
-  const replaceAudioUrl = useCallback((next: string | null) => {
-    if (audioUrlRef.current && audioUrlRef.current !== next) {
-      URL.revokeObjectURL(audioUrlRef.current);
-    }
-    audioUrlRef.current = next;
-  }, []);
-
   const adoptReady = useCallback(
     (summary: ReadyNarrationSummary) => {
       const identity = narrationIdentity(summary);
       const current = viewRef.current;
       if (current.kind === "ready" && narrationIdentity(current.summary) === identity) return;
       statusControllerRef.current?.abort();
-      audioControllerRef.current?.abort();
-      loadPromiseRef.current = null;
-      replaceAudioUrl(null);
-      commitView({ kind: "ready", summary, asset: { kind: "unloaded" } });
+      commitView({ kind: "ready", summary });
     },
-    [commitView, replaceAudioUrl],
+    [commitView],
   );
 
   const adoptNarration = useCallback(
@@ -148,9 +116,6 @@ export function useArticleAudio({
         return;
       }
       if (current.status === "failed") {
-        audioControllerRef.current?.abort();
-        loadPromiseRef.current = null;
-        replaceAudioUrl(null);
         commitView({
           kind: "generation-failed",
           message: safeError(current.error_code),
@@ -167,7 +132,7 @@ export function useArticleAudio({
       }
       commitView({ kind: "pending", narrationId: current.id });
     },
-    [adoptReady, articleId, commitView, replaceAudioUrl],
+    [adoptReady, articleId, commitView],
   );
 
   const startStatusWork = useCallback(
@@ -227,9 +192,6 @@ export function useArticleAudio({
       const controller = new AbortController();
       mutationControllerRef.current = controller;
       statusControllerRef.current?.abort();
-      audioControllerRef.current?.abort();
-      loadPromiseRef.current = null;
-      replaceAudioUrl(null);
       commitView({ kind: "pending", narrationId: "requesting" });
       try {
         const response = retry
@@ -257,104 +219,30 @@ export function useArticleAudio({
         if (mutationControllerRef.current === controller) mutationControllerRef.current = null;
       }
     },
-    [adoptNarration, articleId, bookmarkId, client, commitView, replaceAudioUrl, startStatusWork],
+    [adoptNarration, articleId, bookmarkId, client, commitView, startStatusWork],
   );
 
-  const loadReadyAudio = useCallback(
-    (summary: ReadyNarrationSummary, playOnMount: boolean) => {
-      const identity = narrationIdentity(summary);
-      const existing = loadPromiseRef.current;
-      if (existing?.identity === identity) return existing.promise;
-
-      audioControllerRef.current?.abort();
-      const controller = new AbortController();
-      audioControllerRef.current = controller;
-      const storageGeneration = getPrivateStorageGeneration();
-      commitView({ kind: "ready", summary, asset: { kind: "loading" } });
-
-      let downloaded = false;
-      const promise = (async () => {
-        try {
-          let bytes = await readVerifiedCachedAudio(summary, controller.signal, storageGeneration);
-          if (!bytes) {
-            if (!onlineRef.current) throw new OfflineAudioUnavailable();
-            bytes = await downloadVerifiedAudio(client, bookmarkId, summary, controller.signal);
-            downloaded = true;
-          }
-          if (controller.signal.aborted) return;
-          const current = viewRef.current;
-          if (current.kind !== "ready" || narrationIdentity(current.summary) !== identity) return;
-
-          const audioUrl = URL.createObjectURL(new Blob([bytes], { type: "audio/mpeg" }));
-          if (controller.signal.aborted) {
-            URL.revokeObjectURL(audioUrl);
-            return;
-          }
-          replaceAudioUrl(audioUrl);
-          commitView({
-            kind: "ready",
-            summary,
-            asset: { kind: "loaded", audioUrl, playOnMount },
-          });
-          if (downloaded) {
-            void persistVerifiedAudio(summary, bytes, controller.signal, storageGeneration)
-              .catch(() => false)
-              .finally(() => {
-                if (audioControllerRef.current === controller) audioControllerRef.current = null;
-              });
-          } else if (audioControllerRef.current === controller) {
-            audioControllerRef.current = null;
-          }
-        } catch (caught) {
-          if (controller.signal.aborted) return;
-          if (caught instanceof OfflineAudioUnavailable) {
-            commitView({
-              kind: "ready",
-              summary,
-              asset: {
-                kind: "load-failed",
-                message: "Audio wasn’t saved for offline use.",
-                retryable: true,
-              },
-            });
-            return;
-          }
-          if (caught instanceof ApiError && caught.code === "audio_missing") {
-            rejectedReadyIdentitiesRef.current.add(identity);
-            commitView({
-              kind: "generation-failed",
-              message: safeError("audio_missing"),
-              retryable: true,
-              retryMode: "retry",
-            });
-            return;
-          }
-          if (caught instanceof ApiError && caught.status === 404) {
-            rejectedReadyIdentitiesRef.current.add(identity);
-            commitView({ kind: "checking" });
-            if (onlineRef.current && documentIsVisible()) startStatusWork();
-            return;
-          }
-          commitView({
-            kind: "ready",
-            summary,
-            asset: {
-              kind: "load-failed",
-              message: "Audio could not be loaded.",
-              retryable: true,
-            },
-          });
-        } finally {
-          if (loadPromiseRef.current?.controller === controller) loadPromiseRef.current = null;
-          if (audioControllerRef.current === controller && !downloaded) {
-            audioControllerRef.current = null;
-          }
-        }
-      })();
-      loadPromiseRef.current = { identity, controller, promise };
-      return promise;
+  // The player could not get a recording the library lists as ready.
+  const reportUnavailable = useCallback(
+    (summary: ReadyNarrationSummary, failure: PlaybackFailure) => {
+      const current = viewRef.current;
+      if (current.kind !== "ready" || narrationIdentity(current.summary) !== narrationIdentity(summary))
+        return;
+      if (failure === "missing") {
+        rejectedReadyIdentitiesRef.current.add(narrationIdentity(summary));
+        commitView({
+          kind: "generation-failed",
+          message: safeError("audio_missing"),
+          retryable: true,
+          retryMode: "retry",
+        });
+      } else if (failure === "gone") {
+        rejectedReadyIdentitiesRef.current.add(narrationIdentity(summary));
+        commitView({ kind: "checking" });
+        if (onlineRef.current && documentIsVisible()) startStatusWork();
+      }
     },
-    [bookmarkId, client, commitView, replaceAudioUrl, startStatusWork],
+    [commitView, startStatusWork],
   );
 
   useEffect(() => {
@@ -383,20 +271,13 @@ export function useArticleAudio({
     return () => document.removeEventListener("visibilitychange", onVisibilityChange);
   }, [startStatusWork]);
 
-  useEffect(() => {
-    if (reveal && view.kind === "ready" && view.asset.kind === "unloaded")
-      void loadReadyAudio(view.summary, true);
-  }, [loadReadyAudio, reveal, view]);
-
   useEffect(
     () => () => {
       statusControllerRef.current?.abort();
       mutationControllerRef.current?.abort();
-      audioControllerRef.current?.abort();
-      replaceAudioUrl(null);
     },
-    [replaceAudioUrl],
+    [],
   );
 
-  return { view, online, loadReadyAudio, startStatusWork, requestNarration };
+  return { view, online, startStatusWork, requestNarration, reportUnavailable };
 }

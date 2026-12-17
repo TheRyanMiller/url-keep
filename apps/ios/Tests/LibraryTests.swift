@@ -692,6 +692,93 @@ final class LibraryTests: XCTestCase {
     }
 
     @MainActor
+    func testNarrationResumesAfterInterruptionsAndWaitsPausedAfterRelaunch() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let defaults = UserDefaults.standard
+        let previous = ["downloads", "listening", "listeningRate"].map { ($0, defaults.object(forKey: $0)) }
+        defer { for (key, value) in previous { defaults.set(value, forKey: key) } }
+        defaults.removeObject(forKey: "listeningRate")
+        defaults.set(DownloadPolicy.opened.rawValue, forKey: "downloads")
+
+        let copy = narrated
+        let recording = try XCTUnwrap(copy.narration)
+        let session = session
+        let offline = KeepClient(origin: origin) { _ in throw URLError(.notConnectedToInternet) }
+        let files = LibraryFiles(id: session.libraryID, root: root, audio: { try self.audioReply($0, bytes: self.mp3) })
+        _ = try await files.open()
+        try await files.install(.init(revision: 1, entries: [copy], capabilities: info.capabilities))
+        _ = try await files.audio(recording, bookmark: id, api: LibraryAPI(session, client: offline), prefetch: false)
+        func launch() -> Library {
+            Library(session, client: offline, root: root, outbox: nil, audio: { _ in throw URLError(.notConnectedToInternet) })
+        }
+        func settled(_ done: @MainActor () async -> Bool) async throws {
+            for _ in 0..<100 where !(await done()) { try await Task.sleep(for: .milliseconds(50)) }
+            let finished = await done()
+            XCTAssertTrue(finished)
+        }
+        func interruption(_ type: AVAudioSession.InterruptionType, _ options: AVAudioSession.InterruptionOptions = []) {
+            NotificationCenter.default.post(
+                name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(),
+                userInfo: [AVAudioSessionInterruptionTypeKey: type.rawValue, AVAudioSessionInterruptionOptionKey: options.rawValue])
+        }
+
+        let first = launch()
+        await first.refresh()
+        try await first.listen(try XCTUnwrap(first.entries.first))
+        let player = first.player
+        XCTAssertTrue(player.playing)
+        XCTAssertEqual(Narration.remembered, recording.id)
+
+        // A call takes the sound, then gives it back.
+        interruption(.began)
+        try await settled { !player.playing }
+        interruption(.ended, .shouldResume)
+        try await settled { player.playing }
+
+        // Whatever took the sound does not offer it back.
+        interruption(.began)
+        try await settled { !player.playing }
+        interruption(.ended)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(player.playing)
+
+        // A pause by the reader stays a pause.
+        player.toggle()
+        XCTAssertTrue(player.playing)
+        player.toggle()
+        interruption(.began)
+        interruption(.ended, .shouldResume)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(player.playing)
+
+        player.rate = 1.5
+        player.seek(1)
+        try await settled { abs(await files.time(recording.id) - 1) < 0.1 }
+
+        // The app is closed with the recording still in its player.
+        let second = launch()
+        await second.refresh()
+        try await settled { second.player.entry != nil }
+        XCTAssertEqual(second.player.recordingID, recording.id)
+        XCTAssertFalse(second.player.playing)
+        XCTAssertEqual(second.player.elapsed, 1, accuracy: 0.1)
+        XCTAssertEqual(second.player.rate, 1.5)
+
+        // Played out, it rests at the start and is not offered again.
+        second.player.toggle()
+        XCTAssertTrue(second.player.playing)
+        try await settled { !second.player.playing }
+        XCTAssertEqual(second.player.elapsed, 0, accuracy: 0.1)
+        XCTAssertNil(Narration.remembered)
+        try await settled { await files.time(recording.id) == 0 }
+        XCTAssertEqual(second.player.entry?.id, id)
+
+        try await first.close()
+        try await second.close()
+    }
+
+    @MainActor
     func testPendingAudioSurvivesLeavingReaderAndFinishesOnNextSyncWithoutResubmission() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

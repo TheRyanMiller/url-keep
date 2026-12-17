@@ -12,9 +12,13 @@ import {
   downloadVerifiedAudio,
   getAudioSettings,
   getOfflineAudioUsage,
+  hasOfflineAudio,
+  loadVerifiedAudio,
+  OfflineAudioUnavailable,
   persistVerifiedAudio,
   readVerifiedCachedAudio,
   updateAudioSettings,
+  warmAudio,
 } from "./offline-audio";
 
 class TestCache {
@@ -77,6 +81,7 @@ beforeEach(async () => {
   stores.clear();
   cachePutBarrier = null;
   vi.stubGlobal("location", { origin: "https://url-keep.test" });
+  vi.stubGlobal("navigator", { onLine: true });
   vi.stubGlobal("caches", {
     open: vi.fn(async (name: string) => {
       if (!stores.has(name)) stores.set(name, new TestCache());
@@ -250,5 +255,75 @@ describe("offline narration audio", () => {
     expect(await persistence).toBe(false);
     expect(await staleCache.keys()).toEqual([]);
     expect(await getOfflineAudioUsage()).toEqual({ bytes: 0, count: 0 });
+  });
+
+  it("shares one download between warming a recording and playing it, then plays from this device", async () => {
+    const fixture = audioFixture();
+    let respond!: (response: Response) => void;
+    const client = {
+      getNarrationAudio: vi.fn(() => new Promise<Response>((resolve) => (respond = resolve))),
+    } as unknown as UrlKeepClient;
+
+    const warming = warmAudio(client, "bookmark-1", fixture.summary);
+    await vi.waitFor(() => expect(client.getNarrationAudio).toHaveBeenCalledTimes(1));
+    const progress: number[] = [];
+    const playing = loadVerifiedAudio(client, "bookmark-1", fixture.summary, (fraction) =>
+      progress.push(fraction),
+    );
+    respond(fixture.response());
+
+    expect(new TextDecoder().decode(await playing)).toBe("verified audio bytes");
+    expect(await warming).toBe(true);
+    expect(client.getNarrationAudio).toHaveBeenCalledTimes(1);
+    expect(progress.at(-1)).toBe(1);
+
+    await vi.waitFor(async () => expect(await hasOfflineAudio(fixture.summary)).toBe(true));
+    expect(await warmAudio(client, "bookmark-1", fixture.summary)).toBe(true);
+    expect(new TextDecoder().decode(await loadVerifiedAudio(client, "bookmark-1", fixture.summary))).toBe(
+      "verified audio bytes",
+    );
+    expect(client.getNarrationAudio).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not fetch ahead when offline copies are off, data is being saved, or there is no connection", async () => {
+    const fixture = audioFixture();
+    const client = {
+      getNarrationAudio: vi.fn(async () => fixture.response()),
+    } as unknown as UrlKeepClient;
+
+    await updateAudioSettings({ enabled: false });
+    expect(await warmAudio(client, "bookmark-1", fixture.summary)).toBe(false);
+    await updateAudioSettings({ enabled: true });
+
+    vi.stubGlobal("navigator", { onLine: true, connection: { saveData: true } });
+    expect(await warmAudio(client, "bookmark-1", fixture.summary)).toBe(false);
+
+    vi.stubGlobal("navigator", { onLine: false });
+    expect(await warmAudio(client, "bookmark-1", fixture.summary)).toBe(false);
+    await expect(loadVerifiedAudio(client, "bookmark-1", fixture.summary)).rejects.toBeInstanceOf(
+      OfflineAudioUnavailable,
+    );
+    expect(client.getNarrationAudio).not.toHaveBeenCalled();
+
+    // A tap on Listen still plays with offline copies off. It just keeps nothing.
+    vi.stubGlobal("navigator", { onLine: true });
+    await updateAudioSettings({ enabled: false });
+    expect(new TextDecoder().decode(await loadVerifiedAudio(client, "bookmark-1", fixture.summary))).toBe(
+      "verified audio bytes",
+    );
+    expect(await hasOfflineAudio(fixture.summary)).toBe(false);
+  });
+
+  it("rejects a download that is longer or shorter than the recording", async () => {
+    const fixture = audioFixture();
+    const headers = fixture.response().headers;
+    for (const body of ["verified audio bytes and more", "verified"]) {
+      const client = {
+        getNarrationAudio: vi.fn(async () => new Response(body, { headers })),
+      } as unknown as UrlKeepClient;
+      await expect(
+        downloadVerifiedAudio(client, "bookmark-1", fixture.summary, undefined, () => {}),
+      ).rejects.toThrow("invalid audio response");
+    }
   });
 });

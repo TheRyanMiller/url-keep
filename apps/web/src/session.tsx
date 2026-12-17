@@ -76,13 +76,16 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
   }, [manager]);
 
   useEffect(() => {
+    const workers = "serviceWorker" in navigator ? navigator.serviceWorker : null;
+    const key = activeScope();
+    const keepAudioControls = () =>
+      void workers?.ready.then((reg) => {
+        if (key === activeScope()) reg.active?.postMessage("cache-audio-controls");
+      });
     if (auth.user && audio) {
-      const key = activeScope();
-      if ("serviceWorker" in navigator) {
-        void navigator.serviceWorker.ready.then((reg) => {
-          if (key === activeScope()) reg.active?.postMessage("cache-audio-controls");
-        });
-      }
+      keepAudioControls();
+      // An update starts over with an empty store. Fill it while this page can still reach the server.
+      workers?.addEventListener("controllerchange", keepAudioControls);
       void import("./audio/offline-audio")
         .then((mod) => (key === activeScope() ? mod.auditOfflineAudio() : undefined))
         .catch(() => {});
@@ -91,7 +94,10 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
       setBlocked((event as CustomEvent<string>).detail ?? "Close other URL Keep tabs, then reload.");
     };
     window.addEventListener("url-keep:database-blocked", onBlocked);
-    return () => window.removeEventListener("url-keep:database-blocked", onBlocked);
+    return () => {
+      workers?.removeEventListener("controllerchange", keepAudioControls);
+      window.removeEventListener("url-keep:database-blocked", onBlocked);
+    };
   }, []);
 
   const refresh = useCallback(

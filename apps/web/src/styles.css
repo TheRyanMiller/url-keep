@@ -1332,6 +1332,10 @@ a.bookmark-link:active {
   gap: 6px;
 }
 
+.reader-toolbar .icon-button {
+  border-radius: 10px;
+}
+
 .reader-back-link {
   margin-left: -10px;
   color: var(--fg);
@@ -1727,12 +1731,12 @@ kbd {
   color: var(--audio-accent);
 }
 
-.article-audio-button-ready {
-  border-color: color-mix(in srgb, var(--audio-accent) 55%, transparent);
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--audio-accent) 8%, transparent),
-    0 0 8px color-mix(in srgb, var(--audio-accent) 18%, transparent);
-  color: var(--fg);
+.article-audio-control .article-audio-button-ready {
+  color: var(--audio-accent);
+}
+
+.article-audio-button-ready[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--audio-accent) 11%, transparent);
 }
 
 /* Status copy is for assistive tech unless it is the only thing to show. */
@@ -1766,7 +1770,7 @@ kbd {
   align-items: center;
   gap: 4px 12px;
   margin-top: 8px;
-  padding-top: 8px;
+  padding-top: 6px;
   border-top: 1px solid var(--subtle-border);
   animation: fade-in var(--base) linear;
 }
@@ -1775,7 +1779,7 @@ kbd {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 2px;
+  gap: 6px;
 }
 
 .article-audio-transport .icon-button,
@@ -1785,8 +1789,33 @@ kbd {
   color: var(--fg);
 }
 
-.article-audio-skip-button {
+.article-audio-skip-button,
+.article-audio-play {
   position: relative;
+}
+
+/* A recording on its way: the ring fills as it arrives, and turns while the wait is open-ended. */
+.article-audio-ring {
+  position: absolute;
+  inset: 1px;
+  pointer-events: none;
+}
+
+.article-audio-ring circle {
+  fill: none;
+  stroke: var(--subtle-border);
+  stroke-width: 2;
+}
+
+.article-audio-ring circle + circle {
+  stroke: var(--audio-accent);
+  transition: stroke-dashoffset var(--base) linear;
+}
+
+.article-audio-ring-waiting {
+  animation:
+    fade-in var(--base) linear 400ms backwards,
+    spin 900ms linear infinite;
 }
 
 .article-audio-skip-label {
@@ -1795,7 +1824,7 @@ kbd {
   display: grid;
   place-items: center;
   padding-top: 1px;
-  font-size: 7px;
+  font-size: 8px;
   font-weight: 700;
   line-height: 1;
   pointer-events: none;
@@ -1830,6 +1859,8 @@ kbd {
   margin: 0;
   padding: 0;
   border: 0;
+  /* A sideways drag scrubs. An up or down one still scrolls the page. */
+  touch-action: pan-y;
   background: linear-gradient(
       to right,
       var(--audio-accent) 0 var(--audio-progress),
@@ -1905,6 +1936,74 @@ kbd {
   color: var(--muted);
   font-size: var(--text-xs);
   line-height: 1.4;
+}
+
+/* The player away from its article: a single quiet row along the bottom edge. */
+.mini-player {
+  position: fixed;
+  inset: auto 0 0;
+  z-index: var(--z-header);
+  padding-bottom: env(safe-area-inset-bottom);
+  background: var(--bg);
+  animation: fade-in var(--base) linear;
+}
+
+.mini-player-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 904px;
+  min-height: 56px;
+  margin-inline: auto;
+  padding: 0 max(var(--gutter), env(safe-area-inset-right)) 0 max(var(--gutter), env(safe-area-inset-left));
+}
+
+/* The bar's top rule doubles as the timeline. */
+.mini-player-progress {
+  position: absolute;
+  inset: 0 max(var(--gutter), env(safe-area-inset-right)) auto max(var(--gutter), env(safe-area-inset-left));
+  height: 2px;
+  background: linear-gradient(
+    to right,
+    var(--audio-accent) 0 var(--audio-progress),
+    var(--border) var(--audio-progress) 100%
+  );
+}
+
+.mini-player .icon-button {
+  margin-inline: -8px;
+}
+
+.article-audio-transport .article-audio-play,
+.mini-player .article-audio-play {
+  color: var(--audio-accent);
+}
+
+.mini-player-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  padding-block: 12px;
+  color: var(--fg);
+  font-size: var(--text-sm);
+  font-weight: var(--weight);
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mini-player-time {
+  min-width: 0;
+  text-align: right;
+}
+
+:root.has-mini-player .page {
+  padding-bottom: calc(112px + env(safe-area-inset-bottom));
+}
+
+:root.has-mini-player :is(.toast-region, .article-audio-label:only-child) {
+  bottom: calc(76px + env(safe-area-inset-bottom));
 }
 
 /* ── Settings ───────────────────────────────────────────────────────────── */

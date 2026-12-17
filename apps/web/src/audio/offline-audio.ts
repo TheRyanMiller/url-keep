@@ -25,9 +25,34 @@ async function sha256Hex(value: ArrayBuffer): Promise<string> {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+// Reading in pieces lets a download report how far along it is.
+async function responseBytes(
+  response: Response,
+  size: number,
+  onProgress?: (fraction: number) => void,
+): Promise<ArrayBuffer> {
+  if (!onProgress || !response.body) return response.arrayBuffer();
+  const bytes = new Uint8Array(size);
+  const reader = response.body.getReader();
+  let loaded = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (loaded + value.byteLength > size) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error("invalid audio response");
+    }
+    bytes.set(value, loaded);
+    loaded += value.byteLength;
+    onProgress(loaded / size);
+  }
+  return loaded === size ? bytes.buffer : bytes.buffer.slice(0, loaded);
+}
+
 async function verifiedAudioBytes(
   response: Response,
   narration: ReadyNarrationSummary,
+  onProgress?: (fraction: number) => void,
 ): Promise<ArrayBuffer> {
   const declaredSize = Number(response.headers.get("content-length"));
   if (
@@ -38,7 +63,7 @@ async function verifiedAudioBytes(
   )
     throw new Error("invalid audio response");
 
-  const bytes = await response.arrayBuffer();
+  const bytes = await responseBytes(response, narration.byte_size, onProgress);
   if (bytes.byteLength !== narration.byte_size || (await sha256Hex(bytes)) !== narration.sha256) {
     throw new Error("invalid audio response");
   }
@@ -163,9 +188,90 @@ export async function downloadVerifiedAudio(
   bookmarkId: string,
   narration: ReadyNarrationSummary,
   signal?: AbortSignal,
+  onProgress?: (fraction: number) => void,
 ): Promise<ArrayBuffer> {
   const response = await client.getNarrationAudio(bookmarkId, signal);
-  return verifiedAudioBytes(response, narration);
+  return verifiedAudioBytes(response, narration, onProgress);
+}
+
+/** No copy on this device and no connection to fetch one. */
+export class OfflineAudioUnavailable extends Error {}
+
+type Transfer = {
+  promise: Promise<ArrayBuffer>;
+  fraction: number | null;
+  watchers: Set<(fraction: number) => void>;
+};
+
+// The reader warming a recording and a tap on Listen share one transfer.
+const transfers = new Map<string, Transfer>();
+const unaborted = new AbortController().signal;
+
+/** The recording's verified bytes: from this device, or downloaded once and then kept here. */
+export function loadVerifiedAudio(
+  client: UrlKeepClient,
+  bookmarkId: string,
+  narration: ReadyNarrationSummary,
+  onProgress?: (fraction: number) => void,
+): Promise<ArrayBuffer> {
+  const generation = getPrivateStorageGeneration();
+  const key = `${generation}:${narration.id}:${narration.sha256}`;
+  let transfer = transfers.get(key);
+  if (!transfer) {
+    const created: Transfer = {
+      fraction: null,
+      watchers: new Set(),
+      promise: (async () => {
+        const cached = await readVerifiedCachedAudio(narration, undefined, generation);
+        if (cached) return cached;
+        if (!navigator.onLine) throw new OfflineAudioUnavailable();
+        const bytes = await downloadVerifiedAudio(client, bookmarkId, narration, undefined, (fraction) => {
+          created.fraction = fraction;
+          for (const watch of created.watchers) watch(fraction);
+        });
+        void persistVerifiedAudio(narration, bytes, unaborted, generation).catch(() => false);
+        return bytes;
+      })(),
+    };
+    transfer = created;
+    transfers.set(key, created);
+    const forget = () => {
+      if (transfers.get(key) === created) transfers.delete(key);
+    };
+    created.promise.then(forget, forget);
+  }
+  if (onProgress) {
+    transfer.watchers.add(onProgress);
+    if (transfer.fraction !== null) onProgress(transfer.fraction);
+  }
+  return transfer.promise;
+}
+
+export async function hasOfflineAudio(narration: ReadyNarrationSummary): Promise<boolean> {
+  try {
+    const record = await (await getOfflineDb()).get("offline_audio", narration.id);
+    return record?.sha256 === narration.sha256 && record.article_id === narration.article_id;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Brings a recording onto this device ahead of the tap that plays it. The reader asked for this
+ * audio, so opening the article is reason enough, unless the browser is saving data.
+ */
+export async function warmAudio(
+  client: UrlKeepClient,
+  bookmarkId: string,
+  narration: ReadyNarrationSummary,
+): Promise<boolean> {
+  if (await hasOfflineAudio(narration)) return true;
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+  if (!navigator.onLine || connection?.saveData) return false;
+  const settings = await getAudioSettings().catch(() => null);
+  if (!settings?.enabled || narration.byte_size > settings.byte_limit) return false;
+  await loadVerifiedAudio(client, bookmarkId, narration);
+  return true;
 }
 
 function persistenceActive(signal: AbortSignal, storageGeneration: number): boolean {

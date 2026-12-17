@@ -587,6 +587,7 @@ private struct ListenButton: View {
 
 private struct PlaybackView: View {
     let player: Narration
+    @Environment(\.pageColors) private var colors
     @State private var dragging: Double?
 
     var body: some View {
@@ -598,21 +599,39 @@ private struct PlaybackView: View {
                     if !editing, let dragging { player.seek(dragging); self.dragging = nil }
                 }.accessibilityLabel("Playback position")
                 Text(time(player.duration))
-            }.font(.caption.monospaced())
-            HStack {
+            }.font(.caption.monospaced()).foregroundStyle(colors.muted)
+            // Equal space on either side keeps play centered at every speed.
+            HStack(spacing: 0) {
                 Menu {
-                    ForEach([Float(0.75), 1, 1.25, 1.5, 1.75, 2], id: \.self) { rate in
+                    ForEach(Narration.rates, id: \.self) { rate in
                         Button("\(rate.formatted())×") { player.rate = rate }
                     }
-                } label: { Text("\(player.rate.formatted())×").font(.footnote.monospaced()) }
-                Spacer()
-                Button("Back 15 seconds", systemImage: "gobackward.15") { player.seek(player.elapsed - 15) }
-                Button(player.playing ? "Pause" : "Play", systemImage: player.playing ? "pause.fill" : "play.fill") { player.toggle() }
-                    .frame(width: 56)
-                Button("Forward 15 seconds", systemImage: "goforward.15") { player.seek(player.elapsed + 15) }
-                Spacer()
-                Button("Close player", systemImage: "xmark") { player.stop() }.font(.body)
-            }.frame(minHeight: 44).font(.title2).labelStyle(.iconOnly)
+                } label: {
+                    Text("\(player.rate.formatted())×").font(.footnote.monospaced())
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Playback speed")
+                .accessibilityValue("\(player.rate.formatted())×")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .tint(colors.muted)
+                Button { player.seek(player.elapsed - Narration.skip) } label: {
+                    Image(systemName: "gobackward.15").frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel("Back 15 seconds").tint(colors.ink)
+                Button { player.toggle() } label: {
+                    Image(systemName: player.playing ? "pause.fill" : "play.fill")
+                        .font(.system(size: 24, weight: .medium)).frame(width: 56, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel(player.playing ? "Pause" : "Play")
+                Button { player.seek(player.elapsed + Narration.skip) } label: {
+                    Image(systemName: "goforward.15").frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel("Forward 15 seconds").tint(colors.ink)
+                Button { player.stop() } label: {
+                    Image(systemName: "xmark").font(.body)
+                        .frame(width: 44, height: 44, alignment: .trailing).contentShape(Rectangle())
+                }.accessibilityLabel("Close player")
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .tint(colors.muted)
+            }.font(.title2)
         }.padding(.horizontal, 20).padding(.vertical, 6)
             .background(.regularMaterial).overlay(alignment: .top) { Divider() }
     }

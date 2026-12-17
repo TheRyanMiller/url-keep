@@ -273,7 +273,7 @@ export function ReaderDocument({
           {shareAction ? (
             <button
               aria-label={shareAction.busy ? "Sharing article" : shareAction.label}
-              className="icon-button icon-button-outline"
+              className="icon-button"
               data-haptic="light"
               disabled={shareAction.busy}
               onClick={shareAction.onClick}
@@ -289,7 +289,7 @@ export function ReaderDocument({
             <button
               aria-expanded={preferencesMenuOpen}
               aria-label="Reading preferences"
-              className="icon-button icon-button-outline reader-preferences-trigger"
+              className="icon-button reader-preferences-trigger"
               data-haptic="light"
               onClick={() => setPreferencesMenuOpen((open) => !open)}
               title="Reading preferences"
@@ -330,7 +330,7 @@ export function ReaderDocument({
           {sourceAvailable ? (
             <a
               aria-label="Read on web"
-              className="icon-button icon-button-outline"
+              className="icon-button"
               href={sourceHref}
               rel="noopener noreferrer"
               target="_blank"
@@ -342,7 +342,7 @@ export function ReaderDocument({
             <span
               aria-disabled="true"
               aria-label="Read on web unavailable offline"
-              className="icon-button icon-button-outline"
+              className="icon-button"
               role="link"
               title="Unavailable offline"
             >
@@ -477,7 +477,7 @@ function ReaderActions({
         aria-expanded={open}
         aria-haspopup="menu"
         aria-label="More actions"
-        className="icon-button icon-button-outline"
+        className="icon-button"
         data-haptic="light"
         onClick={(event) => {
           // A click without pointer detail came from the keyboard.
@@ -647,7 +647,6 @@ function Reader({ id }: { id: string }) {
                   client={auth.client}
                   initialNarration={article.narration}
                   key={article.id}
-                  reveal={location.hash === "#audio"}
                   title={title ?? bookmark.title}
                 />
               </Suspense>

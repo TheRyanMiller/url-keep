@@ -149,6 +149,7 @@ final class Library {
                 return
             }
             loaded = true
+            Task { await resumeListening() }
         }
         repeat {
             again = false
@@ -824,6 +825,16 @@ final class Library {
         try Task.checkCancellation()
         guard !closed, recordings.contains(audio.id) else { return }
         try player.start(file, entry: entry, from: time, files: files)
+    }
+
+    // The recording in the player when the app last closed waits there again, paused at its place.
+    private func resumeListening() async {
+        guard !closed, player.entry == nil, let id = Narration.remembered, recordings.contains(id),
+              let entry = entries.first(where: { $0.narration?.id == id }) else { return }
+        let time = await files.time(id)
+        guard time > 0, let file = try? await recording(entry, prefetch: true),
+              !closed, player.entry == nil, recordings.contains(id) else { return }
+        try? player.start(file, entry: entry, from: time, files: files, paused: true)
     }
 
     private func stopDownloads() {

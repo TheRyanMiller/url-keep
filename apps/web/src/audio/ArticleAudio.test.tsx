@@ -13,15 +13,17 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const audioStorage = vi.hoisted(() => ({
-  downloadVerifiedAudio: vi.fn(),
-  persistVerifiedAudio: vi.fn(),
-  readVerifiedCachedAudio: vi.fn(),
-}));
+const audioStorage = vi.hoisted(() => {
+  class OfflineAudioUnavailable extends Error {}
+  return { loadVerifiedAudio: vi.fn(), warmAudio: vi.fn(), OfflineAudioUnavailable };
+});
 
 vi.mock("./offline-audio", () => audioStorage);
 
+import { bindPrivateStorage } from "../offline/db";
 import { ArticleAudio } from "./ArticleAudio";
+import { close, getPlayback } from "./playback";
+import { fakeMedia } from "./test-media";
 
 const articleId = "00000000-0000-4000-8000-000000000002";
 const narrationId = "00000000-0000-4000-8000-000000000001";
@@ -78,102 +80,114 @@ function makeClient(overrides: Partial<Record<
   } as unknown as UrlKeepClient;
 }
 
-function renderAudio(
-  client: UrlKeepClient,
-  initialNarration: ReadyNarrationSummary | null,
-  reveal = false,
-) {
+function renderAudio(client: UrlKeepClient, initialNarration: ReadyNarrationSummary | null) {
   return render(
     <ArticleAudio
       articleId={articleId}
       bookmarkId="bookmark-1"
       client={client}
       initialNarration={initialNarration}
-      reveal={reveal}
       title="Example Article"
     />,
   );
 }
 
+const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve)));
+
 beforeEach(() => {
   setOnline(true);
   setVisibility("visible");
-  audioStorage.downloadVerifiedAudio.mockReset().mockResolvedValue(
-    Uint8Array.from([1, 2, 3]).buffer,
+  bindPrivateStorage("reader");
+  window.localStorage.clear();
+  fakeMedia();
+  audioStorage.loadVerifiedAudio.mockReset().mockImplementation(
+    async () => Uint8Array.from([1, 2, 3]).buffer,
   );
-  audioStorage.persistVerifiedAudio.mockReset().mockResolvedValue(false);
-  audioStorage.readVerifiedCachedAudio.mockReset().mockResolvedValue(null);
-  vi.stubGlobal("URL", {
-    ...URL,
-    createObjectURL: vi.fn(() => "blob:verified-audio"),
-    revokeObjectURL: vi.fn(),
-  });
-  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
-  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
+  audioStorage.warmAudio.mockReset().mockResolvedValue(true);
 });
 
 afterEach(() => {
   cleanup();
+  act(() => close());
+  bindPrivateStorage(null);
   vi.restoreAllMocks();
-  vi.unstubAllGlobals();
 });
 
 describe("ArticleAudio", () => {
-  it("uses synced ready metadata and waits for Listen before downloading", async () => {
+  it("brings a ready recording over when the article opens and plays it on Listen", async () => {
     const getNarration = vi.fn();
     const client = makeClient({ getNarration });
-    const { container } = renderAudio(client, summary);
+    renderAudio(client, summary);
 
     expect(screen.getByRole("button", { name: "Listen to article audio" })).toBeInTheDocument();
     expect(getNarration).not.toHaveBeenCalled();
-    expect(audioStorage.downloadVerifiedAudio).not.toHaveBeenCalled();
+    expect(audioStorage.warmAudio).toHaveBeenCalledWith(client, "bookmark-1", summary);
+    expect(audioStorage.loadVerifiedAudio).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Listen to article audio" }));
-    await waitFor(() => expect(container.querySelector("audio")).toBeInTheDocument());
-    expect(audioStorage.downloadVerifiedAudio).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("group", { name: "Article audio player" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Close audio player" })).toHaveAttribute("aria-pressed", "true");
+    await settle();
+    expect(audioStorage.loadVerifiedAudio).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Pause article audio" })).toBeInTheDocument();
   });
 
-  it("keeps a loaded player and its Blob URL across visibility and connectivity changes", async () => {
+  it("keeps playing across visibility and connectivity changes", async () => {
     const getNarration = vi.fn();
-    const client = makeClient({ getNarration });
-    const { container } = renderAudio(client, summary);
+    renderAudio(makeClient({ getNarration }), summary);
     fireEvent.click(screen.getByRole("button", { name: "Listen to article audio" }));
-    const audio = await waitFor(() => {
-      const element = container.querySelector("audio");
-      expect(element).toBeInTheDocument();
-      return element!;
-    });
+    await settle();
+    vi.mocked(HTMLMediaElement.prototype.pause).mockClear();
 
     act(() => setVisibility("hidden"));
     act(() => setOnline(false));
     act(() => setVisibility("visible"));
     act(() => setOnline(true));
 
-    expect(container.querySelector("audio")).toBe(audio);
-    expect(audio.getAttribute("src")).toBe("blob:verified-audio");
+    expect(getPlayback()).toMatchObject({ status: "ready", playing: true });
     expect(HTMLMediaElement.prototype.pause).not.toHaveBeenCalled();
     expect(getNarration).not.toHaveBeenCalled();
-    expect(audioStorage.downloadVerifiedAudio).toHaveBeenCalledTimes(1);
+    expect(audioStorage.loadVerifiedAudio).toHaveBeenCalledTimes(1);
     expect(URL.revokeObjectURL).not.toHaveBeenCalled();
   });
 
-  it("finishes one in-flight audio download while hidden", async () => {
+  it("keeps playing when the reader leaves the article, and finds the player again on return", async () => {
+    const client = makeClient();
+    const first = renderAudio(client, summary);
+    fireEvent.click(screen.getByRole("button", { name: "Listen to article audio" }));
+    await settle();
+    vi.mocked(HTMLMediaElement.prototype.pause).mockClear();
+
+    first.unmount();
+    expect(getPlayback()).toMatchObject({ status: "ready", playing: true });
+    expect(HTMLMediaElement.prototype.pause).not.toHaveBeenCalled();
+
+    renderAudio(client, summary);
+    expect(screen.getByRole("button", { name: "Pause article audio" })).toBeInTheDocument();
+    expect(audioStorage.loadVerifiedAudio).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Close audio player" }));
+    expect(getPlayback().track).toBeNull();
+    expect(screen.queryByRole("group", { name: "Article audio player" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Listen to article audio" })).toBeInTheDocument();
+  });
+
+  it("finishes a download and starts it while the page is hidden", async () => {
     let finishDownload!: (bytes: ArrayBuffer) => void;
-    audioStorage.downloadVerifiedAudio.mockImplementationOnce(
+    audioStorage.loadVerifiedAudio.mockImplementationOnce(
       () => new Promise<ArrayBuffer>((resolve) => {
         finishDownload = resolve;
       }),
     );
-    const { container } = renderAudio(makeClient(), summary);
+    renderAudio(makeClient(), summary);
     fireEvent.click(screen.getByRole("button", { name: "Listen to article audio" }));
-    expect(screen.getByText("Loading audio…")).toBeInTheDocument();
-    await waitFor(() => expect(audioStorage.downloadVerifiedAudio).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("button", { name: "Loading article audio" })).toBeInTheDocument();
 
     act(() => setVisibility("hidden"));
     await act(async () => finishDownload(Uint8Array.from([1, 2, 3]).buffer));
 
-    expect(container.querySelector("audio")).toBeInTheDocument();
-    expect(audioStorage.downloadVerifiedAudio).toHaveBeenCalledTimes(1);
+    expect(getPlayback()).toMatchObject({ status: "ready", playing: true });
+    expect(audioStorage.loadVerifiedAudio).toHaveBeenCalledTimes(1);
   });
 
   it("stops pending status work while hidden and checks once immediately on return", async () => {
@@ -244,7 +258,7 @@ describe("ArticleAudio", () => {
 
   it("routes audio_missing to generation retry and network failures to loading retry", async () => {
     const client = makeClient();
-    audioStorage.downloadVerifiedAudio.mockRejectedValueOnce(
+    audioStorage.loadVerifiedAudio.mockRejectedValueOnce(
       new ApiError(409, "audio_missing", "Missing audio", true),
     );
     const first = renderAudio(client, summary);
@@ -253,34 +267,35 @@ describe("ArticleAudio", () => {
       expect(screen.getByRole("button", { name: "Retry generating article audio" }))
         .toBeInTheDocument();
     });
-    expect(screen.queryByRole("button", { name: "Retry loading article audio" }))
-      .not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry article audio" })).not.toBeInTheDocument();
+    expect(getPlayback().track).toBeNull();
     first.unmount();
 
-    audioStorage.downloadVerifiedAudio.mockRejectedValueOnce(
+    audioStorage.loadVerifiedAudio.mockRejectedValueOnce(
       new ApiError(0, "network_error", "Offline"),
     );
     renderAudio(client, summary);
     fireEvent.click(screen.getByRole("button", { name: "Listen to article audio" }));
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Retry loading article audio" }))
-        .toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Retry article audio" })).toBeInTheDocument();
     });
     expect(screen.queryByRole("button", { name: "Retry generating article audio" }))
       .not.toBeInTheDocument();
   });
 
-  it("does not make a network request for an offline cache miss", async () => {
+  it("offers nothing to play offline when the recording is not on this device", async () => {
     setOnline(false);
+    audioStorage.warmAudio.mockResolvedValue(false);
     renderAudio(makeClient(), summary);
-    fireEvent.click(screen.getByRole("button", { name: "Listen to article audio" }));
 
-    expect(await screen.findByText("Audio wasn’t saved for offline use.")).toBeInTheDocument();
-    expect(audioStorage.downloadVerifiedAudio).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Listen to article audio" })).not.toBeInTheDocument();
+    });
+    expect(audioStorage.loadVerifiedAudio).not.toHaveBeenCalled();
   });
 
   it("refreshes narration status once for a stale ready 404", async () => {
-    audioStorage.downloadVerifiedAudio.mockRejectedValueOnce(
+    audioStorage.loadVerifiedAudio.mockRejectedValueOnce(
       new ApiError(404, "not_found", "Narration audio not found"),
     );
     const getNarration = vi.fn().mockResolvedValue({ item: readyNarration });
@@ -289,27 +304,6 @@ describe("ArticleAudio", () => {
 
     await waitFor(() => expect(getNarration).toHaveBeenCalledTimes(1));
     expect(screen.getByRole("button", { name: "Listen to article audio" })).toBeInTheDocument();
-  });
-
-  it("loads a ready #audio link but never generates an absent narration", async () => {
-    const readyClient = makeClient();
-    const first = renderAudio(readyClient, summary, true);
-    await waitFor(() => expect(audioStorage.downloadVerifiedAudio).toHaveBeenCalledTimes(1));
-    first.unmount();
-
-    audioStorage.downloadVerifiedAudio.mockClear();
-    const requestNarration = vi.fn();
-    const absentClient = makeClient({
-      getNarration: vi.fn().mockRejectedValue(
-        new ApiError(404, "not_found", "Narration not found"),
-      ),
-      requestNarration,
-    });
-    renderAudio(absentClient, null, true);
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Generate article audio" })).toBeInTheDocument();
-    });
-    expect(requestNarration).not.toHaveBeenCalled();
-    expect(audioStorage.downloadVerifiedAudio).not.toHaveBeenCalled();
+    expect(getPlayback().track).toBeNull();
   });
 });

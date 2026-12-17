@@ -1,37 +1,56 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { UrlKeepClient } from "@url-keep/api-client";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const storage = vi.hoisted(() => {
+  class OfflineAudioUnavailable extends Error {}
+  return { loadVerifiedAudio: vi.fn(), OfflineAudioUnavailable };
+});
+vi.mock("./offline-audio", () => storage);
+
 import { bindPrivateStorage } from "../offline/db";
 import { AudioPlayer, formatPlaybackRate, formatPlaybackTime } from "./AudioPlayer";
+import { close, getPlayback, listen, type Track } from "./playback";
+import { fakeMedia } from "./test-media";
 
-let paused = true;
+const client = {} as UrlKeepClient;
+const track: Track = {
+  bookmarkId: "bookmark-1",
+  narration: {
+    id: "00000000-0000-4000-8000-000000000001",
+    article_id: "00000000-0000-4000-8000-000000000002",
+    sha256: "a".repeat(64),
+    byte_size: 3,
+    duration_ms: 120_000,
+  },
+  title: "Example Article",
+  artist: null,
+};
+const positionKey = `url_keep_audio_position:reader:${track.narration.id}:${track.narration.sha256}`;
+
+let media: ReturnType<typeof fakeMedia>;
+
+async function playing() {
+  await act(async () => {
+    listen(track, client);
+    await new Promise((resolve) => setTimeout(resolve));
+    media.duration = 120;
+    media.send("loadedmetadata");
+  });
+}
 
 beforeEach(() => {
-  paused = true;
   bindPrivateStorage("reader");
   window.localStorage.clear();
-  Object.defineProperty(HTMLMediaElement.prototype, "paused", {
-    configurable: true,
-    get: () => paused,
-  });
-  vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function play(
-    this: HTMLMediaElement,
-  ) {
-    paused = false;
-    this.dispatchEvent(new Event("play"));
-    return Promise.resolve();
-  });
-  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(function pause(
-    this: HTMLMediaElement,
-  ) {
-    paused = true;
-    this.dispatchEvent(new Event("pause"));
-  });
+  media = fakeMedia();
+  storage.loadVerifiedAudio.mockReset().mockImplementation(async () => Uint8Array.from([1, 2, 3]).buffer);
 });
 
 afterEach(() => {
   cleanup();
+  act(() => close());
   bindPrivateStorage(null);
   vi.restoreAllMocks();
 });
@@ -45,92 +64,84 @@ describe("AudioPlayer", () => {
     expect(formatPlaybackRate(1.5)).toBe("1.5×");
   });
 
-  it("opens the compact transport and exposes the expected controls", () => {
-    render(
-      <AudioPlayer
-        artist="Example Author"
-        audioUrl="blob:example"
-        identity="narration-1:sha"
-        title="Example Article"
-      />,
-    );
+  it("shows the transport at once, with the length and saved place, while the recording loads", () => {
+    window.localStorage.setItem(positionKey, JSON.stringify({ position: 65 }));
+    storage.loadVerifiedAudio.mockReturnValueOnce(new Promise(() => {}));
+    render(<AudioPlayer />);
+    act(() => listen(track, client));
 
-    const listen = screen.getByRole("button", { name: "Play article audio" });
-    expect(listen).toHaveClass("article-audio-button-ready");
-    fireEvent.click(listen);
-
-    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("group", { name: "Article audio player" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Pause article audio" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Loading article audio" })).toHaveAttribute("aria-busy", "true");
     expect(screen.getByRole("button", { name: "Skip back 10 seconds" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Skip forward 10 seconds" })).toBeDisabled();
-    expect(screen.getByRole("slider", { name: "Article audio position" })).toBeDisabled();
+    const position = screen.getByRole("slider", { name: "Article audio position" });
+    expect(position).toBeDisabled();
+    expect(position).toHaveAttribute("aria-valuetext", "1:05 of 2:00");
   });
 
-  it("seeks, persists position, and remembers playback speed", () => {
-    const { container } = render(
-      <AudioPlayer audioUrl="blob:example" identity="narration-2:sha" title="Example Article" />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Play article audio" }));
-
-    const audio = container.querySelector("audio");
-    expect(audio).not.toBeNull();
-    Object.defineProperty(audio, "duration", { configurable: true, value: 120 });
-    fireEvent.loadedMetadata(audio!);
+  it("plays, pauses, skips and remembers playback speed", async () => {
+    render(<AudioPlayer />);
+    await playing();
 
     fireEvent.click(screen.getByRole("button", { name: "Skip forward 10 seconds" }));
-    expect(audio?.currentTime).toBe(10);
-    expect(
-      JSON.parse(
-        window.localStorage.getItem("url_keep_audio_position:reader:narration-2:sha") ?? "null",
-      ),
-    ).toEqual({ position: 10 });
+    expect(media.time).toBe(10);
+    expect(JSON.parse(window.localStorage.getItem(positionKey)!)).toEqual({ position: 10 });
+
+    fireEvent.click(screen.getByRole("button", { name: "Pause article audio" }));
+    expect(getPlayback().playing).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Play article audio" }));
+    expect(await screen.findByRole("button", { name: "Pause article audio" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Playback speed 1×" }));
     fireEvent.click(screen.getByRole("button", { name: "1.5×" }));
-    expect(audio?.playbackRate).toBe(1.5);
+    expect(media.element?.playbackRate).toBe(1.5);
     expect(window.localStorage.getItem("url_keep_audio_rate")).toBe("1.5");
+    expect(screen.getByRole("button", { name: "Playback speed 1.5×" })).toBeInTheDocument();
   });
 
-  it("flushes the last few seconds on exit and keeps them until metadata is available", () => {
-    const player = <AudioPlayer audioUrl="blob:test" identity="story" title="Story" />;
-    const key = "url_keep_audio_position:reader:story";
-    const first = render(player);
-    const audio = first.container.querySelector("audio")!;
-    Object.defineProperty(audio, "duration", { value: 120 });
-    fireEvent.loadedMetadata(audio);
-    audio.currentTime = 3;
-    fireEvent.timeUpdate(audio);
-    first.unmount();
-    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ position: 3 });
+  it("previews a drag on the timeline and moves the recording when it ends", async () => {
+    render(<AudioPlayer />);
+    await playing();
+    const position = screen.getByRole("slider", { name: "Article audio position" });
 
-    const next = render(player);
-    const resumed = next.container.querySelector("audio")!;
-    fireEvent.loadedMetadata(resumed);
-    Object.defineProperty(resumed, "duration", { value: 120 });
-    fireEvent.durationChange(resumed);
-    expect(resumed.currentTime).toBe(3);
-    bindPrivateStorage(null);
-    localStorage.clear();
-    next.unmount();
-    expect(localStorage.length).toBe(0);
+    fireEvent.change(position, { target: { value: "75" } });
+    expect(position).toHaveAttribute("aria-valuetext", "1:15 of 2:00");
+    // The recording keeps playing where it was until the thumb is let go.
+    expect(media.time).toBe(0);
+
+    fireEvent.pointerUp(position);
+    expect(media.time).toBe(75);
+    expect(JSON.parse(window.localStorage.getItem(positionKey)!)).toEqual({ position: 75 });
   });
 
-  it("keeps the loaded player open when initial playback is rejected", async () => {
-    vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValueOnce(
-      new DOMException("Playback requires interaction", "NotAllowedError"),
-    );
-    render(
-      <AudioPlayer
-        audioUrl="blob:example"
-        identity="narration-3:sha"
-        playOnMount
-        title="Example Article"
-      />,
-    );
+  it("moves in useful steps from the keyboard", async () => {
+    render(<AudioPlayer />);
+    await playing();
+    const position = screen.getByRole("slider", { name: "Article audio position" });
+    act(() => media.advance(40));
 
-    expect(await screen.findByText("Ready—press play.")).toBeInTheDocument();
-    expect(screen.getByRole("group", { name: "Article audio player" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Play article audio" })).toBeInTheDocument();
+    fireEvent.keyDown(position, { key: "ArrowRight" });
+    expect(media.time).toBe(45);
+    fireEvent.keyDown(position, { key: "PageDown" });
+    expect(media.time).toBe(15);
+    fireEvent.keyDown(position, { key: "Home" });
+    expect(media.time).toBe(0);
+  });
+
+  it("offers a retry in place of play when the recording cannot be had", async () => {
+    storage.loadVerifiedAudio.mockRejectedValueOnce(new storage.OfflineAudioUnavailable());
+    render(<AudioPlayer />);
+    await act(async () => {
+      listen(track, client);
+      await new Promise((resolve) => setTimeout(resolve));
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("Audio wasn’t saved for offline use.");
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Retry article audio" }));
+      await new Promise((resolve) => setTimeout(resolve));
+    });
+    expect(screen.getByRole("button", { name: "Pause article audio" })).toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 });

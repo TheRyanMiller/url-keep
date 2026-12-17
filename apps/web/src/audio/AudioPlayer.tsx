@@ -1,27 +1,26 @@
-import { activeScope } from "../offline/db";
 import { useDismiss } from "../ui";
-import { Check, Pause, Play, RotateCcw, RotateCw, Volume2 } from "lucide-react";
+import { Check, Pause, Play, RefreshCw, RotateCcw, RotateCw } from "lucide-react";
 import {
-  useContext,
   useEffect,
   useId,
-  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent,
+  type PointerEvent,
 } from "react";
-import { createPortal } from "react-dom";
-import { ReaderDockContext } from "./dock";
-
-export const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 1.75, 2] as const;
-
-const PLAYBACK_RATE_STORAGE_KEY = "url_keep_audio_rate";
-const POSITION_SAVE_INTERVAL_SECONDS = 5;
-const POSITION_END_THRESHOLD_SECONDS = 10;
-
-type NavigatorWithAudioSession = Navigator & {
-  audioSession?: { type: string };
-};
+import {
+  PLAYBACK_RATES,
+  SKIP_SECONDS,
+  seek,
+  setRate,
+  skip,
+  toggle,
+  usePlayback,
+  usePlaybackTime,
+  type Playback,
+  type PlaybackRate,
+} from "./playback";
 
 export function formatPlaybackRate(rate: number) {
   return `${rate.toFixed(rate % 1 === 0 ? 0 : 2).replace(/0$/, "")}×`;
@@ -39,473 +38,250 @@ export function formatPlaybackTime(value: number) {
   return `${minutes}:${seconds.toString().padStart(2, "0")}`;
 }
 
-function isPlaybackRate(value: number): value is (typeof PLAYBACK_RATES)[number] {
-  return PLAYBACK_RATES.some((rate) => rate === value);
+const FAILURES: Record<NonNullable<Playback["failure"]>, string> = {
+  offline: "Audio wasn’t saved for offline use.",
+  missing: "Article audio needs to be generated again.",
+  gone: "Audio could not be loaded.",
+  error: "Audio could not be played.",
+};
+
+/** Play, pause, or try again. A ring around it shows a recording on its way. */
+export function PlayButton({ playback }: { playback: Playback }) {
+  const { status, playing, starting, progress } = playback;
+  const loading = status === "loading";
+  const failed = status === "failed";
+  // While a start is pending the button already offers the way to call it off.
+  const active = playing || starting;
+  const label = failed
+    ? "Retry article audio"
+    : loading && starting
+      ? "Loading article audio"
+      : active
+        ? "Pause article audio"
+        : "Play article audio";
+  const ring = 2 * Math.PI * 16;
+  return (
+    <button
+      aria-busy={loading || undefined}
+      aria-label={label}
+      className="icon-button article-audio-play"
+      data-haptic="light"
+      onClick={toggle}
+      title={failed ? "Retry" : active ? "Pause" : "Play"}
+      type="button"
+    >
+      {failed ? (
+        <RefreshCw aria-hidden="true" size={16} strokeWidth={1.8} />
+      ) : active ? (
+        <Pause aria-hidden="true" fill="currentColor" size={21} />
+      ) : (
+        <Play aria-hidden="true" fill="currentColor" size={21} />
+      )}
+      {loading ? (
+        <svg
+          aria-hidden="true"
+          className={`article-audio-ring shown-if-slow${progress === null ? " article-audio-ring-waiting" : ""}`}
+          viewBox="0 0 36 36"
+        >
+          <circle cx="18" cy="18" r="16" />
+          <circle
+            cx="18"
+            cy="18"
+            r="16"
+            strokeDasharray={ring}
+            strokeDashoffset={ring * (1 - (progress ?? 0.25))}
+            transform="rotate(-90 18 18)"
+          />
+        </svg>
+      ) : null}
+    </button>
+  );
 }
 
-function readStoredPlaybackRate() {
-  try {
-    const value = Number(window.localStorage.getItem(PLAYBACK_RATE_STORAGE_KEY));
-    return isPlaybackRate(value) ? value : 1;
-  } catch {
-    return 1;
-  }
-}
+function Timeline() {
+  const { status, duration } = usePlayback();
+  const time = usePlaybackTime();
+  // While the thumb is held, the timeline shows where it would land. The player moves on release.
+  const [scrub, setScrub] = useState<number | null>(null);
+  const scrubRef = useRef<number | null>(null);
+  const input = useRef<HTMLInputElement | null>(null);
+  const ready = status === "ready" && duration > 0;
+  const shown = Math.min(scrub ?? time, duration);
+  const progress = duration > 0 ? Math.min(100, Math.max(0, (shown / duration) * 100)) : 0;
 
-function requestPlaybackAudioSession() {
-  const audioSession = (navigator as NavigatorWithAudioSession).audioSession;
-  if (!audioSession) return;
-  try {
-    audioSession.type = "playback";
-  } catch {
-    // Audio Session is still experimental outside WebKit.
-  }
-}
-
-export function AudioPlayer({
-  audioUrl,
-  identity,
-  title,
-  artist,
-  playOnMount = false,
-  reveal = false,
-}: {
-  audioUrl: string;
-  identity: string;
-  title: string;
-  artist?: string | null;
-  playOnMount?: boolean;
-  reveal?: boolean;
-}) {
-  const [playerOpen, setPlayerOpen] = useState(reveal || playOnMount);
-  const [playing, setPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(0);
-  const [playbackRate, setPlaybackRate] = useState(readStoredPlaybackRate);
-  const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
-  const [message, setMessage] = useState("");
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const lastSavedTimeRef = useRef(0);
-  const restoredPositionRef = useRef(false);
-  const attemptedInitialPlayRef = useRef(false);
-  const speedControlRef = useRef<HTMLSpanElement | null>(null);
-  const speedButtonRef = useRef<HTMLButtonElement | null>(null);
-  const playerId = useId();
-  const speedOptionsId = useId();
-  const scope = activeScope();
-  const positionKey = `url_keep_audio_position:${scope}:${identity}`;
-
-  function clearStoredPosition() {
-    try {
-      window.localStorage.removeItem(positionKey);
-    } catch {
-      // Playback position is best effort.
-    }
+  function preview(next: number | null) {
+    scrubRef.current = next;
+    setScrub(next);
   }
 
-  function persistPosition(force = false) {
-    const audio = audioRef.current;
-    if (
-      !audio ||
-      !scope ||
-      scope !== activeScope() ||
-      !restoredPositionRef.current ||
-      !Number.isFinite(audio.currentTime)
-    )
-      return;
-    if (audio.currentTime <= 0.5) {
-      clearStoredPosition();
-      lastSavedTimeRef.current = 0;
-      return;
-    }
-    if (
-      Number.isFinite(audio.duration) &&
-      audio.duration - audio.currentTime <= POSITION_END_THRESHOLD_SECONDS
-    ) {
-      clearStoredPosition();
-      return;
-    }
-    if (
-      !force &&
-      Math.abs(audio.currentTime - lastSavedTimeRef.current) < POSITION_SAVE_INTERVAL_SECONDS
-    )
-      return;
-    try {
-      window.localStorage.setItem(
-        positionKey,
-        JSON.stringify({
-          position: Math.round(audio.currentTime * 10) / 10,
-        }),
-      );
-      lastSavedTimeRef.current = audio.currentTime;
-    } catch {
-      // Playback position is best effort.
-    }
+  function commit() {
+    if (scrubRef.current === null) return;
+    seek(scrubRef.current);
+    preview(null);
   }
 
-  function restorePosition(audio: HTMLAudioElement) {
-    if (
-      !scope ||
-      scope !== activeScope() ||
-      restoredPositionRef.current ||
-      !Number.isFinite(audio.duration) ||
-      audio.duration <= 0
-    )
-      return;
-    restoredPositionRef.current = true;
-    try {
-      const stored = JSON.parse(window.localStorage.getItem(positionKey) ?? "null") as {
-        position?: unknown;
-      } | null;
-      const position = Number(stored?.position);
-      if (
-        Number.isFinite(position) &&
-        position > 0 &&
-        position < audio.duration - POSITION_END_THRESHOLD_SECONDS
-      ) {
-        audio.currentTime = position;
-        setCurrentTime(position);
-        lastSavedTimeRef.current = position;
-      } else if (stored) {
-        clearStoredPosition();
-      }
-    } catch {
-      clearStoredPosition();
-    }
-  }
-
-  function seek(nextTime: number) {
-    const audio = audioRef.current;
-    if (!audio || !Number.isFinite(nextTime)) return;
-    const maximum = Number.isFinite(audio.duration) ? audio.duration : Infinity;
-    const clamped = Math.min(maximum, Math.max(0, nextTime));
-    audio.currentTime = clamped;
-    setCurrentTime(clamped);
-  }
-
-  function skip(seconds: number) {
-    const audio = audioRef.current;
-    if (!audio || !Number.isFinite(audio.currentTime)) return;
-    seek(audio.currentTime + seconds);
-    persistPosition(true);
-  }
-
-  async function playAudio(failureMessage = "Audio could not be played.") {
-    const audio = audioRef.current;
-    if (!audio) return;
-    requestPlaybackAudioSession();
-    audio.playbackRate = playbackRate;
-    try {
-      await audio.play();
-      setMessage("");
-    } catch {
-      setMessage(failureMessage);
-    }
-  }
-
-  async function togglePlayback() {
-    const audio = audioRef.current;
-    if (!audio) return;
-    if (!audio.paused) {
-      audio.pause();
-      persistPosition(true);
-      return;
-    }
-    await playAudio();
-  }
-
-  function togglePlayer() {
-    if (playerOpen) {
-      audioRef.current?.pause();
-      persistPosition(true);
-      setSpeedMenuOpen(false);
-      setPlayerOpen(false);
-      return;
-    }
-    setMessage("");
-    setPlayerOpen(true);
-    void playAudio();
-  }
-
-  function selectPlaybackRate(rate: (typeof PLAYBACK_RATES)[number]) {
-    setPlaybackRate(rate);
-    if (audioRef.current) audioRef.current.playbackRate = rate;
-    try {
-      window.localStorage.setItem(PLAYBACK_RATE_STORAGE_KEY, String(rate));
-    } catch {
-      // Playback rate is best effort.
-    }
-    setSpeedMenuOpen(false);
-    window.requestAnimationFrame(() => speedButtonRef.current?.focus());
-  }
-
+  // The browser's own "change" fires once a drag, a key press or an assistive adjustment is done.
   useEffect(() => {
-    if (reveal) setPlayerOpen(true);
-  }, [reveal]);
+    const element = input.current;
+    element?.addEventListener("change", commit);
+    return () => element?.removeEventListener("change", commit);
+  }, []);
 
-  useEffect(() => {
-    if (!playOnMount || attemptedInitialPlayRef.current) return;
-    attemptedInitialPlayRef.current = true;
-    setPlayerOpen(true);
-    void playAudio("Ready—press play.");
-  }, [playOnMount]);
+  // A touch anywhere on the track counts. Safari otherwise takes only a drag of the small thumb.
+  function at(event: PointerEvent<HTMLInputElement>) {
+    const box = event.currentTarget.getBoundingClientRect();
+    return Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)) * duration;
+  }
 
-  useDismiss(speedMenuOpen, speedControlRef, (reason) => {
-    setSpeedMenuOpen(false);
-    if (reason === "escape") speedButtonRef.current?.focus();
+  function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    const steps: Record<string, number> = {
+      ArrowLeft: -5,
+      ArrowDown: -5,
+      ArrowRight: 5,
+      ArrowUp: 5,
+      PageDown: -30,
+      PageUp: 30,
+    };
+    if (event.key in steps) skip(steps[event.key]);
+    else if (event.key === "Home") seek(0);
+    else return;
+    event.preventDefault();
+  }
+
+  return (
+    <span className="article-audio-timeline">
+      <span aria-hidden="true" className="article-audio-time">
+        {formatPlaybackTime(shown)}
+      </span>
+      <input
+        aria-label="Article audio position"
+        aria-valuetext={`${formatPlaybackTime(shown)} of ${formatPlaybackTime(duration)}`}
+        className="article-audio-seek"
+        disabled={!ready}
+        max={duration > 0 ? duration : 0}
+        min="0"
+        onBlur={commit}
+        onChange={(event) => preview(Number(event.currentTarget.value))}
+        onKeyDown={onKeyDown}
+        onPointerCancel={() => preview(null)}
+        onPointerDown={(event) => {
+          if (event.pointerType === "mouse" || !ready) return;
+          preview(at(event));
+          try {
+            event.currentTarget.setPointerCapture(event.pointerId);
+          } catch {
+            // The drag still works while the finger stays on the track.
+          }
+        }}
+        onPointerMove={(event) => {
+          if (event.pointerType !== "mouse" && scrubRef.current !== null) preview(at(event));
+        }}
+        onPointerUp={commit}
+        ref={input}
+        step="1"
+        style={{ "--audio-progress": `${progress}%` } as CSSProperties}
+        type="range"
+        value={duration > 0 ? shown : 0}
+      />
+      <span aria-hidden="true" className="article-audio-time article-audio-duration">
+        {formatPlaybackTime(duration)}
+      </span>
+    </span>
+  );
+}
+
+function SpeedControl({ rate }: { rate: PlaybackRate }) {
+  const [open, setOpen] = useState(false);
+  const control = useRef<HTMLSpanElement | null>(null);
+  const button = useRef<HTMLButtonElement | null>(null);
+  const optionsId = useId();
+
+  useDismiss(open, control, (reason) => {
+    setOpen(false);
+    if (reason === "escape") button.current?.focus();
   });
 
-  // Save before React detaches the audio ref when leaving the reader.
-  useLayoutEffect(() => {
-    const savePosition = () => persistPosition(true);
-    window.addEventListener("pagehide", savePosition);
-    return () => {
-      savePosition();
-      window.removeEventListener("pagehide", savePosition);
-    };
-  }, [positionKey]);
+  return (
+    <span className="article-audio-speed-control" ref={control}>
+      <button
+        aria-controls={open ? optionsId : undefined}
+        aria-expanded={open}
+        aria-label={`Playback speed ${formatPlaybackRate(rate)}`}
+        className="icon-button article-audio-speed-button"
+        onClick={() => setOpen((value) => !value)}
+        ref={button}
+        type="button"
+      >
+        {formatPlaybackRate(rate)}
+      </button>
+      {open ? (
+        <span aria-label="Playback speed" className="menu article-audio-speed-menu" id={optionsId} role="group">
+          {PLAYBACK_RATES.map((option) => (
+            <button
+              aria-pressed={option === rate}
+              className="menu-item"
+              data-haptic="selection"
+              key={option}
+              onClick={() => {
+                setRate(option);
+                setOpen(false);
+                window.requestAnimationFrame(() => button.current?.focus());
+              }}
+              type="button"
+            >
+              <span>{formatPlaybackRate(option)}</span>
+              {option === rate ? <Check aria-hidden="true" size={13} strokeWidth={2} /> : null}
+            </button>
+          ))}
+        </span>
+      ) : null}
+    </span>
+  );
+}
 
-  useEffect(() => {
-    if (!("mediaSession" in navigator)) return;
-    const session = navigator.mediaSession;
-    if ("MediaMetadata" in window) {
-      session.metadata = new MediaMetadata({
-        title: title.trim() || "Article audio",
-        artist: artist?.trim() || "url-keep",
-        album: "url-keep",
-        artwork: [
-          {
-            src: new URL("/icons/icon-192.png", window.location.origin).href,
-            sizes: "192x192",
-            type: "image/png",
-          },
-          {
-            src: new URL("/icons/icon-512.png", window.location.origin).href,
-            sizes: "512x512",
-            type: "image/png",
-          },
-        ],
-      });
-    }
-    const actions: Array<[MediaSessionAction, MediaSessionActionHandler]> = [
-      ["play", () => void playAudio()],
-      [
-        "pause",
-        () => {
-          audioRef.current?.pause();
-          persistPosition(true);
-        },
-      ],
-      ["seekbackward", (details) => skip(-(details.seekOffset ?? 10))],
-      ["seekforward", (details) => skip(details.seekOffset ?? 10)],
-      [
-        "seekto",
-        (details) => {
-          if (typeof details.seekTime === "number") {
-            seek(details.seekTime);
-            persistPosition(true);
-          }
-        },
-      ],
-    ];
-    const installed: MediaSessionAction[] = [];
-    for (const [action, handler] of actions) {
-      try {
-        session.setActionHandler(action, handler);
-        installed.push(action);
-      } catch {
-        // Media Session actions vary by browser and Safari release.
-      }
-    }
-    return () => {
-      for (const action of installed) {
-        try {
-          session.setActionHandler(action, null);
-        } catch {
-          // The action may no longer be supported.
-        }
-      }
-      session.metadata = null;
-      session.playbackState = "none";
-    };
-  }, [audioUrl, artist, playbackRate, positionKey, title]);
+/** The full transport for the app's player, shown with the article being heard. */
+export function AudioPlayer({ id }: { id?: string }) {
+  const playback = usePlayback();
+  const ready = playback.status === "ready";
 
-  useEffect(() => {
-    if (!("mediaSession" in navigator)) return;
-    const session = navigator.mediaSession;
-    session.playbackState = playing ? "playing" : "paused";
-    if (duration <= 0) return;
-    try {
-      session.setPositionState({
-        duration,
-        playbackRate,
-        position: Math.min(duration, Math.max(0, currentTime)),
-      });
-    } catch {
-      // Position state is optional on older Safari releases.
-    }
-  }, [currentTime, duration, playbackRate, playing]);
-
-  const dock = useContext(ReaderDockContext);
-  const seekProgress = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
-  const seekStyle = { "--audio-progress": `${seekProgress}%` } as CSSProperties;
-
-  const player = playerOpen ? (
-    <div aria-label="Article audio player" className="article-audio-player" id={playerId} role="group">
+  return (
+    <div aria-label="Article audio player" className="article-audio-player" id={id} role="group">
       <span className="article-audio-transport">
         <button
-          aria-label="Skip back 10 seconds"
+          aria-label={`Skip back ${SKIP_SECONDS} seconds`}
           className="icon-button article-audio-skip-button"
           data-haptic="light"
-          disabled={duration <= 0}
-          onClick={() => skip(-10)}
+          disabled={!ready}
+          onClick={() => skip(-SKIP_SECONDS)}
           type="button"
         >
-          <RotateCcw aria-hidden="true" size={19} strokeWidth={1.8} />
+          <RotateCcw aria-hidden="true" size={21} strokeWidth={1.8} />
           <span aria-hidden="true" className="article-audio-skip-label">
-            10
+            {SKIP_SECONDS}
           </span>
         </button>
+        <PlayButton playback={playback} />
         <button
-          aria-label={playing ? "Pause article audio" : "Play article audio"}
-          className="icon-button"
-          data-haptic="light"
-          onClick={() => void togglePlayback()}
-          type="button"
-        >
-          {playing ? (
-            <Pause aria-hidden="true" size={17} strokeWidth={2} />
-          ) : (
-            <Play aria-hidden="true" size={17} strokeWidth={2} />
-          )}
-        </button>
-        <button
-          aria-label="Skip forward 10 seconds"
+          aria-label={`Skip forward ${SKIP_SECONDS} seconds`}
           className="icon-button article-audio-skip-button"
           data-haptic="light"
-          disabled={duration <= 0}
-          onClick={() => skip(10)}
+          disabled={!ready}
+          onClick={() => skip(SKIP_SECONDS)}
           type="button"
         >
-          <RotateCw aria-hidden="true" size={19} strokeWidth={1.8} />
+          <RotateCw aria-hidden="true" size={21} strokeWidth={1.8} />
           <span aria-hidden="true" className="article-audio-skip-label">
-            10
+            {SKIP_SECONDS}
           </span>
         </button>
       </span>
-      <span className="article-audio-timeline">
-        <span aria-hidden="true" className="article-audio-time">
-          {formatPlaybackTime(currentTime)}
-        </span>
-        <input
-          aria-label="Article audio position"
-          aria-valuetext={`${formatPlaybackTime(currentTime)} of ${formatPlaybackTime(duration)}`}
-          className="article-audio-seek"
-          disabled={duration <= 0}
-          max={duration > 0 ? duration : 0}
-          min="0"
-          onBlur={() => persistPosition(true)}
-          onChange={(event) => seek(Number(event.currentTarget.value))}
-          onPointerUp={() => persistPosition(true)}
-          step="0.1"
-          style={seekStyle}
-          type="range"
-          value={duration > 0 ? Math.min(currentTime, duration) : 0}
-        />
-        <span aria-hidden="true" className="article-audio-time article-audio-duration">
-          {formatPlaybackTime(duration)}
-        </span>
-      </span>
-      <span className="article-audio-speed-control" ref={speedControlRef}>
-        <button
-          aria-controls={speedMenuOpen ? speedOptionsId : undefined}
-          aria-expanded={speedMenuOpen}
-          aria-label={`Playback speed ${formatPlaybackRate(playbackRate)}`}
-          className="icon-button article-audio-speed-button"
-          onClick={() => setSpeedMenuOpen((open) => !open)}
-          ref={speedButtonRef}
-          type="button"
-        >
-          {formatPlaybackRate(playbackRate)}
-        </button>
-        {speedMenuOpen ? (
-          <span
-            aria-label="Playback speed"
-            className="menu article-audio-speed-menu"
-            id={speedOptionsId}
-            role="group"
-          >
-            {PLAYBACK_RATES.map((rate) => (
-              <button
-                aria-pressed={rate === playbackRate}
-                className="menu-item"
-                data-haptic="selection"
-                key={rate}
-                onClick={() => selectPlaybackRate(rate)}
-                type="button"
-              >
-                <span>{formatPlaybackRate(rate)}</span>
-                {rate === playbackRate ? <Check aria-hidden="true" size={13} strokeWidth={2} /> : null}
-              </button>
-            ))}
-          </span>
-        ) : null}
-      </span>
-      {message ? (
+      <Timeline />
+      <SpeedControl rate={playback.rate} />
+      {playback.status === "failed" && playback.failure ? (
         <span className="article-audio-playback-error" role="status">
-          {message}
+          {FAILURES[playback.failure]}
         </span>
       ) : null}
     </div>
-  ) : null;
-
-  return (
-    <span className="article-audio-control">
-      <button
-        aria-controls={playerId}
-        aria-expanded={playerOpen}
-        aria-label={playerOpen ? "Hide article audio player" : "Play article audio"}
-        aria-pressed={playerOpen}
-        className={`icon-button icon-button-outline${playerOpen ? "" : " article-audio-button-ready"}`}
-        data-haptic="light"
-        onClick={togglePlayer}
-        title={playerOpen ? "Hide audio player" : "Play article audio"}
-        type="button"
-      >
-        <Volume2 aria-hidden="true" size={17} strokeWidth={1.8} />
-      </button>
-      <audio
-        aria-hidden="true"
-        className="article-audio-engine"
-        onDurationChange={(event) => {
-          const next = Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0;
-          setDuration(next);
-          restorePosition(event.currentTarget);
-        }}
-        onEnded={() => {
-          setPlaying(false);
-          clearStoredPosition();
-          setCurrentTime(0);
-        }}
-        onError={() => setMessage("Audio could not be loaded.")}
-        onLoadedMetadata={(event) => {
-          const audio = event.currentTarget;
-          setDuration(Number.isFinite(audio.duration) ? audio.duration : 0);
-          audio.playbackRate = playbackRate;
-          restorePosition(audio);
-        }}
-        onPause={() => setPlaying(false)}
-        onPlay={() => setPlaying(true)}
-        onTimeUpdate={(event) => {
-          setCurrentTime(event.currentTarget.currentTime);
-          persistPosition();
-        }}
-        preload="metadata"
-        ref={audioRef}
-        src={audioUrl}
-      />
-      {/* Docked under the reader header when there is one, inline otherwise. */}
-      {player && dock ? createPortal(player, dock) : player}
-    </span>
   );
 }

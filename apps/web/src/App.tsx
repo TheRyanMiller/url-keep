@@ -1,6 +1,23 @@
 import { PASSWORD_MIN_LENGTH } from "@url-keep/shared";
-import { Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { lazy, Suspense, useEffect, useLayoutEffect, useState, type FormEvent, type ReactNode } from "react";
+import {
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+  useSearchParams,
+  type Location,
+} from "react-router-dom";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  type ComponentType,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { haptic, installHaptics } from "./haptics";
 import { useShownLocation } from "./screen-transition";
 import { AuthProvider, OfflineProvider, useAuth } from "./session";
@@ -17,6 +34,29 @@ const SettingsPage = lazy(() =>
 );
 const XReader = lazy(() => freshImport(() => import("./x/XReader")));
 const Watch = lazy(() => freshImport(() => import("./video/Watch")));
+
+/**
+ * Narration plays on across screens, so its player lives beside them. It is an extra: where its
+ * code cannot be fetched, as it can be offline, the app carries on without it and asks again as
+ * the reader moves about.
+ */
+function NarrationPlayer({ location }: { location: Location }) {
+  const [Player, setPlayer] = useState<ComponentType<{ location: Location }> | null>(null);
+  useEffect(() => {
+    if (Player) return;
+    let current = true;
+    import("./audio/ArticleAudio").then(
+      (mod) => {
+        if (current) setPlayer(() => mod.MiniPlayer);
+      },
+      () => {},
+    );
+    return () => {
+      current = false;
+    };
+  }, [Player, location.pathname]);
+  return Player ? <Player location={location} /> : null;
+}
 
 // The list and its add-url dialog are one screen at three addresses.
 const libraryPaths = ["/", "/add", "/save"];
@@ -176,6 +216,7 @@ function StartAtTop({ screen }: { screen: string }) {
 }
 
 function AppRoutes() {
+  const auth = useAuth();
   const location = useShownLocation(useLocation(), screenOf);
 
   return (
@@ -230,6 +271,7 @@ function AppRoutes() {
         />
         <Route path="*" element={<Navigate replace to="/" />} />
       </Routes>
+      {auth.user && auth.instance.capabilities.narration ? <NarrationPlayer location={location} /> : null}
     </>
   );
 }

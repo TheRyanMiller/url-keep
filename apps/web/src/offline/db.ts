@@ -25,6 +25,7 @@ export function clearDetachedStorage(old: string) {
     for (const key of Object.keys(localStorage)) {
       if (
         key.startsWith("url_keep_audio_position:" + old + ":") ||
+        key === "url_keep_audio_track:" + old ||
         key === "download-all:" + old ||
         key === "url_keep_watch:" + old ||
         key === "url_keep_x_position:" + old ||
