@@ -132,6 +132,14 @@ async function downloadImages(thread: XThread, fetcher: typeof fetch, signal: Ab
   await Promise.all([worker(), worker(), worker()]);
 }
 
+function isWithdrawn(entry: Record<string, unknown>) {
+  return (
+    object(entry.author).protected === true ||
+    (entry.type === "tombstone" &&
+      ["deleted", "private", "suspended", "blocked"].includes(String(entry.reason)))
+  );
+}
+
 export type Lookup = { thread: XThread | null; withdrawn: Set<string>; failure?: LookupFailure };
 
 export async function lookupThread(
@@ -172,13 +180,12 @@ export async function lookupThread(
       const e = object(entry);
       const key = snowflake(e.id);
       if (!key || e.provider !== "twitter") continue;
+      const quote = object(e.quote);
+      const quoteID = snowflake(quote.id);
+      if (quoteID && quote.provider === "twitter" && isWithdrawn(quote)) withdrawn.add(quoteID);
       if (e.type === "tombstone" || object(e.author).protected === true) {
         if (route !== "conversation") knownGap = true;
-        if (
-          object(e.author).protected === true ||
-          ["deleted", "private", "suspended", "blocked"].includes(String(e.reason))
-        )
-          withdrawn.add(key);
+        if (isWithdrawn(e)) withdrawn.add(key);
         if (key === id && !withdrawn.has(key)) throw new LookupFailure(404);
         continue;
       }
@@ -234,6 +241,14 @@ export async function lookupThread(
   if (withdrawn.has(focal)) return { thread: null, withdrawn };
   if (!result) throw new LookupFailure(502);
   const { posts, earlier, later, branches } = result;
+  // The last page can carry a withdrawal for a quote on an earlier page.
+  // Drop the reference before collecting image URLs or merging snapshots.
+  for (const post of posts) {
+    if (post.quote && withdrawn.has(post.quote.id)) {
+      delete post.quote;
+      post.quote_missing = true;
+    }
+  }
   const thread: XThread = {
     version: makeId(),
     checked_at: Date.now(),

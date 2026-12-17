@@ -295,11 +295,10 @@ export function ReadingPost({
   const article = post.parts.find((p) => p.article)?.article;
   const firstRun = post.parts[0];
   const opening =
-    !post.headline && !firstRun?.href && firstRun?.text.match(/^([^\n]{3,88})\n\s*\n/);
-  const sections =
-    opening
-      ? [{ text: firstRun.text.slice(opening[0].length) }, ...post.parts.slice(1)]
-      : post.parts;
+    !post.headline && !firstRun?.href && firstRun?.text.match(/^([^\n]{2,87}[^.\n。])\n\s*\n/);
+  const sections = opening
+    ? [{ text: firstRun.text.slice(opening[0].length) }, ...post.parts.slice(1)]
+    : post.parts;
   const title = post.headline || (opening && opening[1]);
   const Title = index === 0 ? "h1" : "h2";
   return (

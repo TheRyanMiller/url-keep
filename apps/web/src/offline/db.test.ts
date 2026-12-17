@@ -92,3 +92,24 @@ describe("offline account storage", () => {
     expect(deleteCache).toHaveBeenCalledWith("url-keep-audio:test");
   });
 });
+
+it("upgrades a version 1 library in place, keeping saved bodies and requesting new metadata", async () => {
+  const before = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open("url-keep:test", 1);
+    request.onupgradeneeded = () => {
+      const library = request.result;
+      library.createObjectStore("sync_meta", { keyPath: "key" }).put({ key: "state", accepted_revision: 10 });
+      library.createObjectStore("article_bodies", { keyPath: "article_id" })
+        .put({ article_id: "old", content_html: "<p>Already downloaded</p>" });
+      library.createObjectStore("bookmarks", { keyPath: "id" }).put({ id: "old-link", title: "My title" });
+    };
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result);
+  });
+  before.close();
+  const after = await getOfflineDb();
+  expect(await after.get("sync_meta", "state")).toBeUndefined();
+  expect((await after.get("article_bodies", "old"))?.content_html).toBe("<p>Already downloaded</p>");
+  expect((await after.get("bookmarks", "old-link"))?.title).toBe("My title");
+  expect(await after.count("x_threads")).toBe(0);
+});

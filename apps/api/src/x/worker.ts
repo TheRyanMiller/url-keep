@@ -119,7 +119,7 @@ function publish(db: Database, job: Job, received: XThread) {
 
   const group = groups[0] ?? makeId();
   const first = thread.posts[0];
-  const title = xTitle(first.headline || first.parts.map((part) => part.text).join(""), first.handle);
+  const title = first.headline || xTitle(first.parts.map((part) => part.text).join(""), first.handle);
   const article = thread.posts.find((p) => p.headline);
   const wordCount = article
     ? (article.blocks ?? []).reduce(

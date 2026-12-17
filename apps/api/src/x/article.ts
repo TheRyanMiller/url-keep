@@ -93,7 +93,7 @@ function atomic(entity: ObjectMap, media: Map<string, ObjectMap>): XBlock[] {
           const id = snowflake(object(item).mediaId);
           const info = id && media.get(id);
           if (!info) return [];
-          const url = photo(info.original_img_url ?? info.preview_image?.toString());
+          const url = photo(info.original_img_url ?? info.preview_image);
           if (!url) return [];
           const size = (n: unknown) => (typeof n === "number" && n > 0 && n <= 30000 ? n : 1);
           return [

@@ -197,3 +197,28 @@ it("renders native article blocks, byline, saved marker, quote and offline photo
   fireEvent.click(screen.getByRole("button", { name: "An offline image" }));
   expect(screen.getByRole("dialog")).toBeVisible();
 });
+
+it("keeps previously opened X reads downloaded through later versions outside the latest 20", async () => {
+  const older = item("1");
+  const generation = getPrivateStorageGeneration();
+  await replaceOfflineManifest([older], 1);
+  expect(await putOfflineX("1", story, generation)).toBe(true);
+
+  const newest = Array.from({ length: 21 }, (_, i) => {
+    const row = item(String(10 + i));
+    row.bookmark.created_at = "2026-01-02";
+    row.bookmark.x!.group_id = crypto.randomUUID();
+    row.bookmark.x!.version = crypto.randomUUID();
+    return row;
+  });
+  const changed = { ...story, version: crypto.randomUUID() };
+  older.bookmark.x!.version = changed.version;
+  await replaceOfflineManifest([...newest, older], 2);
+  await replaceOfflineManifest([...newest, older], 3);
+  expect(await (await getOfflineDb()).count("x_threads")).toBe(0);
+  const { missing } = await getBodyCoverage(20);
+  expect(missing).toHaveLength(21);
+  expect(missing.at(-1)?.id).toBe(changed.version);
+  expect(await putOfflineX("1", changed, generation)).toBe(true);
+  expect((await getBodyCoverage(20)).missing).toHaveLength(20);
+});

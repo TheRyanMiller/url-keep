@@ -364,3 +364,22 @@ it("loads a legacy link on demand, enforces versioned access, deletion and limit
   );
   expect((await request(path)).status).toBe(404);
 });
+
+it("drops a withdrawn quote from the same response and from previously saved copies", async () => {
+  const { db, user, save, process, summary, copy } = setup();
+  const quoted = post(4, 0, "111");
+  const original = { ...post(1), quote: quoted };
+  const saveOne = save("reader/status/1");
+  await process(async () => Response.json({ code: 200, status: original, thread: [] }));
+  expect(copy(saveOne.id).posts[0].quote?.id).toBe("4");
+  const tombstone = { provider: "twitter", type: "tombstone", id: "4", reason: "deleted" };
+  const saveTwo = save("reader/status/6");
+  const focal = { ...post(6, 0), quote: tombstone };
+  await process(async () => Response.json({ code: 200, status: focal, thread: [] }));
+  expect(summary(saveOne.id).version).toBeNull();
+  expect(copy(saveTwo.id).posts[0].quote_missing).toBe(true);
+  queueX(db, user, saveOne.id);
+  await process(async () => Response.json({ code: 200, status: original, thread: [tombstone] }));
+  expect(copy(saveOne.id).posts[0].quote).toBeUndefined();
+  expect(copy(saveOne.id).posts[0].quote_missing).toBe(true);
+});

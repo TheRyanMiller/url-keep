@@ -56,6 +56,8 @@ export type OfflineArticle = OfflineArticleMeta & {
 export type OfflineSyncState = {
   key: "state";
   accepted_revision: number | null;
+  // Versions replacing previously downloaded X copies outside the recent window.
+  refresh_x?: string[];
 };
 
 export const OFFLINE_AUDIO_LIMITS = [250, 500, 1024].map((megabytes) => megabytes * 1024 * 1024) as [
@@ -231,7 +233,21 @@ export async function replaceOfflineManifest(
   const versions = new Set(items.flatMap(({ bookmark }) =>
     xHasCopy(bookmark.x) ? [bookmark.x!.version!] : []));
   const threads = tx.objectStore("x_threads");
-  for (const version of await threads.getAllKeys()) {
+  const existing = new Set(await threads.getAllKeys());
+  const pending = new Set((await tx.objectStore("sync_meta").get("state"))?.refresh_x);
+  const keep = new Set<string>();
+  const old = existing.size || pending.size ? await tx.objectStore("bookmarks").getAll() : [];
+  for (const bookmark of old) {
+    const version = bookmark.x?.version;
+    if (version && (existing.has(version) || pending.has(version))) keep.add(bookmark.id);
+  }
+  const refresh = new Set<string>();
+  for (const { bookmark } of items) {
+    const version = bookmark.x?.version;
+    if (version && versions.has(version) && !existing.has(version) && keep.has(bookmark.id))
+      refresh.add(version);
+  }
+  for (const version of existing) {
     if (!versions.has(version)) await threads.delete(version);
   }
   await Promise.all([tx.objectStore("bookmarks").clear(), tx.objectStore("article_meta").clear()]);
@@ -248,6 +264,7 @@ export async function replaceOfflineManifest(
   await tx.objectStore("sync_meta").put({
     key: "state",
     accepted_revision: revision,
+    ...(refresh.size ? { refresh_x: [...refresh] } : {}),
   });
   await tx.done;
 }
@@ -269,7 +286,8 @@ export async function setOfflineShareUrl(
     await bookmarks.put({ ...bookmark, share_url: shareUrl });
     // Another tab may already have synced a later revoke. This edited row
     // no longer represents that revision, even when the server hasn't changed.
-    await tx.objectStore("sync_meta").put({ key: "state", accepted_revision: null });
+    const state = await tx.objectStore("sync_meta").get("state");
+    await tx.objectStore("sync_meta").put({ ...state, key: "state", accepted_revision: null });
   }
   await tx.done;
 }
@@ -323,8 +341,10 @@ export async function getBodyCoverage(downloadLimit = 0) {
     seen.add(id);
     all.push({id, bookmark_id: item.id, updated_at: item.created_at, thread: true, stored: versions.has(id)});
   }
+  const refresh = new Set((await db.get("sync_meta", "state"))?.refresh_x);
   const target = downloadLimit
-    ? all.sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, downloadLimit)
+    ? all.sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+        .filter((item, index) => index < downloadLimit || (item.thread && refresh.has(item.id)))
     : [];
   return {
     total: all.length,
