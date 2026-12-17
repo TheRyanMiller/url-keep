@@ -46,9 +46,13 @@ function Reader({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [outline, setOutline] = useState(false);
-  const [single, setSingle] = useState(false);
+  const [savedOnly, setSavedOnly] = useState(false);
   const [reload, retry] = useState(0);
   const x = row?.x;
+  const posts = thread?.posts ?? [];
+  const here = posts.findIndex((p) => p.id === x?.post_id);
+  const canFocusPost = posts.length > 1 && here >= 0;
+  const single = savedOnly && canFocusPost;
   const preparing = x?.status === "loading";
   const postIds = new Set(row?.saves?.map((s) => s.x!.post_id));
   const canLoad = instance.capabilities.x_threads && online;
@@ -157,7 +161,6 @@ function Reader({ id }: { id: string }) {
       <ArrowLeft size={20} />
     </Link>
   );
-  const posts = thread?.posts ?? [];
   const sections = posts.flatMap(
     (p) =>
       p.blocks?.flatMap((b, i) =>
@@ -166,13 +169,12 @@ function Reader({ id }: { id: string }) {
           : [],
       ) ?? [],
   );
-  const jump = (target: string) => {
-    setSingle(false);
+  const jump = (target: string, focusPost = false) => {
+    setSavedOnly(focusPost);
     setOutline(false);
     requestAnimationFrame(() => jumpTo(target));
   };
   const show = thread && thread.version === x?.version && xHasCopy(x) ? thread : null;
-  const here = posts.findIndex((p) => p.id === x?.post_id);
   const isArticle = x?.article;
   const checkLabel = isArticle ? "Refresh Article" : "Check for more posts";
   return (
@@ -273,8 +275,8 @@ function Reader({ id }: { id: string }) {
               <main className="reader-shell x-read">
                 <div className="x-overview">
                   <div className="reader-meta">
-                    <span>{xLabel(x)}</span>
-                    {x.partial && <span>partial</span>}
+                    <span>{single ? "Saved post" : xLabel(x)}</span>
+                    {!single && x.partial && <span>partial</span>}
                     <span
                       className="x-available"
                       title={"Downloaded " + new Date(show.checked_at).toLocaleString()}
@@ -283,7 +285,17 @@ function Reader({ id }: { id: string }) {
                       {online ? "available offline" : "offline"}
                     </span>
                   </div>
-                  {posts.length > 1 && here >= 0 && (
+                  {single ? (
+                    <button
+                      type="button"
+                      className="text-action x-jump"
+                      aria-label="Show thread"
+                      title="Show thread"
+                      onClick={() => jump("post-" + x.post_id)}
+                    >
+                      <List size={15} /> {xLabel(x)}
+                    </button>
+                  ) : canFocusPost && (
                     <button
                       type="button"
                       className="text-action x-jump"
@@ -345,33 +357,6 @@ function Reader({ id }: { id: string }) {
                     ))}
                   </aside>
                 )}
-                <footer className="x-actions x-end">
-                  <button type="button" className="text-action" onClick={() => jumpTo("")}>
-                    <ArrowUp size={14} /> Start
-                  </button>
-                  {posts.length > 1 && (
-                    <button
-                      type="button"
-                      className="text-action"
-                      onClick={() => {
-                        setSingle(!single);
-                        jumpTo("");
-                      }}
-                    >
-                      {single ? "Show thread" : "Saved post only"}
-                    </button>
-                  )}
-                  {canLoad && (
-                    <button
-                      type="button"
-                      className="text-action"
-                      disabled={busy || preparing}
-                      onClick={() => void check()}
-                    >
-                      {checkLabel}
-                    </button>
-                  )}
-                </footer>
               </main>
             )
           }
@@ -387,6 +372,11 @@ function Reader({ id }: { id: string }) {
             <button type="button" onClick={() => jump("")}>
               <ArrowUp size={15} /> Start
             </button>
+            {!single && canFocusPost && (
+              <button type="button" onClick={() => jump("", true)}>
+                <Bookmark size={15} /> Saved post only
+              </button>
+            )}
             {posts.length > 1 &&
               posts.map((p, i) => (
                 <button type="button" key={p.id} onClick={() => jump("post-" + p.id)}>

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import "fake-indexeddb/auto";
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import type { UrlKeepClient } from "@url-keep/api-client";
 import type { ManifestItem, XThread } from "@url-keep/shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -21,6 +21,7 @@ import {
 } from "../offline/db";
 import { SyncManager } from "../offline/sync";
 import { ReadingPost } from "./Content";
+import XReader from "./XReader";
 import { libraryRows, shelf } from "./library";
 
 const story: XThread = {
@@ -44,6 +45,15 @@ const story: XThread = {
   images: { "https://pbs.twimg.com/media/image.jpg": "data:image/jpeg;base64,YWJj" },
 };
 const group = crypto.randomUUID();
+const readerManager = {
+  getBookmarks: async () => [item("2").bookmark],
+  getThread: async () => story,
+};
+vi.mock("../session", () => ({
+  useAuth: () => ({ instance: { capabilities: { x_threads: true } } }),
+  useOffline: () => ({ manager: readerManager, initialized: true, online: true }),
+}));
+
 function item(id: string): ManifestItem {
   return {
     bookmark: {
@@ -82,8 +92,15 @@ function item(id: string): ManifestItem {
 beforeEach(async () => {
   bindPrivateStorage("x-tests");
   await clearOfflineData();
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+    close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } },
+  });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 it("downloads one offline copy with images for multiple saves, searches every anchor and clears on last delete", async () => {
   const items = [item("1"), item("2")];
@@ -182,22 +199,32 @@ it("renders native article blocks, byline, saved marker, quote and offline photo
   const quote = screen.getByLabelText("Quoted post by @test");
   expect(quote).toBeVisible();
   expect(within(quote).queryByRole("button")).toBeNull();
-  Object.defineProperties(HTMLDialogElement.prototype, {
-    showModal: {
-      configurable: true,
-      value(this: HTMLDialogElement) {
-        this.open = true;
-      },
-    },
-    close: {
-      configurable: true,
-      value(this: HTMLDialogElement) {
-        this.open = false;
-      },
-    },
-  });
   fireEvent.click(screen.getByRole("button", { name: "An offline image" }));
   expect(screen.getByRole("dialog")).toBeVisible();
+});
+
+it("ends a thread at the last post and keeps saved-post mode in the jump menu", async () => {
+  const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  render(
+    <MemoryRouter initialEntries={["/x/2"]}>
+      <Routes>
+        <Route path="/x/:id" element={<XReader />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  const body = await screen.findByRole("main");
+  expect(body.lastElementChild).toHaveAttribute("id", "post-2");
+  expect(body.querySelector("footer")).toBeNull();
+  expect(screen.getByRole("button", { name: "Check for more posts" })).toBeVisible();
+  expect(screen.queryByText("Saved post only")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Jump to a post or section" }));
+  fireEvent.click(screen.getByRole("button", { name: "Saved post only" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("article")).toHaveAttribute("id", "post-2");
+  await waitFor(() => expect(scroll).toHaveBeenCalledWith(0, 0));
+  fireEvent.click(screen.getByRole("button", { name: "Show thread" }));
+  expect(screen.getAllByRole("article")).toHaveLength(2);
+  await waitFor(() => expect(body.lastElementChild).toHaveFocus());
 });
 
 it("pairs the X mark with an outbound arrow and links each byline to its own original", () => {

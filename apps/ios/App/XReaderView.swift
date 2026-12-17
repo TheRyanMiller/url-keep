@@ -211,7 +211,9 @@ private struct XDocument: View {
                 ForEach(single ? items.filter { $0.post.id == entry.x?.post_id } : items) { item in
                     section(item, saved: anchors.contains(item.post.id)).id(item.id)
                 }
-                footer.id("end")
+                if !single && (copy.later || !copy.branches.isEmpty) {
+                    continuation.id("end")
+                }
             }
             .scrollTargetLayout()
             .onGeometryChange(for: Double.self) { proxy in
@@ -373,27 +375,17 @@ private struct XDocument: View {
         }
     }
 
-    private var footer: some View {
+    private var continuation: some View {
         VStack(alignment: .leading, spacing: 16) {
-            if single {
-                Button("Back to thread", systemImage: "text.alignleft") { single = false; jump = entry.x?.post_id }
+            if copy.branches.isEmpty {
+                Text("More posts may be available on X.")
             } else {
-                if !copy.branches.isEmpty {
-                    Text("The author replied in more than one direction.")
-                    ForEach(Array(copy.branches.enumerated()), id: \.offset) { index, id in
-                        Link("Branch \(index + 1) on X ↗", destination: URL(string: "https://x.com/i/status")!.appending(path: id))
-                    }
-                } else if copy.later { Text("More posts may be available on X.") }
-            }
-            Divider()
-            HStack {
-                Link(destination: entry.bookmark.url) {
-                    XOutbound().frame(minWidth: 44, minHeight: 44)
+                Text("The author replied in more than one direction.")
+                ForEach(Array(copy.branches.enumerated()), id: \.offset) { index, id in
+                    Link("Branch \(index + 1) on X ↗", destination: URL(string: "https://x.com/i/status")!.appending(path: id))
                 }
-                Spacer()
-                Button("Start ↑") { jump = "start" }
             }
-        }.padding(.vertical, 16).font(.callout).foregroundStyle(colors.muted)
+        }.font(.callout).foregroundStyle(colors.muted)
     }
 }
 

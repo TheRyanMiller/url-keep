@@ -6,7 +6,7 @@
 .x-page .reader-shell { gap: 0; }
 .x-reader-logo { margin-inline-start: 5px; }
 .x-overview, .x-credit, .x-author, .x-source, .x-actions, .x-available, .x-save-article,
-.x-pin, .x-rail, .x-page .x-jump, .x-page .x-actions .text-action, .x-placeholder {
+.x-pin, .x-rail, .x-page .x-jump, .x-placeholder {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -25,7 +25,6 @@
 .x-post {
   position: relative;
   padding: 28px 0 34px;
-  border-bottom: 1px solid var(--subtle-border);
   scroll-margin-top: 98px;
   min-width: 0;
 }
@@ -39,7 +38,7 @@
   min-height: 16px;
 }
 .x-rail::after { content: ""; height: 1px; flex: 1; background: var(--subtle-border); }
-.x-post:has(.x-rail) { border-bottom: 0; padding-bottom: 14px; }
+.x-post:has(.x-rail) { padding-bottom: 14px; }
 .x-post:first-of-type .x-rail { margin-top: -4px; }
 .x-pin { color: var(--x-bookmark); letter-spacing: 0; }
 .x-post[data-saved] .x-rail::after { background: color-mix(in srgb, var(--x-bookmark) 45%, transparent); }
@@ -148,8 +147,6 @@
 .x-start .stack { padding-top: 25px; line-height: 1.65; }
 .x-explain { color: var(--muted); font-size: var(--text-sm); max-width: 62ch; }
 .x-actions { flex-wrap: wrap; gap: 10px 22px; font-size: var(--text-sm); }
-.x-end { justify-content: space-between; margin-top: 24px; padding: 12px 0; }
-.x-actions .text-action { min-height: 40px; }
 .x-save-article { margin-top: 22px; width: fit-content; color: var(--accent); font-size: var(--text-xs); }
 .x-save-article:hover { text-decoration: underline; }
 .x-blocks > :first-child { margin-top: 0; }
