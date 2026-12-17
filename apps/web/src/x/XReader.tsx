@@ -2,7 +2,6 @@ import { xAddress, xHasCopy, xTitle, type XThread, type XSummary } from "@url-ke
 import {
   ArrowLeft,
   ArrowUp,
-  ArrowUpRight,
   Bookmark,
   CloudCheck,
   List,
@@ -17,7 +16,7 @@ import { useTransitionHold } from "../screen-transition";
 import { Dialog, formatError } from "../ui";
 import { toast } from "../toast";
 import { asXBookmark, xLabel, XMark, type LibraryRow } from "./library";
-import { ReadingPost, blockId } from "./Content";
+import { ReadingPost, XOutbound, blockId } from "./Content";
 import { jumpTo, useXPosition } from "./position";
 import "./reader.css";
 
@@ -263,8 +262,8 @@ function Reader({ id }: { id: string }) {
                       </button>
                     )}
                     {online && (
-                      <a className="text-action" href={row.url} {...external}>
-                        open original <ArrowUpRight size={14} />
+                      <a className="icon-button" href={row.url} {...external}>
+                        <XOutbound />
                       </a>
                     )}
                   </div>

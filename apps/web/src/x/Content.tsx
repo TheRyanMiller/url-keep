@@ -16,6 +16,15 @@ const external = { target: "_blank", rel: "noopener noreferrer" };
 type Images = XThread["images"];
 type Photo = XContent["media"][number];
 
+export function XOutbound() {
+  return (
+    <span className="x-outbound" role="img" aria-label="View on X" title="View on X">
+      <XMark size={17} aria-hidden="true" />
+      <ArrowUpRight size={15} aria-hidden="true" />
+    </span>
+  );
+}
+
 function TextParts({ parts }: { parts: XPart[] }) {
   return parts.map((part, index) => {
     let node: ReactNode = part.text;
@@ -56,7 +65,7 @@ function Picture({
   if (!src)
     return (
       <a className="x-placeholder" href={href} {...external}>
-        <ImageOff size={16} /> {photo.alt || "Image not downloaded"} · View on X
+        <ImageOff size={16} aria-hidden="true" /> {photo.alt || "Image not downloaded"} <XOutbound />
       </a>
     );
   const image = (
@@ -163,7 +172,7 @@ export function ArticleBlocks({ post, images }: { post: XContent; images: Images
       case "embed":
         nodes.push(
           <a key={key} href={b.parts[0]?.href || xPostUrl(post)} {...external}>
-            {b.parts[0]?.text}
+            {b.parts[0]?.href ? "Embedded post" : "Attachment"} <XOutbound />
           </a>,
         );
         break;
@@ -205,9 +214,7 @@ function Attribution({ post, images }: { post: XContent; images: Images }) {
               {formatDate(post.published)}
             </time>
           )}
-          <span>
-            View on X <ArrowUpRight size={13} aria-hidden="true" />
-          </span>
+          <XOutbound />
         </a>
       </div>
     </>
@@ -329,12 +336,9 @@ export function ReadingPost({
         <Attachments post={post} images={images} />
         {post.blocks?.length ? <ArticleBlocks post={post} images={images} /> : null}
         {post.preview && (
-          <p className="x-notice">
-            Only a preview was available.{" "}
-            <a {...external} href={xPostUrl(post)}>
-              See the original on X
-            </a>
-          </p>
+          <a className="x-notice x-preview" {...external} href={xPostUrl(post)}>
+            Only a preview was available. <XOutbound />
+          </a>
         )}
         {post.quote && <QuotedPost post={post.quote} images={images} />}
         {post.quote_missing && <p className="x-notice">Quoted post unavailable</p>}

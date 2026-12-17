@@ -128,7 +128,9 @@ struct XReaderView<Actions: View>: View {
                         Task { if x?.copyID != nil { await read() } else { await check() } }
                     }.buttonStyle(.bordered)
                 }
-                Link("Open original ↗", destination: entry.bookmark.url).font(.callout.weight(.medium))
+                Link(destination: entry.bookmark.url) {
+                    XOutbound().frame(minWidth: 44, minHeight: 44)
+                }
             }.frame(maxWidth: 640, alignment: .leading).padding(24).frame(maxWidth: .infinity)
         }
     }
@@ -350,7 +352,14 @@ private struct XDocument: View {
         case let .block(block): XBlockView(copy: copy, post: post, block: block, font: font)
         case .closing:
             VStack(alignment: .leading, spacing: 18) {
-                if post.preview { Link("Preview only · Read on X ↗", destination: post.url).font(.callout) }
+                if post.preview {
+                    Link(destination: post.url) {
+                        HStack {
+                            Text("Preview only")
+                            XOutbound()
+                        }.font(.callout).frame(minHeight: 44)
+                    }
+                }
                 if let quote = post.quote {
                     XQuote(copy: copy, post: quote)
                 } else if post.quote_missing == true {
@@ -378,7 +387,9 @@ private struct XDocument: View {
             }
             Divider()
             HStack {
-                Link("Open original ↗", destination: entry.bookmark.url)
+                Link(destination: entry.bookmark.url) {
+                    XOutbound().frame(minWidth: 44, minHeight: 44)
+                }
                 Spacer()
                 Button("Start ↑") { jump = "start" }
             }
@@ -410,6 +421,17 @@ private struct XText: View {
             text.append(run)
         }
         return text
+    }
+}
+
+private struct XOutbound: View {
+    var body: some View {
+        HStack(alignment: .top, spacing: 2) {
+            XMark().frame(width: 17, height: 17)
+            Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("View on X")
     }
 }
 
@@ -446,8 +468,10 @@ private struct XByline: View {
                         if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(post.published) {
                             Text(date, format: .dateTime.month(.abbreviated).day().year())
                         }
-                        Text("View on X ↗")
+                        XOutbound()
                     }.font(.caption).fixedSize(horizontal: true, vertical: true)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                    .contentShape(Rectangle())
                 }
             }
         }
@@ -495,8 +519,10 @@ private struct XBlockView: View {
             if let image = block.image { XPhoto(copy: copy, post: post, media: image) }
         case "embed":
             Link(destination: XThread.link(block.parts.first?.href) ?? post.url) {
-                Label { Text(block.parts.first?.text ?? "View on X ↗") } icon: { XMark().frame(width: 16, height: 16) }
-                    .font(.callout).padding(14).background(colors.panel)
+                HStack {
+                    Text(block.parts.first?.href == nil ? "Attachment" : "Embedded post")
+                    XOutbound()
+                }.font(.callout).padding(14).background(colors.panel)
             }
         default: text
         }
@@ -584,8 +610,11 @@ private struct XPhoto: View {
                 .font(.callout).buttonStyle(.bordered)
         } else if missing || copy.images[media.url] == nil {
             Link(destination: post.url) {
-                Label(media.alt.isEmpty ? "Media on X ↗" : media.alt + " · View on X ↗", systemImage: "photo")
-                    .font(.callout).padding(14)
+                HStack {
+                    Image(systemName: "photo").accessibilityHidden(true)
+                    Text(media.alt.isEmpty ? "Image not downloaded" : media.alt)
+                    XOutbound()
+                }.font(.callout).padding(14)
             }.background(colors.panel)
         } else {
             Group {

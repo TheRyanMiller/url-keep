@@ -200,6 +200,26 @@ it("renders native article blocks, byline, saved marker, quote and offline photo
   expect(screen.getByRole("dialog")).toBeVisible();
 });
 
+it("pairs the X mark with an outbound arrow and links each byline to its own original", () => {
+  const post = { ...story.posts[0], quote: { ...story.posts[1], handle: "other" } };
+  render(
+    <MemoryRouter>
+      <ReadingPost post={post} size="m" index={0} count={1} saved images={story.images} online />
+    </MemoryRouter>,
+  );
+  const sources = screen.getAllByRole("link", { name: /View on X/ });
+  expect(sources).toHaveLength(2);
+  expect(sources[0]).toHaveAttribute("href", "https://x.com/test/status/1");
+  expect(sources[1]).toHaveAttribute("href", "https://x.com/other/status/2");
+  for (const source of sources) {
+    expect(source).toHaveAttribute("target", "_blank");
+    expect(source).not.toHaveTextContent("View on X");
+    expect(source.querySelector("time")).toBeVisible();
+    const mark = within(source).getByRole("img", { name: "View on X" });
+    expect(mark.querySelectorAll("svg")).toHaveLength(2);
+  }
+});
+
 it.each(["post", "article"])("uses an icon to expand and collapse a quoted %s offline", (kind) => {
   const quote = {
     ...story.posts[1],

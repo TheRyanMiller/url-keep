@@ -68,8 +68,16 @@
 .x-author img, .x-author svg { border-radius: 50%; flex-shrink: 0; object-fit: cover; }
 .x-author > span { display: grid; min-width: 0; overflow-wrap: anywhere; }
 .x-author strong { font-size: var(--text-sm); color: var(--fg); font-weight: 600; }
-.x-credit .x-source { display: grid; justify-items: end; gap: 0; flex-shrink: 0; }
-.x-source span { display: flex; align-items: center; gap: 3px; }
+.x-credit .x-source {
+  display: grid;
+  align-content: center;
+  justify-items: end;
+  gap: 2px;
+  flex-shrink: 0;
+  min-width: 44px;
+  min-height: 44px;
+}
+.x-outbound { display: inline-flex; flex: none; align-items: start; vertical-align: middle; }
 .x-credit a:hover, .x-credit a:focus-visible { color: var(--fg); text-decoration: underline; }
 .x-text, .x-blocks p { white-space: pre-wrap; }
 .x-text:empty { display: none; }
@@ -107,6 +115,7 @@
 }
 .x-notice { margin-top: 16px; }
 .x-placeholder { display: flex; justify-content: center; min-height: 72px; width: 100%; }
+.x-notice.x-preview { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .x-poll > div { display: flex; justify-content: space-between; gap: 12px; margin-top: 8px; }
 .x-quote {
   margin-top: 1.15em;
@@ -147,7 +156,7 @@
 .x-blocks :is(h2,h3) { scroll-margin-top: 90px; }
 .x-blocks .x-picture img { max-height: none; }
 .x-blocks :is(h2,h3):not(:first-child) { margin-top: 2.1em; }
-.x-blocks > a { display: block; }
+.x-blocks > a { display: flex; align-items: center; gap: 8px; min-height: 44px; width: fit-content; }
 .x-outline nav button {
   display: flex; align-items: center; gap: 14px; width: 100%;
   text-align: left; padding: 13px 2px; border-top: 1px solid var(--subtle-border);
