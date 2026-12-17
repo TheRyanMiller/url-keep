@@ -24,15 +24,23 @@ PUBLIC_ORIGIN=https://keep.example.com ./url-keep serve
 
 `serve` keeps setup codes out of service logs. Run `./url-keep setup` separately for a new unattended installation. `PORT` changes the local port and `HOST` changes the listen address. Set `TRUST_PROXY=true` only when a trusted proxy controls all incoming traffic and replaces `X-Real-IP`.
 
-- **iPhone** — Open URL Keep and scan the QR code in web settings or enter the address. The code contains only the server URL. Sign in once for the native library and share extension. In Safari, wait for the article to load and choose **Share → URL Keep**. Pin it under **More → Edit → Favorites**. The app keeps your latest 20 articles, opened copies and requested audio offline. Change downloads in **Settings → Offline**. Signing out removes downloads and reading positions from the phone.
+- **iPhone and iPad** — Open URL Keep and scan the QR code in web settings or enter the address. The code contains only the server URL. Sign in once for the native library and share extension. In Safari, wait for the article to load and choose **Share → URL Keep**. Pin it under **More → Edit → Favorites**. The app keeps the latest 20 articles and X reads, opened copies and requested audio offline. Change downloads in **Settings → Offline**. Signing out removes downloads and reading positions from the phone.
 - **Chrome** — Load the unpacked extension, enter the server address, grant access to that host and sign in. Pin the extension for one-click saves. Turn off **one-click save** in its settings to confirm each save.
-- **Web** — Open the same address. The reader downloads the 20 most recently updated articles and articles you open. Settings shows offline coverage and lets you download the entire library. Remote images can still need a connection.
+- **Web** — Open the same address. The reader downloads the latest 20 articles and X reads, plus items you open. Settings shows offline coverage and lets you download the entire library. Remote images can still need a connection.
 
 On iPhone, a page shared while offline waits on the phone, and the app sends it once it reaches your server. Elsewhere saving needs a connection. Safari and Chrome can send the loaded page, including personalized or subscriber text. The server operator can read stored content. Other apps can share a link. URL Keep saves the link first and tries the public page if a loaded copy never arrives.
 
 A **Possible preview** opens with the available excerpt and a link to the publisher. On iPhone, tap **Read in…** to open the publisher’s app when available, or the original page on the web. For an offline copy, tap **Sign in to save full article** and sign in on the publisher’s page if needed. When the full text appears, the app sends the page to your URL Keep server and returns to the reader. **Save article** sends the page as it shows. If the publisher signs you in through another service, that service’s page opens over the publisher’s and closes when it is done. Some publishers and services restrict embedded sign-in. A website sign-in made in the reader also serves the share extension on this iPhone. Clear them with **Settings → Forget website sign-ins**.
 
 If the new page has at least 30% less readable text, URL Keep keeps your original and shows the shorter copy for review. Closing the sheet keeps the original. Replacing it removes its public link and audio. An identical page leaves both intact.
+
+## X posts, threads and Articles
+
+Share a public X post or Article, or paste its link. Open the **X** tab to see your saves. Saving a post in the middle of a thread keeps your place in it. If you save several posts along the same reply chain, the reader marks each one and the library shows one row. Use **Check for more** when an author adds posts. A **partial** label flags known gaps.
+
+The server automatically requests public post IDs from [FxEmbed](https://docs.fxembed.com/api/introduction/) and downloads images from X. Opening an old or imported link triggers its first lookup. No X sign-in is needed. Text and available photos work offline after download. X copies need revalidation within 30 days. Videos play on X. If an internal Article link opens only a sign-in page, save the author’s public post to match it to the Article.
+
+See [how the X reader works](docs/x-threads.md) for supported links, storage limits and refresh behavior.
 
 ## Videos
 
