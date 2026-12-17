@@ -16,10 +16,11 @@ struct ReadingPlace: Codable, Equatable {
 actor LibraryFiles {
     static let root = URL.applicationSupportDirectory.appending(path: "Library", directoryHint: .isDirectory)
 
-    // A missing or unreadable Keychain must not leave a detached library on disk.
+    // A sign-in that has ended must not leave its library on disk. A Keychain that can't be read,
+    // as when the app starts behind the lock screen, says nothing about the sign-in: keep everything.
     static func restoreSession(root: URL = LibraryFiles.root, read: () throws -> Session?) async throws -> Session? {
-        let session = Result { try read() }
-        let keep = (try? session.get())?.libraryID.uuidString
+        let session = try read()
+        let keep = session?.libraryID.uuidString
         let manager = FileManager.default
         if manager.fileExists(atPath: root.path) {
             for folder in try manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
@@ -27,7 +28,7 @@ actor LibraryFiles {
                 try manager.removeItem(at: folder)
             }
         }
-        return try session.get()
+        return session
     }
 
     private let directory: URL

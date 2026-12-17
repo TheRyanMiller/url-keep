@@ -142,10 +142,11 @@ enum SaveResult: Equatable {
 
 enum KeepError: LocalizedError {
     case signIn, credentials, storage, unsupported, server, address, incompatible, limited, invalidCode, changed, invalidRequest
-    case rejectedLink, wrongServer, invalidShare, unavailable, noServer
+    case rejectedLink, wrongServer, invalidShare, unavailable, noServer, locked
 
     var errorDescription: String? {
         switch self {
+        case .locked: "Unlock this device and try again."
         case .noServer: "No URL Keep server found at this address. Check it and try again."
         case .wrongServer: "Use the server address shown in URL Keep web settings."
         case .invalidShare: "Couldn’t confirm the reader link. If it’s live, Stop sharing turns it off."

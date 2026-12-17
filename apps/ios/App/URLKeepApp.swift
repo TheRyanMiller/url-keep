@@ -28,17 +28,14 @@ struct AccountView: View {
                     .task(id: phase) {
                         guard phase == .active else { return }
                         do {
-                            guard try SessionStore.read()?.libraryID == library.api.session.libraryID else {
+                            guard try stored()?.libraryID == library.api.session.libraryID else {
                                 await signOut(library, expired: true)
                                 return
                             }
-                            await library.activate()
                         } catch {
-                            try? await library.close()
-                            self.library = nil
-                            ready = false
-                            startupProblem = error.localizedDescription
+                            // A Keychain that can't be read says nothing about the sign-in. The server still decides.
                         }
+                        await library.activate()
                     }
                     .onChange(of: library.expired) {
                         if library.expired { Task { await signOut(library, expired: true) } }
@@ -52,23 +49,38 @@ struct AccountView: View {
                 ConnectionView(address: $address, message: $message) { library = Library($0) }
             } else {
                 ProgressView().task {
-                    do {
-                        if let session = try await LibraryFiles.restoreSession(read: SessionStore.read) {
-                            library = Library(session)
-                        } else {
-                            do {
-                                if try await SessionStore.retireUnusable() {
-                                    message = "Sign in again to use the new library. Your previous sign-in has ended."
+                    // A headphone or lock screen button can start the app behind the lock screen.
+                    // The library waits there untouched until the device opens.
+                    while !Task.isCancelled {
+                        do {
+                            let session = try stored()
+                            if let session = try await LibraryFiles.restoreSession(read: { session }) {
+                                library = Library(session)
+                            } else {
+                                do {
+                                    if try await SessionStore.retireUnusable() {
+                                        message = "Sign in again to use the new library. Your previous sign-in has ended."
+                                    }
+                                } catch {
+                                    message = "Couldn’t end your previous sign-in. Reopen the app online to retry or revoke it in web settings."
                                 }
-                            } catch {
-                                message = "Couldn’t end your previous sign-in. Reopen the app online to retry or revoke it in web settings."
                             }
-                        }
-                        ready = true
-                    } catch { startupProblem = error.localizedDescription }
+                            ready = true
+                        } catch KeepError.locked {
+                            try? await Task.sleep(for: .milliseconds(250))
+                            continue
+                        } catch { startupProblem = error.localizedDescription }
+                        return
+                    }
                 }
             }
         }
+    }
+
+    // Only an unlocked device can say whether the sign-in is still there.
+    private func stored() throws -> Session? {
+        guard UIApplication.shared.isProtectedDataAvailable else { throw KeepError.locked }
+        return try SessionStore.read()
     }
 
     private func signOut(_ current: Library, expired: Bool = false) async {

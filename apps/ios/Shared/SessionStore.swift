@@ -16,6 +16,8 @@ enum SessionStore {
         var value: CFTypeRef?
         let status = SecItemCopyMatching(search as CFDictionary, &value)
         if status == errSecItemNotFound { return nil }
+        // The sign-in opens with the device. Behind the lock screen it is closed, not gone.
+        if status == errSecInteractionNotAllowed { throw KeepError.locked }
         guard status == errSecSuccess, let data = value as? Data else { throw KeepError.storage }
         return data
     }

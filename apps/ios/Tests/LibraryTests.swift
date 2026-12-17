@@ -998,22 +998,31 @@ final class LibraryTests: XCTestCase {
         try await library.close()
     }
 
-    func testUnreadableSignInPurgesAllDetachedLibraries() async throws {
+    func testOnlyAnEndedSignInRemovesItsLibrary() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         let manager = FileManager.default
         defer { try? manager.removeItem(at: root) }
         let current = session
+        let files: Set = ["index", "places", "a.html", "b.mp3", "b.time"]
         for account in [current.libraryID, UUID()] {
             let directory = root.appending(path: account.uuidString)
             try manager.createDirectory(at: directory, withIntermediateDirectories: true)
-            for file in ["index", "a.html", "b.mp3"] { try Data("private".utf8).write(to: directory.appending(path: file)) }
+            for file in files { try Data("private".utf8).write(to: directory.appending(path: file)) }
         }
         _ = try await LibraryFiles.restoreSession(root: root) { current }
         XCTAssertEqual(try manager.contentsOfDirectory(atPath: root.path), [current.libraryID.uuidString])
-        do {
-            _ = try await LibraryFiles.restoreSession(root: root) { throw KeepError.storage }
-            XCTFail("Expected Keychain error")
-        } catch KeepError.storage {}
+
+        // Started behind the lock screen, the Keychain can't be read. Every download stays.
+        for problem in [KeepError.locked, .storage] {
+            do {
+                _ = try await LibraryFiles.restoreSession(root: root) { throw problem }
+                XCTFail("Expected Keychain error")
+            } catch let error as KeepError { XCTAssertEqual(error, problem) }
+            let kept = try manager.contentsOfDirectory(atPath: root.appending(path: current.libraryID.uuidString).path)
+            XCTAssertEqual(Set(kept), files)
+        }
+
+        _ = try await LibraryFiles.restoreSession(root: root) { nil }
         XCTAssertEqual(try manager.contentsOfDirectory(atPath: root.path), [])
     }
 
