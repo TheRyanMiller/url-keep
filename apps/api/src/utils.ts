@@ -1,6 +1,6 @@
 import { hash, pbkdf2, randomBytes, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
-import { canonicalizeBookmarkUrl, videoIdentity, videoInfo } from "@url-keep/shared";
+import { canonicalizeBookmarkUrl, videoIdentity, videoInfo, xAddress } from "@url-keep/shared";
 import type { BookmarkRecord } from "./types";
 
 const derive = promisify(pbkdf2);
@@ -55,7 +55,8 @@ export function normalizePageUrl(input: string): string {
 
 export function normalizeUrl(input: string): string {
   const page = normalizePageUrl(input);
-  return videoIdentity(page) ?? page;
+  const x = xAddress(page);
+  return x ? "https://x.com/i/status/" + x.id : videoIdentity(page) ?? page;
 }
 
 export function deriveFallbackTitle(normalizedUrl: string): string {

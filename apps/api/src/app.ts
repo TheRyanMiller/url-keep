@@ -7,6 +7,7 @@ import { narration } from "./routes/narration";
 import { shares } from "./routes/shares";
 import { transfer } from "./routes/transfer";
 import { watch } from "./routes/watch";
+import { xRoutes } from "./routes/x";
 import { library } from "./routes/library";
 
 export function createApp() {
@@ -53,6 +54,7 @@ export function createApp() {
   app.route("/", shares);
   app.route("/", narration);
   app.route("/", watch);
+  app.route("/", xRoutes);
   app.route("/", library);
   return app;
 }

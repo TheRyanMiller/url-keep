@@ -1,3 +1,4 @@
+import { runOneX, maintainX } from "./x/worker";
 import { enrichVideo } from "./video-metadata";
 import { Store } from "./store";
 import { runBookmarkExtraction } from "./extraction";
@@ -61,6 +62,7 @@ async function maintenance(env: ServerContext, signal: AbortSignal) {
     ["DELETE FROM account_codes WHERE expires_at<=?", nowIso()],
     ["DELETE FROM access_tokens WHERE expires_at<=? OR revoked_at IS NOT NULL", nowIso()],
   ]);
+  maintainX(db, env.X_THREADS === "true");
   if (narrationEnabled(env)) {
     for (let i = 0; i < 5 && !signal.aborted; i++) if (!(await runOneNarrationCleanup(env))) break;
   }
@@ -90,10 +92,11 @@ export function startJobs(env: ServerContext) {
     };
   }
   const extraction = loop(() => runOneExtraction(env), 2000);
+  const threads = loop(() => runOneX(env, stop.signal), 1200);
   const metadata = loop(() => enrichVideo(env.DB, env.FETCH_PAGE ?? fetch, stop.signal), 1250);
   const cleanup = loop(() => maintenance(env, stop.signal), 60000);
   return async () => {
     stop.abort();
-    await Promise.all([extraction(), cleanup(), metadata()]);
+    await Promise.all([extraction(), cleanup(), metadata(), threads()]);
   };
 }

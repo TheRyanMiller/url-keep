@@ -20,6 +20,7 @@ export function settings(create = false) {
   const env = {
     PUBLIC_ORIGIN: process.env.PUBLIC_ORIGIN || "http://localhost:" + port,
     TOKEN_PEPPER: fresh ? makeOpaqueToken() : readFileSync(path, "utf8").trim(),
+    X_THREADS: process.env.X_THREADS,
     PUBLIC_SHARING: process.env.PUBLIC_SHARING,
     NARRATION_SERVICE_TOKEN: process.env.NARRATION_SERVICE_TOKEN,
     NARRATION_SERVICE_ORIGIN: process.env.NARRATION_SERVICE_ORIGIN,

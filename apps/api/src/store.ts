@@ -1,3 +1,5 @@
+import { xAddress } from "@url-keep/shared";
+import { xSaveStatement } from "./x/storage";
 import { AccountQueries } from "./account-queries";
 import { decodeCursor, encodeCursor } from "./utils";
 import type { Database, Statement } from "./database";
@@ -228,6 +230,14 @@ export class Store {
     );
     const row = lookup(normalizedUrl);
     if (row) return mapBookmark(row);
+    const address = xAddress(normalizedUrl);
+    if (address) {
+      const legacy = this.db.get<{ bookmark_id: string }>(
+        "SELECT bookmark_id FROM x_saves WHERE user_id=? AND post_id=? ORDER BY rowid LIMIT 1",
+        userId, address.id,
+      );
+      return legacy ? this.getBookmarkById(userId, legacy.bookmark_id) : null;
+    }
     // An existing phone share can be upgraded from a browser and vice versa.
     // Keep the saved address and prefer an exact match if both already exist.
     const story = /^(https:\/\/(?:www\.)?nytimes\.com\/\d{4}\/\d{2}\/\d{2}\/[^?#]+\.html)(\?smid=nytcore-ios-share)?$/.exec(normalizedUrl);
@@ -350,9 +360,11 @@ export class Store {
   ensureJob(bookmark: BookmarkRecord, force = false) {
     this.db.run(...this.jobStatement(bookmark, force));
   }
-  insertBookmark(bookmark: BookmarkRecord, enqueue = false) {
+  insertBookmark(bookmark: BookmarkRecord, enqueue = false, enableX = false) {
     const statements = [this.bookmarkStatement(bookmark)];
-    if (enqueue) statements.push(this.jobStatement(bookmark));
+    const x = xSaveStatement(bookmark, enableX);
+    if (x) statements.push(x);
+    else if (enqueue) statements.push(this.jobStatement(bookmark));
     const [result] = this.db.batch(statements);
     return result.changes > 0;
   }

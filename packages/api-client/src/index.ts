@@ -1,5 +1,8 @@
 import {
   instanceSchema,
+  xPreferenceSchema,
+  xThreadSchema,
+  type XThread,
   watchChangesSchema,
   watchResultSchema,
   type Checkpoint,
@@ -297,6 +300,22 @@ export class UrlKeepClient {
       cache: "no-store",
       schema: manifestResponseSchema,
     });
+  }
+
+  async xPreferences(enabled?: boolean, bookmark_id?: string): Promise<{ enabled: boolean }> {
+    return this.request("/x/preferences", {
+      ...(enabled === undefined ? {} : { method: "PUT" as const, body: { enabled, bookmark_id } }),
+      schema: xPreferenceSchema,
+    });
+  }
+
+  async refreshX(id: string): Promise<void> {
+    await this.request("/bookmarks/" + encodeURIComponent(id) + "/x/refresh", { method: "POST" });
+  }
+
+  async getXThread(id: string, version: string): Promise<XThread> {
+    return this.request("/bookmarks/" + encodeURIComponent(id) + "/x?version=" + encodeURIComponent(version),
+      { schema: xThreadSchema });
   }
 
   async getArticleBody(articleId: string, signal?: AbortSignal): Promise<string> {

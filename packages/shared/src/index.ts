@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { xSummarySchema } from "./x";
+export * from "./x";
 
 // Shared schemas also run inside a strict browser and extension CSP.
 z.config({ jitless: true });
@@ -23,7 +25,7 @@ export const instanceSchema = z.object({
   epoch: z.string().regex(/^[a-f0-9]{32}$/),
   protocol: z.literal(1),
   setup_required: z.boolean(),
-  capabilities: z.object({ narration: z.boolean(), public_sharing: z.boolean() }),
+  capabilities: z.object({ narration: z.boolean(), public_sharing: z.boolean(), x_threads: z.boolean().optional() }),
   limits: z.object({ capture_bytes: z.number().int().positive() }),
 });
 export type Instance = z.infer<typeof instanceSchema>;
@@ -65,6 +67,7 @@ export const bookmarkSchema = z.object({
   url: z.string().url(),
   normalized_url: z.string().url(),
   bucket: bookmarkBucketSchema,
+  x: xSummarySchema.optional(),
   video: z.object({
     provider: z.enum(["youtube", "vimeo", "loom", "file"]),
     id: z.string(),

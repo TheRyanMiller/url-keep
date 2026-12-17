@@ -3,6 +3,12 @@
 var ExtensionPreprocessingJS = {
   capture() {
     const page = { url: location.href, title: document.title.trim().slice(0, 300) };
+    // Never copy a signed-in timeline or an article composer to the server.
+    const address = new URL(page.url);
+    if (/^(?:(?:www|mobile|m)\.)?(x\.com|twitter\.com|fxtwitter\.com|fixupx\.com)$/i.test(address.hostname) &&
+        /^\/(?:[a-z0-9_]{1,15}\/(?:status|article)|i\/web\/status)\/\d+(?:\/|$)/i.test(address.pathname)) {
+      return page;
+    }
     try {
       // Work in a detached, inert document. Keep structured article metadata,
       // but omit app state, form values and editable drafts before transport.

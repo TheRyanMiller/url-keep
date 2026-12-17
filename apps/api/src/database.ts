@@ -1,3 +1,4 @@
+import { xAddress } from "@url-keep/shared";
 import { migrateVideos } from "./video-metadata";
 import { migrateCitationMetadata, migrateNarrationHints } from "./narration-text";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
@@ -44,6 +45,21 @@ export class Database {
           if (name === "0004_video.sql") migrateVideos(this);
           if (name === "0007_narration_link_hints.sql") migrateNarrationHints(this);
           if (name === "0010_citation_metadata.sql") migrateCitationMetadata(this);
+          if (name === "0011_x_threads.sql") {
+            const insert = db.prepare("INSERT INTO x_saves(bookmark_id,user_id,post_id,article_ref) VALUES(?,?,?,?)");
+            const saved = db.prepare(`SELECT id,user_id,url FROM bookmarks WHERE bucket='reading'
+              AND NOT EXISTS(SELECT 1 FROM article_content WHERE bookmark_id=bookmarks.id AND extraction_status='complete')`);
+            const accounts = new Set<string>();
+            for (const row of saved.iterate()) {
+              const address = xAddress(String(row.url));
+              if (!address) continue;
+              insert.run(row.id, row.user_id, address.id, address.article ? address.id : null);
+              accounts.add(String(row.user_id));
+              db.prepare("DELETE FROM extraction_jobs WHERE bookmark_id=?").run(row.id);
+            }
+            for (const user of accounts)
+              db.prepare("UPDATE offline_sync_state SET revision=revision+1 WHERE user_id=?").run(user);
+          }
           db.prepare("INSERT INTO migrations VALUES (?)").run(name);
         }
         if (db.prepare("PRAGMA foreign_key_check").get())

@@ -8,7 +8,7 @@ import {
   createClient,
   type Connection,
 } from "./settings";
-import { serverOrigin, type Instance } from "@url-keep/shared";
+import { serverOrigin, xAddress, type Instance } from "@url-keep/shared";
 
 const get = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const toggle = get<HTMLButtonElement>("settings-toggle");
@@ -111,7 +111,8 @@ async function savePage() {
     if (!session) throw new Error("Sign in again.");
     const sessionId = session.id;
     const client = await createStoredClient();
-    const meta = await metadata(id, url).catch(() => undefined);
+    const x = xAddress(url);
+    const meta = x ? undefined : await metadata(id, url).catch(() => undefined);
     const { item, outcome } = await client.saveBookmark({
       url,
       saved_via: "extension",
@@ -120,7 +121,9 @@ async function savePage() {
       site_name: meta?.site_name,
     });
     tab.bookmarkId = item.bookmark.id;
-    if (outcome === "link_saved") {
+    if (x) {
+      saved(item.bookmark.x?.enabled ? "✓ saved to X reader" : "✓ X link saved");
+    } else if (outcome === "link_saved") {
       saved(item.bookmark.bucket === "videos" ? "✓ video saved" : "✓ link saved");
     } else {
       await upload({

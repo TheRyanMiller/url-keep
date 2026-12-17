@@ -1,3 +1,4 @@
+import { xAddress } from "./x";
 import { isVideoPage } from "./video";
 import { z } from "zod";
 function tryParseAbsoluteUrl(input: string): URL | null {
@@ -126,7 +127,7 @@ export function classifyBookmarkUrl(input: string): BookmarkClassification {
     };
   }
 
-  if (isNonReaderReadingUrl(url)) {
+  if (xAddress(canonical) || isNonReaderReadingUrl(url)) {
     return {
       bucket: "reading",
       autoExtract: false,

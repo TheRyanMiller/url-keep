@@ -13,6 +13,7 @@ export type ServerContext = {
   DB: Database;
   PUBLIC_ORIGIN: string;
   PUBLIC_SHARING?: string;
+  X_THREADS?: string;
   FETCH_PAGE?: typeof fetch;
   SOURCE_IP?: string;
   TOKEN_PEPPER: string;

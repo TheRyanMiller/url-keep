@@ -1,3 +1,4 @@
+import { xSummary } from "../x/storage";
 import { saveBookmark } from "../save";
 import { Hono, type Context } from "hono";
 import { errorResponse, parseJsonBody, readTextBodyWithLimit, type AppEnv } from "../http";
@@ -75,7 +76,10 @@ function bookmarkMutationItem(
   content: ArticleContentRecord | null,
 ) {
   return {
-    bookmark: bookmarkToApi(bookmark, shareOrigin(c)),
+    bookmark: {
+      ...bookmarkToApi(bookmark, shareOrigin(c)),
+      x: xSummary(c.env.DB, bookmark, c.env.X_THREADS === "true"),
+    },
     article: articleMetadataToApi(content),
   };
 }
@@ -141,7 +145,7 @@ library.get("/bookmarks/by-url", (c) => {
     return errorResponse("not_found", "Bookmark not found", 404);
   }
 
-  return c.json({ item: bookmarkToApi(bookmark, shareOrigin(c)) });
+  return c.json({ item: bookmarkMutationItem(c, bookmark, null).bookmark });
 });
 
 library.post("/bookmarks", async (c) => {
@@ -149,7 +153,7 @@ library.post("/bookmarks", async (c) => {
   if (parsed instanceof Response) return parsed;
 
   const { user } = c.get("auth");
-  const result = saveBookmark(c.get("store"), user.id, parsed);
+  const result = saveBookmark(c.get("store"), user.id, parsed, c.env.X_THREADS === "true");
   if (result instanceof Response) return result;
   return bookmarkSaveResponse(c, result.bookmark, result.content, result.created ? 201 : 200);
 });

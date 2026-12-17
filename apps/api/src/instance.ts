@@ -17,11 +17,14 @@ export function configuration(env: Omit<ServerContext, "DB">) {
       throw new Error("Invalid narration address");
     serverOrigin(provider.origin);
   }
+  if (env.X_THREADS && !["true", "false"].includes(env.X_THREADS))
+    throw new Error("Invalid X_THREADS");
   if (env.PUBLIC_SHARING && !["true", "false"].includes(env.PUBLIC_SHARING))
     throw new Error("Invalid PUBLIC_SHARING");
   return {
     origin,
-    capabilities: { narration, public_sharing: env.PUBLIC_SHARING === "true" },
+    capabilities: { narration, public_sharing: env.PUBLIC_SHARING === "true",
+      ...(env.X_THREADS === "true" ? { x_threads: true } : {}) },
   };
 }
 

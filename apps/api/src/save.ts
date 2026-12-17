@@ -6,8 +6,9 @@ import {
   type CreateBookmarkRequest,
 } from "@url-keep/shared";
 import { normalizeUrl, validateHttpsImageUrl, makeId, nowIso, deriveFallbackTitle } from "./utils";
+import { queueX } from "./x/storage";
 import { errorResponse } from "./http";
-export function saveBookmark(store: Store, userId: string, parsed: CreateBookmarkRequest) {
+export function saveBookmark(store: Store, userId: string, parsed: CreateBookmarkRequest, enableX = false) {
   let normalizedUrl: string;
   let canonicalUrl: string;
   let imageUrl: string | null;
@@ -48,7 +49,7 @@ export function saveBookmark(store: Store, userId: string, parsed: CreateBookmar
       updatedAt: now,
     } as const;
 
-    if (store.insertBookmark(bookmark, classification.autoExtract))
+    if (store.insertBookmark(bookmark, classification.autoExtract, enableX))
       return {
         bookmark: {
           ...bookmark,
@@ -77,6 +78,8 @@ export function saveBookmark(store: Store, userId: string, parsed: CreateBookmar
     updatedAt: now,
   } as const;
   store.mergeBookmark(nextBookmark);
+  if (enableX && !classification.autoExtract && classification.bucket === "reading")
+    queueX(store.db, userId, existing.id);
   if (classification.autoExtract && existingContent?.extractionStatus !== "complete")
     store.ensureJob(nextBookmark);
   return {

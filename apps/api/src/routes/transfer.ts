@@ -5,6 +5,7 @@ import {
   canonicalizeBookmarkUrl,
   classifyBookmarkUrl,
   transferRecordSchema,
+  xAddress,
 } from "@url-keep/shared";
 import { parseJsonBody, errorResponse, type AppEnv } from "../http";
 import { normalizePageUrl, normalizeUrl, makeId } from "../utils";
@@ -12,6 +13,7 @@ import { sanitizeClientHtml } from "../sanitize";
 import { readingText } from "../footnotes";
 import { countWords, utf8ByteLength } from "../extraction";
 import { streamLibrary } from "../export";
+import { xSaveStatement } from "../x/storage";
 import { describeInstance } from "../instance";
 
 export const transfer = new Hono<AppEnv>();
@@ -63,7 +65,11 @@ transfer.post("/account/import", async (c) => {
     createdAt: record.created_at,
     updatedAt: record.updated_at,
   } as const;
+  if (!record.article && xAddress(record.url) && store.getBookmarkByNormalizedUrl(userId, normalizedUrl))
+    return c.json({ created: false });
   const queries = [store.bookmarkStatement(bookmark)];
+  const x = !record.article && xSaveStatement(bookmark, false);
+  if (x) queries.push(x);
   if (record.watch && bucket === "videos") {
     const { position, duration, watched } = record.watch;
     queries.push([
