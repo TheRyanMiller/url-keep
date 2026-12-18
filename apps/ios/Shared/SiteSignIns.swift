@@ -199,7 +199,11 @@ final class SiteSignIns {
         options.websiteDataStore = sites
         let page = WKWebView(frame: .zero, configuration: options)
         page.loadHTMLString("<!doctype html><title></title>", baseURL: base)
-        for _ in 0..<100 where page.isLoading { try? await Task.sleep(for: .milliseconds(20)) }
+        // On iOS 26 isLoading can turn false before WebKit commits the base URL.
+        // Wait for the intended page, then check the full origin inside it.
+        for _ in 0..<100 where page.isLoading || page.url?.host != base.host {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
         _ = try? await page.callAsyncJavaScript("""
             if (location.origin !== origin) return false;
             for (const [key, value] of Object.entries(values)) localStorage.setItem(key, value);

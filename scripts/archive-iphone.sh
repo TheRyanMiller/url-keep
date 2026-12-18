@@ -21,6 +21,6 @@ for key in CFBundleVersion CFBundleShortVersionString; do
 done
 for bundle in "$app" "$share"; do
   test -s "$bundle/url-keep-logo.png"
-  lipo -verify_arch arm64 "$bundle/$(read_key "$bundle" CFBundleExecutable)"
+  lipo "$bundle/$(read_key "$bundle" CFBundleExecutable)" -verify_arch arm64
 done
 echo "Verified unsigned iPhone archive and embedded Share extension"

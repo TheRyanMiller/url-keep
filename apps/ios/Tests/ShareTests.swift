@@ -281,9 +281,12 @@ extension ShareTests {
     // as each request reaches the server, before it answers.
     @MainActor
     private func share(_ page: SharedPage, _ answers: [String], outbox: Outbox, save: ShareSave? = nil,
-                       story: FixturePage.Story = .free, before: @escaping (Int) async throws -> Void = { _ in })
+                       story: FixturePage.Story = .free, waitForRequest: Bool = false,
+                       before: @escaping (Int) async throws -> Void = { _ in })
         async -> (save: ShareSave, requests: [URLRequest], kept: [Int], closed: Bool) {
         var requests = [URLRequest](), kept = [Int](), closed = false
+        // For a refusal before the sheet lands, let the link reach the mock before presentation.
+        let requested = waitForRequest ? expectation(description: "Link reaches the server") : nil
         let client = KeepClient(origin: session.origin) { request in
             // What the phone holds by the time each request leaves.
             kept.append(await outbox.items(for: self.session).count)
@@ -291,10 +294,12 @@ extension ShareTests {
             let body = answers[requests.count]
             requests.append(request)
             try await before(requests.count - 1)
+            if requests.count == 1 { requested?.fulfill() }
             let status = ["expired": 401, "refused": 400, "error": 500][body] ?? 200
             return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
         }
         let save = save ?? ShareSave()
+        if let requested { save.appeared = { await self.fulfillment(of: [requested], timeout: 10) } }
         save.browser = { _ in FixturePage { _ in story } }
         let onClose = save.close
         save.close = { saved in
@@ -354,7 +359,7 @@ extension ShareTests {
         XCTAssertNil(upgrades.get(URL(string: "http://127.0.0.1:9/story?id=2")!), "a query can select another article")
         upgrades.clear()
         // Only a link that could not be saved keeps the sheet, to say so. Nothing waits to send.
-        var run = await share(nowhere, ["expired"], outbox: outbox, story: .missing)
+        var run = await share(nowhere, ["expired"], outbox: outbox, story: .missing, waitForRequest: true)
         XCTAssertFalse(run.closed)
         XCTAssertFalse(run.save.kept)
         XCTAssertFalse(run.save.placed)
@@ -450,13 +455,9 @@ extension ShareTests {
         let outbox = Outbox(folder: .temporaryDirectory.appending(path: UUID().uuidString))
         defer { try? FileManager.default.removeItem(at: outbox.folder) }
         // A refusal while the sheet is up is said there, and nothing waits.
-        // Let the request reach the mock before presentation so it cannot race the animation.
         let early = ShareSave()
-        let requested = expectation(description: "Link reaches the server")
-        early.appeared = { await self.fulfillment(of: [requested], timeout: 10) }
-        var run = await share(shared, ["refused"], outbox: outbox, save: early) { _ in
+        var run = await share(shared, ["refused"], outbox: outbox, save: early, waitForRequest: true) { _ in
             XCTAssertFalse(early.placed)
-            requested.fulfill()
         }
         XCTAssertFalse(run.closed)
         XCTAssertFalse(run.save.placed, "a rejection must never trigger the success feedback")
@@ -946,7 +947,7 @@ extension ShareTests {
         let video = #"{"item":{"bookmark":{"id":"b","bucket":"videos"},"article":null},"outcome":"link_saved"}"#
         run = await share(shared, [video], outbox: outbox, story: .subscriber)
         XCTAssertTrue(upgrades.all().isEmpty)
-        run = await share(shared, ["{}"], outbox: outbox, story: .subscriber)
+        run = await share(shared, ["{}"], outbox: outbox, story: .subscriber, waitForRequest: true)
         XCTAssertFalse(run.save.kept)
         XCTAssertTrue(upgrades.all().isEmpty)
 
