@@ -6,16 +6,16 @@ struct SettingsView: View {
     let signOut: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.pageColors) private var colors
+    @AppStorage("compactList") private var compactList = false
     @State private var signingOut = false
     @State private var clearing = false
     @State private var forgetting = false
     @State private var forgotten = false
-    @AppStorage("readingStyle") private var style = ReadingStyle.standard
 
     // A section's label, with whatever needs explaining kept behind a tip.
     private func head(_ title: String, tip: String? = nil) -> some View {
         HStack(spacing: 2) {
-            Text(title).groupLabel(style, colors)
+            Text(title).groupLabel(colors)
             if let tip { InfoTip(tip) }
         }
     }
@@ -33,6 +33,11 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section {
+                Toggle(isOn: $compactList) {
+                    Text("Compact list").frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .onTapGesture { compactList.toggle() }
+                }.tint(colors.accent)
                 ReaderPreferences()
             } header: { head("Reading") }.card(colors)
             Section {
@@ -255,14 +260,14 @@ struct ReaderPreferences: View {
             Spacer()
             Text("\(size)").foregroundStyle(.secondary).monospacedDigit()
             HStack(spacing: 0) {
-                Button { size -= 1 } label: { Image(systemName: "minus").frame(width: 46, height: 34).contentShape(Rectangle()) }
+                Button { size -= 1 } label: { Image(systemName: "minus").frame(width: 46, height: 40).contentShape(Rectangle()) }
                     .disabled(size <= 15)
                 colors.strongLine.frame(width: 1, height: 16)
-                Button { size += 1 } label: { Image(systemName: "plus").frame(width: 46, height: 34).contentShape(Rectangle()) }
+                Button { size += 1 } label: { Image(systemName: "plus").frame(width: 46, height: 40).contentShape(Rectangle()) }
                     .disabled(size >= 28)
             }
             .font(.subheadline.weight(.medium)).buttonStyle(.borderless).tint(colors.ink)
-            .background(colors.sunken, in: RoundedRectangle(cornerRadius: max(style.radius - 4, 0)))
+            .background(colors.sunken, in: RoundedRectangle(cornerRadius: style.radius))
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Text size").accessibilityValue("\(size)")
@@ -362,6 +367,7 @@ private struct PalettePicker: View {
                 }
             }
             .padding(.vertical, 6)
+            .sensoryFeedback(.selection, trigger: selection)
             .accessibilityElement(children: .contain).accessibilityLabel("Palette")
         }
     }
@@ -377,7 +383,6 @@ private struct PalettePicker: View {
 
 struct EditView: View {
     @Environment(\.pageColors) private var colors
-    @AppStorage("readingStyle") private var style = ReadingStyle.standard
     let library: Library
     let entry: Entry?
     var initialURL: URL? = nil
@@ -389,6 +394,9 @@ struct EditView: View {
     @FocusState private var focused: Bool
 
     private var clean: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canSave: Bool {
+        !saving && clean.utf16.count <= 300 && (entry != nil ? !clean.isEmpty : page != nil)
+    }
     private var page: SharedPage? {
         let value = address.trimmingCharacters(in: .whitespacesAndNewlines)
         if value.contains(where: \.isWhitespace) {
@@ -406,10 +414,25 @@ struct EditView: View {
                     .card(colors)
             } else {
                 Section {
-                    TextField("https://example.com", text: $address)
-                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .focused($focused).tint(colors.accent)
-                } header: { Text("URL").groupLabel(style, colors) }.card(colors)
+                    HStack(spacing: 10) {
+                        Image(systemName: "link").foregroundStyle(colors.muted).accessibilityHidden(true)
+                        TextField("https://example.com", text: $address)
+                            .accessibilityLabel("URL")
+                            .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .focused($focused).tint(colors.accent)
+                            .submitLabel(.go)
+                            .onSubmit { if canSave { Task { await save() } } }
+                        if !address.isEmpty {
+                            Button { address = ""; focused = true } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(colors.faint)
+                                    .frame(width: 36, height: 36).contentShape(Rectangle())
+                            }.buttonStyle(.borderless).accessibilityLabel("Clear URL")
+                        }
+                    }
+                    if !address.isEmpty && page == nil && !focused {
+                        Text("Enter a valid web address.").font(.footnote).foregroundStyle(.red)
+                    }
+                } header: { Text("URL").groupLabel(colors) }.card(colors)
             }
             Section {
                 if entry != nil {
@@ -418,7 +441,7 @@ struct EditView: View {
                     TextField("Use the page title", text: $title, axis: .vertical).tint(colors.accent)
                 }
                 if clean.utf16.count > 300 { Text("Use 300 characters or fewer.").foregroundStyle(.red) }
-            } header: { Text(entry == nil ? "Title (optional)" : "Title").groupLabel(style, colors) }.card(colors)
+            } header: { Text(entry == nil ? "Title (optional)" : "Title").groupLabel(colors) }.card(colors)
             if let problem { Text(problem).foregroundStyle(.red).card(colors) }
         }
         .readingForm()
@@ -430,18 +453,23 @@ struct EditView: View {
         }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Button("Cancel") { dismiss() }.tint(colors.ink).disabled(saving)
+                Button { dismiss() } label: { Image(systemName: "xmark") }
+                    .accessibilityLabel("Cancel").tint(colors.ink).disabled(saving)
             }.flat()
             ToolbarItem(placement: .topBarTrailing) {
-                Button("Save") { Task { await save() } }.fontWeight(.semibold).tint(colors.accent)
-                    .disabled(saving || clean.utf16.count > 300 || (entry != nil ? clean.isEmpty : page == nil))
+                Button { Task { await save() } } label: {
+                    if saving { ProgressView() }
+                    else { Image(systemName: "checkmark.circle.fill").font(.title).symbolRenderingMode(.palette)
+                        .foregroundStyle(colors.onAccent, canSave ? colors.accent : colors.faint.opacity(0.4)) }
+                }
+                .keyboardShortcut(.defaultAction).accessibilityLabel("Save").disabled(!canSave)
             }.flat()
         }
         .interactiveDismissDisabled(saving)
     }
 
     private func save() async {
-        guard !saving else { return }
+        guard canSave else { return }
         saving = true
         defer { saving = false }
         do {

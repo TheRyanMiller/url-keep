@@ -14,7 +14,8 @@ enum ReadingStyle: String, CaseIterable {
         }
     }
 
-    var radius: CGFloat { self == .classic ? 0 : self == .press ? 2 : 12 }
+    var radius: CGFloat { self == .classic ? 8 : self == .press ? 4 : 14 }
+    var panelRadius: CGFloat { radius + 6 }
 
     func design(_ face: Typeface?) -> Font.Design { (face ?? typeface).design }
 }
@@ -58,8 +59,7 @@ enum Palette: String, CaseIterable {
 }
 
 /// One palette in one mode. Three surfaces, three strengths of text and one accent.
-/// The accent marks activity only: what is playing, progress, a play button, a link.
-/// A selection is drawn inverted instead, ink behind page-coloured text.
+/// The accent marks activity, selected tabs, links and the primary action.
 struct PageColors {
     /// Cards, sheets and the player sit on `raised`; fields and tiles sink into `sunken`.
     let page, raised, sunken: Color
@@ -89,9 +89,6 @@ struct PageColors {
 enum Keep {
     static let margin: CGFloat = 20
 
-    /// The interface's own face: mono in Classic, the system's elsewhere.
-    static func chrome(_ style: ReadingStyle) -> Font.Design { style == .classic ? .monospaced : .default }
-
     /// A saved item's title, in a list or a player.
     static func title(_ style: ReadingStyle, _ face: Typeface?) -> Font {
         switch style.design(face) {
@@ -101,19 +98,10 @@ enum Keep {
         }
     }
 
-    /// Sources, lengths, counts and times.
-    static func meta(_ style: ReadingStyle) -> Font {
-        (style == .classic ? Font.system(.caption, design: .monospaced)
-                           : .system(.footnote, design: .default, weight: .medium)).monospacedDigit()
-    }
-
-    /// A control's own words: a chip, a player's title, a button.
-    static func control(_ style: ReadingStyle, weight: Font.Weight = .semibold) -> Font {
-        .system(style == .classic ? .footnote : .subheadline, design: chrome(style), weight: weight)
-    }
-
-    /// The small capitals over a group.
-    static func label(_ style: ReadingStyle) -> Font { .system(.caption2, design: chrome(style), weight: .semibold) }
+    // Changes to the reading typeface should never reposition controls.
+    static let meta = Font.system(.footnote, weight: .medium).monospacedDigit()
+    static let control = Font.system(.subheadline, weight: .semibold)
+    static let label = Font.system(.caption, weight: .semibold)
 }
 
 /// The thin line between two things on a page.
@@ -129,8 +117,8 @@ struct Hairline: View {
 
 extension View {
     /// A group's label: small capitals in the quietest text.
-    func groupLabel(_ style: ReadingStyle, _ colors: PageColors) -> some View {
-        font(Keep.label(style)).textCase(.uppercase).tracking(1).foregroundStyle(colors.faint)
+    func groupLabel(_ colors: PageColors) -> some View {
+        font(Keep.label).textCase(.uppercase).tracking(1).foregroundStyle(colors.faint)
     }
 }
 

@@ -79,7 +79,7 @@ struct ReaderView<Actions: View>: View {
                             VStack(alignment: .leading, spacing: 16) {
                                 ForEach(citations) { note in
                                     HStack(alignment: .firstTextBaseline) {
-                                        Text((note.noteKey ?? "") + ".").font(Keep.meta(style)).foregroundStyle(colors.muted)
+                                        Text((note.noteKey ?? "") + ".").font(Keep.meta).foregroundStyle(colors.muted)
                                         render(note)
                                     }
                                 }
@@ -200,28 +200,41 @@ struct ReaderView<Actions: View>: View {
         .toolbar { DoneButton { selectedNote = nil } }
     }
 
+    @ViewBuilder private var readingDetails: some View {
+        if let article = entry.readable {
+            let time = entry.preview ? "Possible preview" : "\(entry.minutes) min read"
+            if let raw = article.published_date, let date = raw.prefix(10).isoDay {
+                Text("\(date.formatted(.dateTime.month(.abbreviated).day().year())) · \(time)")
+            } else {
+                Text(time)
+            }
+        }
+    }
+
     // Where it came from, what it is called, who wrote it, and the way to hear it.
     private var header: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Text(entry.domain).truncationMode(.middle)
-                if let article = entry.readable {
-                    if let raw = article.published_date, let date = raw.prefix(10).isoDay {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    Text(entry.domain)
+                    if entry.readable != nil {
                         Text("·").foregroundStyle(colors.faint).accessibilityHidden(true)
-                        Text(date, format: .dateTime.month(.abbreviated).day().year()).layoutPriority(1)
+                        readingDetails
                     }
-                    Text("·").foregroundStyle(colors.faint).accessibilityHidden(true)
-                    Text(entry.preview ? "Possible preview" : "\(entry.minutes) min read").layoutPriority(1)
+                }.fixedSize()
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(entry.domain).lineLimit(2).truncationMode(.middle)
+                    readingDetails
                 }
             }
-            .font(Keep.meta(style)).foregroundStyle(colors.muted).lineLimit(1)
+            .font(Keep.meta).foregroundStyle(colors.muted)
             Text(entry.title)
                 .font(.system(entry.preview ? .title2 : .title, design: style.design(typeface), weight: .bold))
                 .tracking(-0.5).foregroundStyle(colors.ink)
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 10)
             if let article = entry.readable {
                 if let author = article.author, !author.isEmpty {
-                    Text(author).font(.system(.subheadline, design: Keep.chrome(style), weight: .medium))
+                    Text(author).font(.system(.subheadline, weight: .medium))
                         .foregroundStyle(colors.ink).padding(.top, 12)
                 }
                 if library.fetching.contains(entry.id) { fetching.padding(.top, 12) }
@@ -298,7 +311,7 @@ struct ReaderView<Actions: View>: View {
                     ForEach(sample.remaining) { block in render(block) }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 14)
             }
-            .font(Keep.control(style, weight: .medium))
+            .font(Keep.control.weight(.medium))
         }
     }
 
@@ -427,7 +440,7 @@ struct ReaderBar<Middle: View, Actions: View>: View {
         }
         .overlay { middle }
         .tint(colors.ink)
-        .padding(.horizontal, 9).frame(height: 50)
+        .frame(maxWidth: 720).padding(.horizontal, 9).frame(maxWidth: .infinity, minHeight: 50)
         .background(colors.page.ignoresSafeArea(edges: .top))
         .background { SwipeBack().frame(width: 0, height: 0).accessibilityHidden(true) }
     }
@@ -627,7 +640,6 @@ private struct ListenStrip: View {
     let library: Library
     let entry: Entry
     @Environment(\.pageColors) private var colors
-    @AppStorage("readingStyle") private var style = ReadingStyle.standard
     @State private var confirm = false
     @State private var retry = false
     @State private var message: String?
@@ -653,7 +665,6 @@ private struct ListenStrip: View {
     }
 
     private var symbol: String {
-        if current { return library.player.playing ? "pause.fill" : "play.fill" }
         return pending ? "clock" : retry ? "arrow.clockwise" : "play.fill"
     }
 
@@ -673,16 +684,17 @@ private struct ListenStrip: View {
                     HStack(spacing: 11) {
                         ZStack {
                             if waiting { ProgressView().controlSize(.small).tint(colors.onAccent) }
+                            else if current { PlaySymbol(playing: player.playing).font(.system(size: 13, weight: .bold)) }
                             else { Image(systemName: symbol).font(.system(size: 13, weight: .bold)) }
                         }
-                        .foregroundStyle(colors.onAccent).frame(width: 32, height: 32)
-                        .background(colors.accent, in: style.button)
-                        Text(pending ? "Check audio" : retry ? "Retry narration" : "Listen")
-                            .font(Keep.control(style)).foregroundStyle(colors.ink)
+                        .foregroundStyle(colors.onAccent).frame(width: 34, height: 34)
+                        .background(colors.accent, in: Circle())
+                        Text(current ? (player.playing ? "Pause" : "Resume") : pending ? "Check audio" : retry ? "Retry narration" : "Listen")
+                            .font(Keep.control).foregroundStyle(colors.ink)
                         if let minutes = entry.narration?.minutes, !current {
-                            Text("\(minutes) min").font(Keep.meta(style)).foregroundStyle(colors.muted)
+                            Text("\(minutes) min").font(Keep.meta).foregroundStyle(colors.muted)
                         }
-                    }.frame(maxWidth: .infinity, minHeight: 54, alignment: .leading).contentShape(Rectangle())
+                    }.frame(maxWidth: .infinity, minHeight: 62, alignment: .leading).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).disabled(waiting)
                 .accessibilityLabel(current ? (player.playing ? "Pause" : "Play") : pending ? "Check audio" : retry ? "Retry narration" : "Listen")
@@ -700,17 +712,18 @@ private struct ListenStrip: View {
                     let left = Duration.seconds(max(0, player.duration - player.elapsed))
                     SoundBars(playing: player.playing, size: 12).tint(colors.accent)
                     Text("−\(left.formatted(.time(pattern: .minuteSecond)))")
-                        .font(Keep.meta(style)).foregroundStyle(colors.accent)
+                        .font(Keep.meta).foregroundStyle(colors.accent)
                         .accessibilityLabel("Time remaining")
                         .accessibilityValue(left.formatted(.units(allowed: [.minutes, .seconds], width: .wide)))
-                } else if entry.narration != nil, !downloaded {
-                    Image(systemName: "cloud").font(.footnote).foregroundStyle(colors.faint)
-                        .accessibilityLabel("Not downloaded")
+                } else if entry.narration != nil {
+                    Image(systemName: downloaded ? "checkmark.icloud" : "icloud.and.arrow.down")
+                        .font(.subheadline).foregroundStyle(colors.faint)
+                        .accessibilityLabel(downloaded ? "Available offline" : "Not downloaded")
                 }
             }
             Hairline()
             if let message {
-                Text(message).font(Keep.meta(style)).foregroundStyle(colors.muted).padding(.top, 10)
+                Text(message).font(Keep.meta).foregroundStyle(colors.muted).padding(.top, 10)
             }
         }
         .onChange(of: entry.narration?.id) { message = nil; retry = false }
@@ -742,11 +755,115 @@ private struct ListenStrip: View {
     }
 }
 
+/// The arrow is drawn around the same center as the number. Only the arrow turns.
+private struct SkipArrow: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.addArc(center: CGPoint(x: 12, y: 12), radius: 9,
+                    startAngle: .degrees(-45), endAngle: .degrees(270), clockwise: false)
+        path.addLine(to: CGPoint(x: 14, y: 3))
+        path.move(to: CGPoint(x: 11.5, y: 0.5))
+        path.addLine(to: CGPoint(x: 14, y: 3))
+        path.addLine(to: CGPoint(x: 11.5, y: 5.5))
+        return path.applying(CGAffineTransform(scaleX: rect.width / 24, y: rect.height / 24))
+    }
+}
+
+private struct SkipButton: View {
+    let player: Narration
+    let forward: Bool
+    let compact: Bool
+    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var turns = 0
+
+    var body: some View {
+        let direction = forward ? 1 : -1
+        let diameter: CGFloat = compact ? 24 : 26
+        let seconds = Int(Narration.skip)
+        TapButton {
+            turns += direction
+            player.seek(player.elapsed + Double(direction) * Narration.skip)
+        } label: {
+            ZStack {
+                SkipArrow()
+                    .stroke(style: StrokeStyle(lineWidth: diameter * 0.075, lineCap: .round, lineJoin: .round))
+                    .frame(width: diameter, height: diameter)
+                    .scaleEffect(x: CGFloat(direction), y: 1)
+                    .rotationEffect(.degrees(360 * Double(turns)))
+                    .animation(still ? nil : .timingCurve(0.3, 0, 0.18, 1, duration: 0.35), value: turns)
+                Text(String(seconds)).font(.system(size: 9, weight: .bold)).tracking(-0.2)
+            }
+            .frame(width: compact ? 44 : 48, height: 46).contentShape(Rectangle())
+        }
+        .accessibilityLabel(forward ? "Forward \(seconds) seconds" : "Back \(seconds) seconds")
+    }
+}
+
+private struct PlaySymbol: View {
+    let playing: Bool
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    var body: some View {
+        ZStack {
+            Image(systemName: "play.fill").offset(x: 1)
+                .opacity(playing ? 0 : 1).scaleEffect(playing ? 0.6 : 1)
+            Image(systemName: "pause.fill")
+                .opacity(playing ? 1 : 0).scaleEffect(playing ? 1 : 0.6)
+        }
+        .animation(still ? nil : .easeOut(duration: 0.16), value: playing)
+    }
+}
+
+/// Shared by the reader and the floating player over the library.
+struct PlaybackControls: View {
+    let player: Narration
+    var compact = false
+    @Environment(\.pageColors) private var colors
+
+    var body: some View {
+        let diameter: CGFloat = compact ? 38 : 46
+        HStack(spacing: compact ? 0 : 8) {
+            SkipButton(player: player, forward: false, compact: compact)
+            TapButton(weight: .medium) { player.toggle() } label: {
+                PlaySymbol(playing: player.playing)
+                    .font(.system(size: compact ? 15 : 18, weight: .bold)).foregroundStyle(colors.onAccent)
+                    .frame(width: diameter, height: diameter).background(colors.accent, in: Circle())
+                    .frame(width: 46, height: 46).contentShape(Rectangle())
+            }.accessibilityLabel(player.playing ? "Pause" : "Play")
+            SkipButton(player: player, forward: true, compact: compact)
+        }
+        .foregroundStyle(colors.ink)
+        .buttonStyle(.plain)
+    }
+}
+
+/// A common surface and safe-area inset for both players.
+struct PlayerPanel: ViewModifier {
+    @Environment(\.pageColors) private var colors
+    @Environment(\.colorScheme) private var scheme
+    @AppStorage("readingStyle") private var style = ReadingStyle.standard
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: style.panelRadius)
+        content
+            .frame(maxWidth: 740)
+            .background(colors.raised)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(colors.strongLine, lineWidth: 0.5))
+            .shadow(color: .black.opacity(scheme == .dark ? 0.32 : 0.12), radius: 14, y: 5)
+            .padding(.horizontal, 10).padding(.top, 16).padding(.bottom, 6)
+            .frame(maxWidth: .infinity)
+            .background {
+                LinearGradient(colors: [colors.page.opacity(0), colors.page], startPoint: .top, endPoint: .center)
+                    .ignoresSafeArea().allowsHitTesting(false)
+            }
+    }
+}
+
 // The full controls, docked under the article while its recording is in the player.
 private struct PlaybackView: View {
     let player: Narration
     @Environment(\.pageColors) private var colors
-    @AppStorage("readingStyle") private var style = ReadingStyle.standard
 
     var body: some View {
         VStack(spacing: 2) {
@@ -755,10 +872,18 @@ private struct PlaybackView: View {
             HStack(spacing: 0) {
                 Menu {
                     ForEach(Narration.rates, id: \.self) { rate in
-                        Button("\(rate.formatted())×") { player.rate = rate }
+                        Button {
+                            player.rate = rate
+                        } label: {
+                            if player.rate == rate {
+                                Label("\(rate.formatted())×", systemImage: "checkmark")
+                            } else {
+                                Text("\(rate.formatted())×")
+                            }
+                        }
                     }
                 } label: {
-                    Text("\(player.rate.formatted())×").font(Keep.control(style))
+                    Text("\(player.rate.formatted())×").font(Keep.control)
                         .lineLimit(1).minimumScaleFactor(0.75)
                         .frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
                 }
@@ -766,18 +891,7 @@ private struct PlaybackView: View {
                 .accessibilityValue("\(player.rate.formatted())×")
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .tint(colors.muted)
-                TapButton { player.seek(player.elapsed - Narration.skip) } label: {
-                    Image(systemName: "gobackward.15").frame(width: 48, height: 48).contentShape(Rectangle())
-                }.accessibilityLabel("Back 15 seconds").tint(colors.ink)
-                TapButton(weight: .medium) { player.toggle() } label: {
-                    Image(systemName: player.playing ? "pause.fill" : "play.fill")
-                        .font(.system(size: 18, weight: .bold)).foregroundStyle(colors.onAccent)
-                        .frame(width: 46, height: 46).background(colors.accent, in: style.button)
-                        .frame(width: 62, height: 48).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityLabel(player.playing ? "Pause" : "Play")
-                TapButton { player.seek(player.elapsed + Narration.skip) } label: {
-                    Image(systemName: "goforward.15").frame(width: 48, height: 48).contentShape(Rectangle())
-                }.accessibilityLabel("Forward 15 seconds").tint(colors.ink)
+                PlaybackControls(player: player)
                 Button { player.stop() } label: {
                     Image(systemName: "xmark").font(.system(size: 16, weight: .medium))
                         .frame(width: 44, height: 44, alignment: .trailing).contentShape(Rectangle())
@@ -785,9 +899,8 @@ private struct PlaybackView: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .tint(colors.faint)
             }.font(.system(size: 21, weight: .medium))
-        }.padding(.horizontal, Keep.margin).padding(.top, 8).padding(.bottom, 4)
-            .background(colors.raised.ignoresSafeArea(edges: .bottom))
-            .overlay(alignment: .top) { Hairline(strong: true) }
+        }.padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 10)
+            .modifier(PlayerPanel())
     }
 }
 
@@ -795,8 +908,8 @@ private struct PlaybackView: View {
 // A drag anywhere along the line moves the dot from where it is, so a touch never makes it jump.
 private struct Scrubber: View {
     let player: Narration
+    @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.pageColors) private var colors
-    @AppStorage("readingStyle") private var style = ReadingStyle.standard
     // Where the drag began and where it has reached, in seconds.
     @State private var from: Double?
     @State private var to: Double?
@@ -820,7 +933,10 @@ private struct Scrubber: View {
                     Capsule().fill(colors.accent).frame(width: Self.dot / 2 + travel * shown / length, height: 2)
                     // The ring is the player's own colour, so the line stops short of the dot.
                     Circle().fill(colors.accent).overlay(Circle().strokeBorder(colors.raised, lineWidth: 2))
-                        .frame(width: Self.dot, height: Self.dot).offset(x: travel * shown / length)
+                        .frame(width: Self.dot, height: Self.dot)
+                        .scaleEffect(held ? 1.35 : 1)
+                        .animation(still ? nil : .easeOut(duration: 0.14), value: held)
+                        .offset(x: travel * shown / length)
                 }
                 .frame(maxHeight: .infinity).contentShape(Rectangle())
                 .gesture(
@@ -835,10 +951,10 @@ private struct Scrubber: View {
                 )
             }
             // As tall as a finger needs, without making the player any taller.
-            .frame(height: 44).padding(.vertical, -7)
+            .frame(minWidth: 76).frame(height: 44).padding(.vertical, -7)
             Text(time(player.duration)).foregroundStyle(colors.muted)
         }
-        .font(Keep.meta(style))
+        .font(Keep.meta).lineLimit(1).minimumScaleFactor(0.6)
         .onChange(of: held) {
             if !held { settle() }
         }
@@ -862,7 +978,9 @@ private struct Scrubber: View {
     }
 
     private func time(_ seconds: Double) -> String {
-        String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60)
+        let whole = Int(seconds)
+        if whole >= 3600 { return String(format: "%d:%02d:%02d", whole / 3600, whole / 60 % 60, whole % 60) }
+        return String(format: "%d:%02d", whole / 60, whole % 60)
     }
 
     private func spoken(_ seconds: Double) -> String {

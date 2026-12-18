@@ -4,6 +4,8 @@ import UIKit
 private enum Shelf: String, CaseIterable {
     case all, reading, videos, x, downloaded
 
+    var label: String { self == .x ? "X posts and threads" : rawValue.capitalized }
+
     // The marks the web library uses for the same tabs.
     var symbol: String? {
         switch self {
@@ -48,16 +50,18 @@ struct LibraryView: View {
     @State private var confirmingShare: Entry?
     @State private var publishing: String?
     @FocusState private var focused: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.pageColors) private var colors
     @AppStorage("readingStyle") private var style = ReadingStyle.standard
-    @AppStorage("typeface") private var typeface: Typeface?
 
     var body: some View {
         NavigationStack(path: $path) {
             content
+                .frame(maxWidth: 860)
+                .frame(maxWidth: .infinity)
                 .background(colors.page.ignoresSafeArea())
                 .foregroundStyle(colors.ink, colors.muted)
                 .toolbar(.hidden, for: .navigationBar)
@@ -154,8 +158,6 @@ struct LibraryView: View {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let rows = search.isEmpty ? library.rows : results ?? library.rows
         let matches = rows.items
-        let xCount = rows.xCount
-        let videos = rows.videos
         let pendingEdits = !library.edits.isEmpty && library.unsent.isEmpty && library.syncProblem == nil
         let animateRemoval = !reduceMotion && library.edits.contains { $0.title == nil }
         // One extra match is enough to know whether scrolling should reveal another page.
@@ -174,59 +176,12 @@ struct LibraryView: View {
             }
         }
         return VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                Brand(width: 116)
-                Spacer(minLength: 0)
-                // A pending edit mustn't push the whole list down and back up during deletion.
-                if pendingEdits && showPendingEdits {
-                    Button { sheet = .waiting } label: { icon("clock.arrow.circlepath") }
-                        .accessibilityLabel("\(library.waiting) waiting to send")
-                }
-                Button { sheet = .add } label: { icon("plus") }
-                    .accessibilityLabel("Add link")
-                Button {
-                    searching.toggle()
-                    if !searching { query = "" }
-                    focused = searching
-                } label: { icon(searching ? "xmark" : "magnifyingglass") }
-                    .accessibilityLabel(searching ? "Close search" : "Search")
-                Button { sheet = .settings } label: { icon("gearshape") }
-                    .accessibilityLabel("Settings")
-            }
-            .tint(colors.ink)
-            .padding(.leading, Keep.margin).padding(.trailing, 9).frame(height: 50)
-            if searching {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(colors.faint).accessibilityHidden(true)
-                    TextField("Title, author, or URL", text: $query)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .focused($focused).submitLabel(.search)
-                    if !query.isEmpty {
-                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                            .tint(colors.faint).accessibilityLabel("Clear search")
-                    }
-                }
-                .font(.system(.callout, design: Keep.chrome(style)))
-                .padding(.horizontal, 12).frame(minHeight: 40)
-                .background(colors.sunken, in: RoundedRectangle(cornerRadius: style.radius))
-                .padding(.horizontal, Keep.margin).padding(.vertical, 4)
-            }
-            HStack(spacing: 6) {
-                ViewThatFits(in: .horizontal) {
-                    tabs(total: matches.count, videos: videos, x: xCount)
-                    tabs(total: matches.count, videos: videos, x: xCount, compact: true)
-                    ScrollView(.horizontal) {
-                        tabs(total: matches.count, videos: videos, x: xCount, compact: true)
-                    }.scrollIndicators(.hidden).fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-                chip(.downloaded, nil)
-            }
-            .padding(.horizontal, Keep.margin)
+            libraryHeader
+            filters(rows, searching: !search.isEmpty)
             if shelf == .videos, videoFilter != "All videos" || matches.contains(where: started) { videoChoices }
             if let error = library.videos.error {
                 Button { library.videos.error = nil } label: {
-                    Label(error, systemImage: "exclamationmark.circle").font(Keep.meta(style)).padding(12)
+                    Label(error, systemImage: "exclamationmark.circle").font(Keep.meta).padding(12)
                 }.tint(colors.muted)
             } else if let problem = library.syncProblem, library.snapshot != nil {
                 HStack {
@@ -237,11 +192,11 @@ struct LibraryView: View {
                     }
                     Spacer()
                     Button("Retry") { Task { await library.refresh(retryDownloads: true) } }.underline()
-                }.tint(colors.ink).banner(style, colors)
+                }.tint(colors.ink).banner(colors)
             } else if let notice = library.notice {
-                Text(notice).frame(maxWidth: .infinity).banner(style, colors)
+                Text(notice).frame(maxWidth: .infinity).banner(colors)
             } else if library.snapshot?.firstPage != nil, library.refreshing {
-                Text("Loading older saves…").frame(maxWidth: .infinity).banner(style, colors)
+                Text("Loading older saves…").frame(maxWidth: .infinity).banner(colors)
             } else if !library.unsent.isEmpty {
                 // A page held for a decision is marked, since it won't send on its own.
                 Button { sheet = .waiting } label: {
@@ -250,7 +205,7 @@ struct LibraryView: View {
                             Image(systemName: "exclamationmark.circle")
                         }
                         Text("\(library.waiting) waiting to send")
-                    }.frame(maxWidth: .infinity).banner(style, colors)
+                    }.frame(maxWidth: .infinity).banner(colors)
                 }.buttonStyle(.plain)
             }
             if library.snapshot == nil && library.entries.isEmpty && library.syncProblem == nil {
@@ -264,20 +219,32 @@ struct LibraryView: View {
                 List(Line.grouped(Array(shown.prefix(visibleCount)))) { line in
                     switch line {
                     case .group(let title, let first, _):
-                        Text(title).groupLabel(style, colors)
+                        Text(title).groupLabel(colors)
                             .accessibilityAddTraits(.isHeader)
                             .listRowBackground(colors.page).listRowSeparator(.hidden)
-                            .listRowInsets(EdgeInsets(top: first ? 12 : 22, leading: Keep.margin, bottom: 4, trailing: Keep.margin))
+                            .listRowInsets(EdgeInsets(top: first ? 18 : 26, leading: Keep.margin, bottom: 3, trailing: Keep.margin))
                     case .entry(let entry, let last):
-                        Button {
-                            if (entry.video && entry.bookmark.video == nil) ||
-                                (entry.x != nil && !library.capabilities.x_threads) { openURL(entry.bookmark.url) }
-                            else { path.append(entry.id) }
-                        } label: {
-                            LibraryRow(entry: entry, library: library, divider: !last)
+                        HStack(spacing: 2) {
+                            Button {
+                                if (entry.video && entry.bookmark.video == nil) ||
+                                    (entry.x != nil && !library.capabilities.x_threads) { openURL(entry.bookmark.url) }
+                                else { path.append(entry.id) }
+                            } label: {
+                                LibraryRow(entry: entry, library: library)
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu { menu(entry) }
+                            Menu { menu(entry) } label: {
+                                Image(systemName: "ellipsis").font(.system(size: 16, weight: .medium))
+                                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless).foregroundStyle(colors.faint)
+                            .accessibilityLabel("Options for \(entry.title)")
                         }
-                        .buttonStyle(.plain)
-                        .contextMenu { menu(entry) }
+                        .padding(.trailing, 12)
+                        .overlay(alignment: .bottom) {
+                            if !last { Hairline().padding(.trailing, Keep.margin) }
+                        }
                         .onAppear { if entry.id == end { visibleCount += 120 } }
                         .listRowBackground(colors.page).listRowSeparator(.hidden)
                         .listRowInsets(EdgeInsets(top: 0, leading: Keep.margin, bottom: 0, trailing: 0))
@@ -318,7 +285,58 @@ struct LibraryView: View {
         }
     }
 
-    private func icon(_ name: String) -> some View { BarIcon(name) }
+    private var libraryHeader: some View {
+        HStack(spacing: 2) {
+            if searching {
+                Button {
+                    focused = false
+                    query = ""
+                    searching = false
+                } label: { BarIcon("chevron.left") }
+                    .accessibilityLabel("Close search")
+                    .keyboardShortcut(.escape, modifiers: [])
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(colors.faint).accessibilityHidden(true)
+                    TextField("Search library", text: $query)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .focused($focused).submitLabel(.search)
+                        .onAppear { focused = true }
+                    if !query.isEmpty {
+                        Button { query = ""; focused = true } label: {
+                            Image(systemName: "xmark.circle.fill").frame(width: 38, height: 40).contentShape(Rectangle())
+                        }.tint(colors.faint).accessibilityLabel("Clear search")
+                    }
+                }
+                .font(.callout).padding(.leading, 12).frame(minHeight: 40)
+                .background(colors.sunken, in: RoundedRectangle(cornerRadius: style.radius))
+                .padding(.trailing, 6)
+            } else {
+                Brand(width: 116)
+                Spacer(minLength: 0)
+                if showPendingEdits {
+                    Button { sheet = .waiting } label: { BarIcon("clock.arrow.circlepath") }
+                        .accessibilityLabel("\(library.waiting) waiting to send")
+                }
+                Button { searching = true } label: { BarIcon("magnifyingglass") }
+                    .accessibilityLabel("Search")
+                    .keyboardShortcut("/", modifiers: [])
+                Button { sheet = .settings } label: { BarIcon("gearshape") }
+                    .accessibilityLabel("Settings")
+            }
+            Button { sheet = .add } label: {
+                Image(systemName: "plus").font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(colors.onAccent)
+                    .frame(width: 38, height: 38)
+                    .background(colors.accent, in: RoundedRectangle(cornerRadius: style.radius))
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Add link")
+            .keyboardShortcut("n", modifiers: .command)
+        }
+        .tint(colors.ink)
+        .padding(.leading, searching ? 6 : Keep.margin).padding(.trailing, Keep.margin - 3)
+        .frame(minHeight: 54)
+    }
 
     // A video that has been opened: only then is there anything to tell watched from unwatched.
     private func started(_ entry: Entry) -> Bool {
@@ -335,55 +353,100 @@ struct LibraryView: View {
                     let chosen = name == videoFilter
                     Button { videoFilter = name } label: {
                         Text(name == "All videos" ? "All" : name)
-                            .font(Keep.meta(style)).fontWeight(chosen ? .semibold : .medium).lineLimit(1)
-                            .padding(.horizontal, 13).frame(minHeight: 28)
-                            .foregroundStyle(chosen ? colors.ink : colors.muted)
-                            .background(chosen ? colors.sunken : .clear, in: RoundedRectangle(cornerRadius: style.radius))
-                            .frame(minHeight: 40).contentShape(Rectangle())
+                            .font(Keep.meta).fontWeight(chosen ? .semibold : .medium).lineLimit(1)
+                            .padding(.horizontal, 10).frame(minHeight: 34)
+                            .foregroundStyle(chosen ? colors.accent : colors.muted)
+                            .background(chosen ? colors.accent.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: style.radius))
+                            .frame(minHeight: 48).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(name).accessibilityAddTraits(chosen ? .isSelected : [])
                 }
             }
-            // The chosen one's fill lines up with the tabs' own.
             .padding(.horizontal, Keep.margin)
-        }.scrollIndicators(.hidden)
+        }.scrollIndicators(.hidden).sensoryFeedback(.selection, trigger: videoFilter)
     }
 
-    private func tabs(total: Int, videos: Int, x: Int, compact: Bool = false) -> some View {
-        HStack(spacing: compact ? 1 : 6) {
-            chip(.all, total, compact: compact)
-            chip(.reading, total - videos - x, compact: compact)
-            chip(.videos, videos, compact: compact)
-            chip(.x, x, compact: compact)
-        }.fixedSize()
+    private func filters(_ rows: LibraryRows, searching: Bool) -> some View {
+        let downloads = searching
+            ? rows.items.lazy.filter { library.downloaded($0) }.count
+            : library.downloadedArticles + library.threads.intersection(rows.threadCopies).count
+        let total = rows.items.count
+        let counts: [Shelf: Int] = [.all: total, .reading: total - rows.videos - rows.xCount,
+                                    .videos: rows.videos, .x: rows.xCount, .downloaded: downloads]
+        return Group {
+            if typeSize.isAccessibilitySize {
+                shelfMenu(counts)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    tabs(counts, labels: true)
+                    tabs(counts, labels: false)
+                    tabs(counts, labels: false, compact: true)
+                    shelfMenu(counts)
+                }
+            }
+        }
+        .overlay(alignment: .bottom) { Hairline() }
+        .padding(.horizontal, Keep.margin)
+        .sensoryFeedback(.selection, trigger: shelf)
     }
 
-    // A filter is chosen by turning it over: ink behind, the page's colour on top.
-    private func chip(_ tab: Shelf, _ count: Int?, compact: Bool = false) -> some View {
+    // When five tabs no longer fit, give the current filter room and name every option.
+    private func shelfMenu(_ counts: [Shelf: Int]) -> some View {
+        Menu {
+            Picker("Filter library", selection: $shelf) {
+                ForEach(Shelf.allCases, id: \.self) { tab in
+                    Text("\(tab.label) (\(counts[tab, default: 0]))").tag(tab)
+                }
+            }
+        } label: {
+            HStack {
+                Text(shelf.label)
+                Text(String(counts[shelf, default: 0])).font(Keep.meta)
+                Spacer()
+                Image(systemName: "chevron.up.chevron.down").font(.footnote)
+            }
+            .font(Keep.control).foregroundStyle(colors.accent)
+            .padding(.vertical, 8).frame(minHeight: 46).contentShape(Rectangle())
+        }.accessibilityHint("Filter library")
+    }
+
+    private func tabs(_ counts: [Shelf: Int], labels: Bool, compact: Bool = false) -> some View {
+        HStack(spacing: 0) {
+            ForEach(Shelf.allCases, id: \.self) { tab in
+                if tab != .all { Spacer(minLength: labels ? 24 : compact ? 4 : 6) }
+                chip(tab, counts[tab, default: 0], labels: labels, compact: compact)
+            }
+        }
+    }
+
+    private func chip(_ tab: Shelf, _ count: Int, labels: Bool, compact: Bool) -> some View {
         let chosen = tab == shelf
         return Button { shelf = tab } label: {
-            HStack(spacing: compact ? 4 : 7) {
+            HStack(spacing: compact ? 4 : 6) {
                 if tab == .x {
-                    XMark().frame(width: 13, height: 13)
+                    XMark().frame(width: 15, height: 15)
                 } else if let symbol = tab.symbol {
-                    Image(systemName: symbol).font(.system(size: 15, weight: .medium))
+                    Image(systemName: symbol).font(.body.weight(.medium))
+                    if labels { Text(tab.label) }
                 } else {
                     Text("All")
                 }
-                if let count {
-                    Text("\(count)").fontWeight(.regular).monospacedDigit()
-                        .foregroundStyle(chosen ? colors.page : colors.faint)
-                }
+                Text(compact ? count.formatted(.number.notation(.compactName)) : String(count))
+                    .font(Keep.meta)
             }
-            .font(Keep.control(style, weight: chosen ? .semibold : .medium)).lineLimit(1)
-            .padding(.horizontal, compact ? 7 : 13).frame(minWidth: 44, minHeight: 32)
-            .foregroundStyle(chosen ? colors.page : colors.muted)
-            .background(chosen ? colors.ink : .clear, in: RoundedRectangle(cornerRadius: style.radius * 1.4))
-            .frame(minHeight: 46).contentShape(Rectangle())
+            .font(Keep.control.weight(chosen ? .semibold : .medium)).lineLimit(1)
+            .foregroundStyle(chosen ? colors.accent : colors.muted)
+            .frame(minWidth: 44, minHeight: 46)
+            .padding(.horizontal, compact ? 0 : 3)
+            .fixedSize()
+            .overlay(alignment: .bottom) {
+                if chosen { Capsule().fill(colors.accent).frame(height: 2) }
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel((tab == .x ? "X posts, threads and articles" : tab.rawValue) + (count.map { ", \($0)" } ?? ""))
+        .accessibilityLabel(tab.label).accessibilityValue(String(count))
         .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 
@@ -394,12 +457,19 @@ struct LibraryView: View {
             } description: { Text(library.syncProblem ?? "Connect to your server to download your library.") }
             actions: { Button("Try again") { Task { await library.refresh(retryDownloads: true) } } }
         } else if shelf == .videos && videoFilter != "All videos" {
-            ContentUnavailableView("No matching videos", systemImage: "play.rectangle")
+            ContentUnavailableView {
+                Label("No matching videos", systemImage: "play.rectangle")
+            } actions: { Button("Show all videos") { videoFilter = "All videos" } }
         } else if !search.isEmpty {
-            ContentUnavailableView.search(text: search)
+            ContentUnavailableView {
+                Label("No results", systemImage: "magnifyingglass")
+            } actions: {
+                if shelf != .all { Button("Search all saves") { shelf = .all } }
+                else { Button("Clear search") { query = ""; focused = true } }
+            }
         } else if shelf == .downloaded {
             ContentUnavailableView("No downloads yet", systemImage: "checkmark.icloud",
-                                   description: Text("Open an article online or hold a save and choose Download."))
+                                   description: Text("Open an article online or choose Download from its menu."))
         } else if shelf == .x {
             ContentUnavailableView {
                 VStack(spacing: 18) {
@@ -413,9 +483,9 @@ struct LibraryView: View {
             }
         } else {
             ContentUnavailableView {
-                Label(shelf == .videos ? "No videos yet" : "Nothing saved yet",
+                Label(shelf == .videos ? "No videos yet" : shelf == .reading ? "No articles yet" : "Nothing saved yet",
                       systemImage: shelf == .videos ? "play.rectangle" : "bookmark")
-                    .font(.system(.headline, design: Keep.chrome(style)))
+                    .font(.system(.headline))
             } description: {
                 Text("In Safari, tap Share and choose URL Keep. Or add a link here.")
             } actions: {
@@ -484,50 +554,29 @@ struct LibraryView: View {
     // The player floats over the list, which fades out beneath it.
     private func miniPlayer(_ current: Entry) -> some View {
         let player = library.player
-        let shape = RoundedRectangle(cornerRadius: style.radius * 1.5)
-        // The four controls sit the same distance apart, so the skips read as one group with play.
-        return HStack(spacing: 0) {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 0))
+        return layout {
             Button { path = [current.id] } label: {
                 NowPlaying(entry: current, library: library)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain).padding(.trailing, 4)
-            skip("gobackward.15", "Back 15 seconds") { player.seek(player.elapsed - Narration.skip) }
-            TapButton(weight: .medium) { player.toggle() } label: {
-                Image(systemName: player.playing ? "pause.fill" : "play.fill")
-                    .font(.system(size: 15, weight: .bold)).foregroundStyle(colors.onAccent)
-                    .frame(width: 38, height: 38).background(colors.accent, in: style.button)
-                    .frame(width: 46, height: 46).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityLabel(player.playing ? "Pause" : "Play")
-            skip("goforward.15", "Forward 15 seconds") { player.seek(player.elapsed + Narration.skip) }
-            Button { player.stop() } label: {
-                Image(systemName: "xmark").font(.system(size: 14, weight: .medium))
-                    .frame(width: 42, height: 46).contentShape(Rectangle())
-            }.tint(colors.faint).accessibilityLabel("Close player")
+            HStack(spacing: 0) {
+                if typeSize.isAccessibilitySize { Color.clear.frame(width: 44, height: 1) }
+                PlaybackControls(player: player, compact: !typeSize.isAccessibilitySize)
+                Button { player.stop() } label: {
+                    Image(systemName: "xmark").font(.system(size: 15, weight: .medium))
+                        .frame(width: 44, height: 46).contentShape(Rectangle())
+                }.tint(colors.muted).accessibilityLabel("Close player")
+            }
         }
-        .padding(.leading, 10).frame(height: 60)
-        .background(colors.raised)
+        .padding(.leading, 10).padding(.trailing, 2).padding(.vertical, 9)
         .overlay(alignment: .bottomLeading) {
-            // How far the recording has come, along the bar's bottom edge.
             GeometryReader { bar in
                 let part = player.duration > 0 ? min(1, max(0, player.elapsed / player.duration)) : 0
                 colors.line.overlay(alignment: .leading) { colors.accent.frame(width: bar.size.width * part) }
-            }.frame(height: 2).accessibilityHidden(true)
+            }.frame(height: 3).accessibilityHidden(true)
         }
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(colors.strongLine, lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.3), radius: 16, y: 8)
-        .padding(.horizontal, 10).padding(.top, 28).padding(.bottom, 6)
-        .background {
-            LinearGradient(colors: [colors.page.opacity(0), colors.page], startPoint: .top, endPoint: .center)
-                .ignoresSafeArea().allowsHitTesting(false)
-        }
-    }
-
-    private func skip(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
-        TapButton(action: action) {
-            Image(systemName: symbol).font(.system(size: 19, weight: .medium))
-                .frame(width: 40, height: 46).contentShape(Rectangle())
-        }.tint(colors.ink).accessibilityLabel(label)
+        .modifier(PlayerPanel())
     }
 }
 
@@ -537,6 +586,8 @@ private struct NowPlaying: View {
     let entry: Entry
     let library: Library
     @State private var loaded: UIImage?
+    @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.pageColors) private var colors
     @AppStorage("readingStyle") private var style = ReadingStyle.standard
 
@@ -550,9 +601,9 @@ private struct NowPlaying: View {
     var body: some View {
         let player = library.player
         let remaining = Duration.seconds(max(0, player.duration - player.elapsed))
-        let shape = RoundedRectangle(cornerRadius: style.radius / 2)
+        let shape = RoundedRectangle(cornerRadius: style.radius)
         let picture = picture
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             ZStack {
                 colors.sunken
                 if let picture {
@@ -561,20 +612,20 @@ private struct NowPlaying: View {
                     SoundBars(playing: player.playing).tint(colors.accent)
                 }
             }
-            .frame(width: 40, height: 40).clipShape(shape)
+            .frame(width: 36, height: 36).clipShape(shape)
             .overlay { if picture != nil { shape.strokeBorder(colors.strongLine, lineWidth: 0.5) } }
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(entry.title).font(Keep.control(style)).foregroundStyle(colors.ink).lineLimit(1)
+                Text(entry.title).font(.system(.footnote, weight: .semibold)).foregroundStyle(colors.ink).lineLimit(typeSize.isAccessibilitySize ? 1 : 2)
                 HStack(spacing: 6) {
                     if picture != nil { SoundBars(playing: player.playing, size: 11).tint(colors.accent) }
                     Text("−\(remaining.formatted(.time(pattern: .minuteSecond)))")
                         .accessibilityLabel("Time remaining")
                         .accessibilityValue(remaining.formatted(.units(allowed: [.minutes, .seconds], width: .wide)))
-                }.font(Keep.meta(style)).foregroundStyle(colors.muted).lineLimit(1)
+                }.font(Keep.meta).foregroundStyle(colors.accent).lineLimit(1)
             }
         }
-        .animation(.easeOut(duration: 0.2), value: picture != nil)
+        .animation(still ? nil : .easeOut(duration: 0.2), value: picture != nil)
         .task(id: entry.picture) {
             loaded = nil
             guard let url = entry.picture, case .ready(let image) = await library.picture(url) else { return }
@@ -585,16 +636,11 @@ private struct NowPlaying: View {
 
 private extension View {
     // A line of status across the screen, under the filters.
-    func banner(_ style: ReadingStyle, _ colors: PageColors) -> some View {
-        font(Keep.meta(style)).foregroundStyle(colors.muted)
+    func banner(_ colors: PageColors) -> some View {
+        font(Keep.meta).foregroundStyle(colors.muted)
             .padding(.horizontal, Keep.margin).frame(minHeight: 44).frame(maxWidth: .infinity)
             .background(colors.sunken)
     }
-}
-
-extension ReadingStyle {
-    /// A filled button's outline: round in Calm, the style's own corner elsewhere.
-    var button: AnyShape { self == .calm ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: radius)) }
 }
 
 /// The list's rows in order: a heading wherever the day's group changes, then the items under it.
@@ -656,24 +702,22 @@ struct SoundBars: View {
             .frame(height: height)
         }
         .foregroundStyle(.tint)
-        .animation(.easeOut(duration: 0.2), value: moving)
+        .animation(still ? nil : .easeOut(duration: 0.2), value: moving)
         .onChange(of: moving, initial: true) { started = moving ? .now : nil }
         .accessibilityHidden(true)
     }
 }
 
-/// One saved item: where it came from over its title, with its picture beside them.
+/// Lead with the title, keeping source, duration and availability together.
 struct LibraryRow: View {
     let entry: Entry
     let library: Library
-    // The line beneath, which also shows how far in the reader or listener is.
-    var divider = true
     @Environment(\.pageColors) private var colors
-    @Environment(\.displayScale) private var displayScale
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @AppStorage("compactList") private var compact = false
     @AppStorage("readingStyle") private var style = ReadingStyle.standard
     @AppStorage("typeface") private var typeface: Typeface?
 
-    // What the line over the title says, and how the whole row is weighted.
     private struct Facts {
         enum Mark { case x, video }
         var mark: Mark?
@@ -703,7 +747,7 @@ struct LibraryRow: View {
             facts.words.append(x.label)
             if x.partial { facts.words.append("partial") }
             if entry.pending { facts.working = "Getting posts" }
-            if let id = x.copyID, !library.threads.contains(id) { facts.marks.append(("cloud", "Not downloaded")) }
+            if let id = x.copyID, library.threads.contains(id) { facts.marks.append(("checkmark.icloud", "Available offline")) }
         } else {
             facts.words = [entry.domain]
             if let article = entry.readable {
@@ -716,7 +760,7 @@ struct LibraryRow: View {
                     facts.words.append(fraction == 1 ? "Read" : fraction > 0 ? "\(minutes) min left" : "\(minutes) min")
                     if fraction < 1 { facts.progress = fraction }
                 }
-                if !library.downloaded(entry) { facts.marks.append(("cloud", "Not downloaded")) }
+                if library.downloaded(entry) { facts.marks.append(("checkmark.icloud", "Available offline")) }
                 if let audio = entry.narration, library.recordings.contains(audio.id) {
                     facts.marks.append(("headphones", "Audio downloaded"))
                 }
@@ -729,6 +773,7 @@ struct LibraryRow: View {
         if player.entry?.id == entry.id, player.duration > 0 {
             let left = max(1, Int(ceil((player.duration - player.elapsed) / 60)))
             facts.live = true
+            facts.marks.removeAll()
             facts.words = [player.playing ? "Playing" : "Paused", "\(left) min left"]
             facts.progress = min(1, max(0, player.elapsed / player.duration))
         }
@@ -737,29 +782,20 @@ struct LibraryRow: View {
 
     var body: some View {
         let facts = facts
-        let hairline = 1 / displayScale
-        HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 5) {
-                source(facts)
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: compact ? 3 : 5) {
                 Text(entry.title).font(Keep.title(style, typeface)).fontWeight(facts.done ? .medium : nil)
                     .tracking(-0.3).foregroundStyle(facts.done ? colors.muted : colors.ink)
-                    .lineLimit(3).multilineTextAlignment(.leading)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : (entry.x == nil ? 3 : 2) - (compact ? 1 : 0))
+                    .multilineTextAlignment(.leading)
+                source(facts)
             }.frame(maxWidth: .infinity, alignment: .leading)
-            if let url = entry.picture { RowPicture(url: url, library: library) }
+            if !compact, !typeSize.isAccessibilitySize, let url = entry.picture {
+                RowPicture(url: url, library: library)
+            }
         }
-        .padding(.top, 13).padding(.bottom, 14).padding(.trailing, Keep.margin)
+        .padding(.vertical, compact ? 10 : 15)
         .contentShape(Rectangle())
-        .overlay(alignment: .bottomLeading) {
-            // Progress always has a line to run along, even under a group's last row.
-            if divider || facts.progress > 0 {
-                colors.line.frame(height: hairline).padding(.trailing, divider ? 0 : Keep.margin)
-            }
-            if facts.progress > 0 {
-                GeometryReader { row in
-                    colors.accent.frame(width: max(2, (row.size.width - Keep.margin) * facts.progress))
-                }.frame(height: 2)
-            }
-        }
         .accessibilityElement(children: .combine)
         .task(id: entry.readable.flatMap { library.articles.contains($0.id) ? $0.id : nil }) {
             if entry.readable != nil, library.downloaded(entry) { await library.warm(entry) }
@@ -767,6 +803,17 @@ struct LibraryRow: View {
     }
 
     private func source(_ facts: Facts) -> some View {
+        let stack = typeSize.isAccessibilitySize && facts.words.count > 1
+        return VStack(alignment: .leading, spacing: 3) {
+            if stack { Text(facts.words[0]).lineLimit(2).truncationMode(.middle) }
+            details(facts, separateSource: stack)
+        }
+        .font(Keep.meta)
+        .foregroundStyle(facts.live ? colors.accent : facts.done ? colors.faint : colors.muted)
+        .tint(facts.live ? colors.accent : colors.faint)
+    }
+
+    private func details(_ facts: Facts, separateSource: Bool) -> some View {
         HStack(spacing: 6) {
             if facts.live {
                 SoundBars(playing: library.player.playing, size: 11)
@@ -775,8 +822,19 @@ struct LibraryRow: View {
             } else if facts.mark == .video {
                 Image(systemName: "play.square").accessibilityLabel("Video")
             }
-            ForEach(Array(facts.words.enumerated()), id: \.offset) { index, word in
-                if index > 0 { Text("·").foregroundStyle(facts.live ? colors.accent : colors.faint).accessibilityHidden(true) }
+            let start = separateSource ? 1 : 0
+            ForEach(start..<facts.words.count, id: \.self) { index in
+                let word = facts.words[index]
+                if index > start { Text("·").foregroundStyle(facts.live ? colors.accent : colors.faint).accessibilityHidden(true) }
+                if index == 1 && facts.progress > 0 {
+                    ZStack {
+                        Circle().stroke(colors.accent.opacity(0.2), lineWidth: 2)
+                        Circle().trim(from: 0, to: facts.progress).stroke(colors.accent, lineWidth: 2)
+                            .rotationEffect(.degrees(-90))
+                    }
+                    .frame(width: 11, height: 11)
+                    .accessibilityLabel(facts.progress.formatted(.percent.precision(.fractionLength(0))) + " complete")
+                }
                 // The first word is the source, which gives way when the line is short of room.
                 Text(word).truncationMode(index == 0 ? .middle : .tail).layoutPriority(index == 0 ? 0 : 1)
             }
@@ -785,9 +843,7 @@ struct LibraryRow: View {
                 Image(systemName: mark.symbol).foregroundStyle(colors.faint).accessibilityLabel(mark.label)
             }
         }
-        .font(Keep.meta(style)).lineLimit(1)
-        .foregroundStyle(facts.live ? colors.accent : facts.done ? colors.faint : colors.muted)
-        .tint(facts.live ? colors.accent : colors.faint)
+        .lineLimit(separateSource ? 2 : 1)
     }
 }
 
@@ -800,13 +856,13 @@ private struct RowPicture: View {
     @AppStorage("readingStyle") private var style = ReadingStyle.standard
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: style.radius / 2)
+        let shape = RoundedRectangle(cornerRadius: style.radius)
         Group {
             switch loaded ?? library.cachedPicture(url) {
             case .none: EmptyView()
-            case .waiting: colors.sunken.frame(width: 56, height: 56).clipShape(shape)
+            case .waiting: colors.sunken.frame(width: 64, height: 64).clipShape(shape)
             case .ready(let image):
-                colors.sunken.frame(width: 56, height: 56)
+                colors.sunken.frame(width: 64, height: 64)
                     .overlay { Image(uiImage: image).resizable().scaledToFill() }
                     .clipShape(shape)
                     .overlay(shape.strokeBorder(colors.strongLine, lineWidth: 0.5))

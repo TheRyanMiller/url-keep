@@ -124,7 +124,7 @@ struct XReaderView<Actions: View>: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 Text(entry.title).font(.title2.bold()).foregroundStyle(colors.ink)
-                if let handle = x?.handle { Text("@" + handle).font(.callout.monospaced()).foregroundStyle(.secondary) }
+                if let handle = x?.handle { Text("@" + handle).font(.callout).foregroundStyle(.secondary) }
                 if busy || (x?.copyID != nil && error == nil) {
                     ProgressView(busy ? "Getting the author’s posts…" : "Opening…")
                 } else {
@@ -300,19 +300,19 @@ private struct XDocument: View {
                     Text(single ? "Saved post" : entry.x?.label ?? "X")
                     if !single && entry.x?.partial == true { Text("· partial") }
                     if library.threads.contains(copy.version) {
-                        Image(systemName: "arrow.down.circle.fill").accessibilityLabel("Downloaded")
+                        Image(systemName: "checkmark.icloud").accessibilityLabel("Available offline")
                     }
                     Spacer()
                     if single {
                         Button("Show thread") { single = false; jump = entry.x?.post_id }
                     } else if ids.count > 1 {
-                        Button("\(ids.count) saves ↓") { outline = true }
+                        Button("\(ids.count) saves", systemImage: "bookmark.fill") { outline = true }
                     } else if copy.posts.count > 1, let i = copy.posts.firstIndex(where: { $0.id == entry.x?.post_id }) {
-                        Button("Saved at \(i + 1) ↓") { jump = entry.x?.post_id }
+                        Button("Saved at \(i + 1)", systemImage: "bookmark.fill") { jump = entry.x?.post_id }
                     } else if copy.hasOutline {
-                        Button("Contents ↓") { outline = true }
+                        Button("Contents", systemImage: "list.bullet") { outline = true }
                     }
-                }.font(.footnote.monospaced())
+                }.font(Keep.meta)
             } else if !copy.earlier, entry.x?.partial == true {
                 Text(copy.posts.first?.preview == true ? "Preview only" : "Partial thread")
             }
@@ -335,7 +335,7 @@ private struct XDocument: View {
                             go(item.id)
                         } label: {
                             HStack(alignment: .firstTextBaseline, spacing: 14) {
-                                Text(String(format: "%02d", item.index + 1)).font(.footnote.monospaced()).foregroundStyle(colors.muted)
+                                Text(String(format: "%02d", item.index + 1)).font(Keep.meta).foregroundStyle(colors.muted)
                                 Text(headline ?? item.post.parts.first?.text ?? "Post \(item.index + 1)").lineLimit(2)
                                 Spacer()
                                 if anchors.contains(item.post.id) {

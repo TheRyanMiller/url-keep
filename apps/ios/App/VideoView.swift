@@ -7,6 +7,7 @@ struct VideoView: View {
     let entry: Entry
     let video: Entry.Video
     @Environment(\.pageColors) private var colors
+    @Environment(\.accessibilityReduceMotion) private var still
     @AppStorage("typeface") private var typeface: Typeface?
     @AppStorage("readingStyle") private var style = ReadingStyle.standard
     @State private var failed = false
@@ -19,7 +20,7 @@ struct VideoView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Color.black.aspectRatio(16 / 9, contentMode: .fit).frame(minHeight: 200)
+                Color.black.aspectRatio(16 / 9, contentMode: .fit)
                     .overlay { player }.clipShape(RoundedRectangle(cornerRadius: style.radius))
                 VStack(alignment: .leading, spacing: 8) {
                     Text(entry.title).font(.system(.title3, design: style.design(typeface), weight: .bold)).tracking(-0.3)
@@ -34,10 +35,10 @@ struct VideoView: View {
                         }
                         if point.watched { Text("Watched") }
                         else if let time = point.remaining { Text(time) }
-                    }.font(Keep.meta(style)).foregroundStyle(colors.muted)
+                    }.font(Keep.meta).foregroundStyle(colors.muted)
                 }
                 if let error = videos.error { Text(error).font(.callout) }
-            }.padding(.horizontal, Keep.margin).padding(.vertical, 14)
+            }.frame(maxWidth: 840, alignment: .leading).padding(.horizontal, Keep.margin).padding(.vertical, 14)
         }
         .tint(colors.accent)
         .background(colors.page.ignoresSafeArea())
@@ -49,7 +50,12 @@ struct VideoView: View {
                     pausedByUser = true
                     pause += 1
                     videos.toggle(entry.id)
-                } label: { BarIcon(point.watched ? "checkmark.circle.fill" : "circle") }
+                } label: {
+                    BarIcon(point.watched ? "checkmark.circle.fill" : "checkmark.circle")
+                        .foregroundStyle(point.watched ? colors.accent : colors.ink)
+                        .symbolEffect(.bounce, options: .speed(1.6), value: !still && point.watched)
+                }
+                .sensoryFeedback(.selection, trigger: point.watched)
                 .accessibilityLabel(point.watched ? "Mark unwatched" : "Mark watched")
                 ShareLink(item: entry.bookmark.url) { BarIcon("square.and.arrow.up") }
                     .accessibilityLabel("Share")
@@ -71,7 +77,10 @@ struct VideoView: View {
         if library.disconnected {
             Label("Connect to play this video", systemImage: "wifi.slash").foregroundStyle(.white)
         } else if failed {
-            Link("Open original ↗", destination: entry.bookmark.url).foregroundStyle(.white)
+            Link(destination: entry.bookmark.url) {
+                Label("Open original", systemImage: "arrow.up.right.square")
+                    .font(Keep.control).foregroundStyle(.white).padding()
+            }
         } else if let start {
             if video.provider == "file" {
                 NativeMovie(url: entry.bookmark.url, start: start, pause: pause,

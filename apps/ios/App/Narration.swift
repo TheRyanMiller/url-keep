@@ -49,7 +49,7 @@ private final class Ending: NSObject, AVAudioPlayerDelegate {
 @MainActor @Observable
 final class Narration {
     static let rates: [Float] = [0.75, 1, 1.25, 1.5, 1.75, 2]
-    static let skip = 15.0
+    static let skip = 10.0
     // The recording left in the player, to offer again after the app has been closed.
     static var remembered: String? {
         get { UserDefaults.standard.string(forKey: "listening") }

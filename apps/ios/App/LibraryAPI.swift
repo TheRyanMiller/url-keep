@@ -42,7 +42,7 @@ struct Entry: Codable, Identifiable {
         let duration_ms: Int
 
         /// How long the recording runs, to the minute.
-        var minutes: Int { max(1, Int((Double(duration_ms) / 60_000).rounded())) }
+        var minutes: Int { max(1, Int(ceil(Double(duration_ms) / 60_000))) }
     }
 
     var bookmark: Bookmark

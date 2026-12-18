@@ -76,7 +76,7 @@ private struct SaveView: View {
             }
         }
         .background(colors.page.ignoresSafeArea())
-        .font(.callout.monospaced())
+        .font(.callout)
         .foregroundStyle(colors.ink, colors.muted)
         .accessibilityElement(children: .contain)
         .sensoryFeedback(.impact(weight: .light), trigger: share.placed) { _, placed in placed }
@@ -90,7 +90,7 @@ private struct SaveView: View {
         VStack(spacing: 10) {
             Mark(sliding: share.sliding, placed: share.placed)
                 .animation(.easeOut(duration: ShareSave.slip), value: share.sliding)
-            Text("Saved").font(.headline.monospaced())
+            Text("Saved").font(.headline)
                 .opacity(share.placed ? 1 : 0)
                 .accessibilityHidden(!share.placed)
         }
@@ -110,7 +110,11 @@ private struct SaveView: View {
             }
             Divider()
             if case .failed(let message) = share.stage {
-                Text(message).font(.callout.monospaced())
+                ViewThatFits(in: .vertical) {
+                    Text(message).fixedSize(horizontal: false, vertical: true)
+                    ScrollView { Text(message) }
+                }
+                .font(.callout).accessibilityAddTraits(.isStaticText)
             }
         }
         .padding(.horizontal, 22).padding(.bottom, 24).padding(.top, 10)
