@@ -4,8 +4,8 @@ import { expect, it } from "vitest";
 
 // The palette is written twice, in the web stylesheet and in the iPhone app.
 // Both must hold the same colours, and those colours must stay legible.
-const css = readFileSync(resolve("src/styles.css"), "utf8");
-const swift = readFileSync(resolve("../ios/Shared/Appearance.swift"), "utf8");
+const css = readFileSync(resolve(import.meta.dirname, "styles.css"), "utf8");
+const swift = readFileSync(resolve(import.meta.dirname, "../../ios/Shared/Appearance.swift"), "utf8");
 
 const palettes = ["graphite", "paper", "sage", "atlantic", "plum"];
 const roles = ["bg", "raised", "sunken", "fg", "muted", "faint", "accent"] as const;

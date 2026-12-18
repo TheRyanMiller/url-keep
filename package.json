@@ -8,7 +8,7 @@
   "scripts": {
     "build": "npm run build:app && npm run build:extension",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present",
+    "test": "vitest run",
     "dev:web": "npm run dev --workspace @url-keep/web",
     "dev:api": "npm run dev --workspace @url-keep/api",
     "build:web": "npm run build --workspace @url-keep/web",
@@ -30,7 +30,8 @@
     "@types/react-dom": "^19.0.4",
     "playwright": "^1.62.1",
     "tsx": "^4.23.13",
-    "typescript": "^5.8.2"
+    "typescript": "^5.8.2",
+    "vitest": "^5.1.2"
   },
   "engines": {
     "node": ">=26.14.0"

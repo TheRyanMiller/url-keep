@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
 // The script that index.html runs before the app, so the first paint is already themed.
-const boot = readFileSync(resolve("public/theme.js"), "utf8");
+const boot = readFileSync(resolve(import.meta.dirname, "../public/theme.js"), "utf8");
 const root = document.documentElement;
 const bars = () => [...document.querySelectorAll("meta")].map((bar) => bar.content);
 
@@ -47,7 +47,7 @@ it("gives a saved style its own typeface, as the app will, and leaves the palett
 });
 
 it("paints both browser bars with the selected palette in either mode before React starts", () => {
-  const css = readFileSync(resolve("src/styles.css"), "utf8");
+  const css = readFileSync(resolve(import.meta.dirname, "styles.css"), "utf8");
   for (const name of ["graphite", "paper", "sage", "atlantic", "plum"]) {
     const rule = css.split(`[data-palette="${name}"] {`)[1].split("}")[0];
     const colors = rule.match(/--bg: light-dark\((#\w+), (#\w+)\)/)!;
