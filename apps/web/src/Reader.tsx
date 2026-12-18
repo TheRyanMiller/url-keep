@@ -5,12 +5,11 @@ import {
   type ArticleFailureCode,
   type PublicShareArticle,
 } from "@url-keep/shared";
-import { ArrowLeft, ArrowUpRight, Ellipsis, Link2, Link2Off, Moon, Share2, Sun } from "lucide-react";
+import { ArrowUp, ArrowUpRight, Ellipsis, Link2, Link2Off, Moon, Share2, Sun } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { useLocation, useParams } from "react-router-dom";
 import { prepareReaderContent } from "./article-sanitize";
 import { Prose, ReaderNotes } from "./ReaderNotes";
-import { ReaderDockContext } from "./audio/dock";
 import type { OfflineArticle } from "./offline/db";
 import { PalettePicker } from "./PalettePicker";
 import { holdReadingPlace, useReadingPosition } from "./reading-position";
@@ -21,13 +20,15 @@ import { onDemand } from "./on-demand";
 import { useTheme } from "./theme";
 import { TypefacePicker } from "./TypefacePicker";
 import {
+  BackLink,
   BrandLogo,
   InfoTip,
   Segmented,
   estimateReadMinutes,
   formatError,
   getDomain,
-  moveMenuFocus,
+  useMenu,
+  usePopupPosition,
   useDismiss,
 } from "./ui";
 
@@ -36,14 +37,10 @@ const ArticleAudio = onDemand(() => import("./audio/ArticleAudio").then(m => m.A
 const READER_TEXT_SIZE_KEY = "url_keep_reader_text_size";
 type ReaderTextSize = "s" | "m" | "l";
 
-type ReaderLocationState = {
-  from?: string;
-};
-
 const READER_TEXT_SIZE_OPTIONS: Array<{ label: string; name: string; value: ReaderTextSize }> = [
-  { label: "S", name: "S text size", value: "s" },
-  { label: "M", name: "M text size", value: "m" },
-  { label: "L", name: "L text size", value: "l" },
+  { label: "A", name: "S text size", value: "s" },
+  { label: "A", name: "M text size", value: "m" },
+  { label: "A", name: "L text size", value: "l" },
 ];
 
 function readStoredReaderTextSize(): ReaderTextSize {
@@ -218,7 +215,6 @@ export function ReaderDocument({
   const { theme, setPreference } = useTheme();
   const [textSize, setTextSize] = useState<ReaderTextSize>(() => readStoredReaderTextSize());
   const [preferencesMenuOpen, setPreferencesMenuOpen] = useState(false);
-  const [dock, setDock] = useState<HTMLElement | null>(null);
   const preferencesControlRef = useRef<HTMLSpanElement | null>(null);
   const otherTheme = theme === "light" ? "dark" : "light";
 
@@ -226,7 +222,11 @@ export function ReaderDocument({
     writeStoredReaderTextSize(textSize);
   }, [textSize]);
 
-  useDismiss(preferencesMenuOpen, preferencesControlRef, () => setPreferencesMenuOpen(false));
+  useDismiss(preferencesMenuOpen, preferencesControlRef, (reason) => {
+    setPreferencesMenuOpen(false);
+    if (reason === "escape") preferencesControlRef.current?.querySelector("button")?.focus();
+  });
+  usePopupPosition(preferencesMenuOpen, preferencesControlRef);
 
   const content = useMemo(
     () => contentHtml ? prepareReaderContent(contentHtml, API_ORIGIN, preview, library) : null,
@@ -252,10 +252,10 @@ export function ReaderDocument({
   const photo = sample?.image || imageUrl;
 
   return (
-    <ReaderDockContext.Provider value={dock}>
+    <>
       <header className="page-header reader-page-header">
         <span className="reader-page-leading">{header}</span>
-        <span aria-label="Reader controls" className="reader-toolbar" role="toolbar">
+        <span aria-label="Reader controls" className="reader-toolbar" role="group">
           {shareAction ? (
             <button
               aria-label={shareAction.busy ? "Sharing article" : shareAction.label}
@@ -306,9 +306,9 @@ export function ReaderDocument({
                     type="button"
                   >
                     {theme === "light" ? (
-                      <Moon aria-hidden="true" size={15} strokeWidth={1.8} />
+                      <Moon aria-hidden="true" size={18} strokeWidth={1.8} />
                     ) : (
-                      <Sun aria-hidden="true" size={15} strokeWidth={1.8} />
+                      <Sun aria-hidden="true" size={18} strokeWidth={1.8} />
                     )}
                   </button>
                 </span>
@@ -340,7 +340,6 @@ export function ReaderDocument({
             </span>
           )}
         </span>
-        <div className="reader-dock" ref={setDock} />
         {readable && !preview ? <span aria-hidden="true" className="reader-progress" /> : null}
       </header>
       {temporary && (
@@ -408,18 +407,20 @@ export function ReaderDocument({
             <ReaderNotes html={html} notes={content!.notes} size={textSize} />
             <footer className="reader-footer">
               <button
-                className="text-action"
+                className="icon-button"
+                aria-label="Back to top"
+                title="Back to top"
                 onClick={() => {
                   const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
                   window.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
                 }}
                 type="button"
               >
-                back to top
+                <ArrowUp aria-hidden="true" size={19} />
               </button>
               {sourceAvailable ? (
                 <a className="text-action" href={sourceHref} rel="noopener noreferrer" target="_blank">
-                  read on web <ArrowUpRight aria-hidden="true" size={14} />
+                  Read on web <ArrowUpRight aria-hidden="true" size={14} />
                 </a>
               ) : null}
             </footer>
@@ -437,7 +438,7 @@ export function ReaderDocument({
           </div>
         )}
       </article>}
-    </ReaderDockContext.Provider>
+    </>
   );
 }
 
@@ -450,51 +451,25 @@ function ReaderActions({
   online: boolean;
   sharing: ReturnType<typeof useSharing>;
 }) {
-  const container = useRef<HTMLSpanElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
-  const [focusMenu, setFocusMenu] = useState(false);
-
-  useDismiss(open, container, (reason) => {
-    setOpen(false);
-    if (reason === "escape") trigger.current?.focus();
-  });
-
-  useEffect(() => {
-    if (open && focusMenu)
-      container.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-  }, [open, focusMenu]);
+  const menu = useMenu<HTMLSpanElement>();
 
   // The share button covers the original link when no reader view can be shared.
   const readerView = sharing.canShareReaderView(item);
   if (!readerView && !item.share_url) return null;
   return (
-    <span className="reader-actions" ref={container}>
+    <span className="reader-actions" ref={menu.container}>
       <button
-        aria-expanded={open}
-        aria-haspopup="menu"
+        {...menu.button}
         aria-label="More actions"
         className="icon-button"
         data-haptic="light"
-        onClick={(event) => {
-          // A click without pointer detail came from the keyboard.
-          setFocusMenu(event.detail === 0);
-          setOpen(!open);
-        }}
-        ref={trigger}
         title="More actions"
         type="button"
       >
         <Ellipsis aria-hidden="true" size={20} strokeWidth={1.75} />
       </button>
-      {open && (
-        <span
-          aria-label="article actions"
-          className="menu"
-          onClick={() => setOpen(false)}
-          onKeyDown={moveMenuFocus}
-          role="menu"
-        >
+      {menu.open && (
+        <span {...menu.panel} aria-label="article actions" className="menu">
           {readerView && (
             <button
               className="menu-item"
@@ -502,7 +477,7 @@ function ReaderActions({
               role="menuitem"
               type="button"
             >
-              <Link2 aria-hidden="true" /> share original link
+              <Link2 aria-hidden="true" /> Share original link
             </button>
           )}
           {item.share_url && (
@@ -513,7 +488,7 @@ function ReaderActions({
               role="menuitem"
               type="button"
             >
-              <Link2Off aria-hidden="true" /> stop sharing
+              <Link2Off aria-hidden="true" /> Stop sharing
             </button>
           )}
         </span>
@@ -531,8 +506,6 @@ function Reader({ id }: { id: string }) {
   const auth = useAuth();
   const offline = useOffline();
   const location = useLocation();
-  const navigate = useNavigate();
-  const state = (location.state as ReaderLocationState | null) ?? null;
   const [article, setArticle] = useState<(OfflineArticle & { temporary?: boolean }) | null>(null);
   const temporary = useRef<{ id: string; html: string } | null>(null);
   const [opening, setOpening] = useState<OfflineArticle["bookmark"] | null>(null);
@@ -618,30 +591,9 @@ function Reader({ id }: { id: string }) {
       : null;
   const readerView = shareable ? sharing.canShareReaderView(shareable) : false;
 
-  const back = (
-    <Link
-      aria-label="Back to reading list"
-      className="icon-button reader-back-link"
-      to={state?.from ?? "/"}
-      onClick={(event) => {
-        if (
-          state?.from &&
-          event.button === 0 &&
-          !event.metaKey &&
-          !event.ctrlKey &&
-          !event.shiftKey &&
-          !event.altKey
-        ) {
-          event.preventDefault();
-          navigate(-1);
-        }
-      }}
-    >
-      <ArrowLeft aria-hidden="true" size={20} strokeWidth={1.8} />
-    </Link>
-  );
+  const back = <BackLink label="Back to reading list" />;
   return (
-    <div aria-busy={loading} className="page reader-page">
+    <main aria-busy={loading} className="page reader-page">
       {(loading || error) && (
         <>
           <header className="page-header reader-page-header">{back}</header>
@@ -715,7 +667,7 @@ function Reader({ id }: { id: string }) {
           wordCount={article.word_count}
         />
       ) : null}
-    </div>
+    </main>
   );
 }
 
@@ -778,7 +730,7 @@ export function PublicSharePage() {
   };
 
   return (
-    <div aria-busy={loading} className="page reader-page">
+    <main aria-busy={loading} className="page reader-page">
       {(loading || error) && (
         <>
           <header className="page-header reader-page-header">
@@ -808,6 +760,6 @@ export function PublicSharePage() {
           wordCount={article.word_count}
         />
       ) : null}
-    </div>
+    </main>
   );
 }

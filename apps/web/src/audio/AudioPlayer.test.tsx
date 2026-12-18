@@ -93,10 +93,44 @@ describe("AudioPlayer", () => {
     expect(await screen.findByRole("button", { name: "Pause article audio" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Playback speed 1×" }));
-    fireEvent.click(screen.getByRole("button", { name: "1.5×" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "1.5×" }));
     expect(media.element?.playbackRate).toBe(1.5);
     expect(window.localStorage.getItem("url_keep_audio_rate")).toBe("1.5");
     expect(screen.getByRole("button", { name: "Playback speed 1.5×" })).toBeInTheDocument();
+  });
+
+  it("adds a full turn per skip in the direction of the seek, keeping the number upright", async () => {
+    render(<AudioPlayer />);
+    await playing();
+    const forward = screen.getByRole("button", { name: "Skip forward 10 seconds" });
+    const back = screen.getByRole("button", { name: "Skip back 10 seconds" });
+    fireEvent.click(forward);
+    fireEvent.click(forward);
+    fireEvent.click(back);
+    expect(media.time).toBe(10);
+    expect(forward.querySelector(".skip-arrow")).toHaveStyle({ transform: "rotate(720deg)" });
+    expect(back.querySelector(".skip-arrow")).toHaveStyle({ transform: "rotate(-360deg)" });
+    expect(back.querySelector(".skip-arrow")).not.toHaveTextContent("10");
+    expect(back).toHaveTextContent("10");
+  });
+
+  it("supports keyboard selection and returns focus to playback speed", async () => {
+    render(<AudioPlayer />);
+    await playing();
+    const button = screen.getByRole("button", { name: "Playback speed 1×" });
+    fireEvent.keyDown(button, { key: "ArrowDown" });
+    const choices = screen.getAllByRole("menuitemradio");
+    expect(choices[0]).toHaveFocus();
+    fireEvent.keyDown(choices[0]!, { key: "End" });
+    expect(choices.at(-1)).toHaveFocus();
+    fireEvent.keyDown(choices.at(-1)!, { key: "Escape" });
+    expect(button).toHaveFocus();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    fireEvent.click(button);
+    expect(screen.getByRole("menuitemradio", { checked: true })).toHaveFocus();
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "1.5×" }));
+    expect(button).toHaveFocus();
+    expect(media.element?.playbackRate).toBe(1.5);
   });
 
   it("previews a drag on the timeline and moves the recording when it ends", async () => {

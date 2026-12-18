@@ -1,9 +1,8 @@
-import { RotateCcw, RotateCw, X } from "lucide-react";
 import { useEffect, useState, type CSSProperties } from "react";
 import { Link, type Location } from "react-router-dom";
 import { useAuth, useOffline } from "../session";
 import { Bars } from "../ui";
-import { formatPlaybackTime, PlayButton } from "./AudioPlayer";
+import { ClosePlayer, formatPlaybackTime, Transport } from "./AudioPlayer";
 import {
   close,
   discard,
@@ -11,8 +10,6 @@ import {
   pause,
   restore,
   showPicture,
-  skip,
-  SKIP_SECONDS,
   trackIdentity,
   usePlayback,
   usePlaybackTime,
@@ -99,15 +96,9 @@ export function MiniPlayer({ location }: { location: Location }) {
     if (watching) pause();
   }, [watching]);
 
-  // Pages leave room so the bar never covers their last lines.
-  useEffect(() => {
-    document.documentElement.classList.toggle("has-mini-player", shown);
-    return () => document.documentElement.classList.remove("has-mini-player");
-  }, [shown]);
-
   if (!track || !shown) return null;
   return (
-    <div aria-label="Article audio" className="mini-player" role="group">
+    <div aria-label="Article audio" className="audio-dock mini-player" role="region">
       <div className="mini-player-bar">
         <span aria-hidden="true" className="mini-player-tile">
           {image?.loaded ? null : <Bars moving={playback.playing} />}
@@ -136,45 +127,8 @@ export function MiniPlayer({ location }: { location: Location }) {
             <Remaining duration={playback.duration} />
           </span>
         </span>
-        <span className="mini-player-transport">
-          <button
-            aria-label={`Skip back ${SKIP_SECONDS} seconds`}
-            className="icon-button article-audio-skip-button"
-            data-haptic="light"
-            disabled={playback.status !== "ready"}
-            onClick={() => skip(-SKIP_SECONDS)}
-            type="button"
-          >
-            <RotateCcw aria-hidden="true" size={21} strokeWidth={1.8} />
-            <span aria-hidden="true" className="article-audio-skip-label">
-              {SKIP_SECONDS}
-            </span>
-          </button>
-          <PlayButton playback={playback} />
-          <button
-            aria-label={`Skip forward ${SKIP_SECONDS} seconds`}
-            className="icon-button article-audio-skip-button"
-            data-haptic="light"
-            disabled={playback.status !== "ready"}
-            onClick={() => skip(SKIP_SECONDS)}
-            type="button"
-          >
-            <RotateCw aria-hidden="true" size={21} strokeWidth={1.8} />
-            <span aria-hidden="true" className="article-audio-skip-label">
-              {SKIP_SECONDS}
-            </span>
-          </button>
-        </span>
-        <button
-          aria-label="Close audio player"
-          className="icon-button"
-          data-haptic="light"
-          onClick={() => close()}
-          title="Close"
-          type="button"
-        >
-          <X aria-hidden="true" size={19} strokeWidth={1.75} />
-        </button>
+        <Transport playback={playback} />
+        <ClosePlayer />
         <Progress duration={playback.duration} />
       </div>
     </div>

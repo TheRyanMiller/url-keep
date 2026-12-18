@@ -1,15 +1,14 @@
 import type { UrlKeepClient } from "@url-keep/api-client";
 import type { ReadyNarrationSummary } from "@url-keep/shared";
-import { AudioLines, CircleArrowDown, CircleCheck, Play, RefreshCw, X } from "lucide-react";
-import { useContext, useEffect, useId, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { AudioLines, CircleArrowDown, CloudCheck, Play, RefreshCw } from "lucide-react";
+import { useEffect, useId, useState } from "react";
 import { Bars } from "../ui";
 import { AudioPlayer, SpeedControl } from "./AudioPlayer";
-import { ReaderDockContext } from "./dock";
 import { warmAudio } from "./offline-audio";
 import {
   close,
   listen,
+  toggle,
   trackIdentity,
   useDock,
   usePlayback,
@@ -18,33 +17,17 @@ import {
 } from "./playback";
 import { useArticleAudio, narrationIdentity, type AudioProps } from "./useArticleAudio";
 
+import "./player.css";
+
 export { MiniPlayer } from "./MiniPlayer";
 
-/** Docked under the reader header when there is one, inline otherwise. */
 function DockedPlayer({ id }: { id: string }) {
-  const dock = useContext(ReaderDockContext);
   useDock();
-  const player = <AudioPlayer id={id} />;
-  return dock ? createPortal(player, dock) : player;
-}
-
-/**
- * The way into an article's recording: one strip under the byline. Its leading control says
- * what a tap will do, and the word beside it stays put.
- */
-function ListenStrip({ lead, time, children }: { lead: ReactNode; time?: ReactNode; children?: ReactNode }) {
-  return (
-    <div className="listen-strip">
-      {lead}
-      <span className="listen-label">Listen</span>
-      {time ? <span className="listen-time">{time}</span> : null}
-      {children}
-    </div>
-  );
+  return <AudioPlayer id={id} />;
 }
 
 function minutes(seconds: number) {
-  return `${Math.max(1, Math.round(seconds / 60))} min`;
+  return `${Math.max(1, Math.ceil(seconds / 60))} min`;
 }
 
 function Remaining() {
@@ -98,59 +81,50 @@ function ReadyAudio({
   }, [failure, identity, onUnavailable]);
 
   if (!active && !online && saved === false) return null;
+  const playing = playback.playing || playback.starting;
+  const action = failure ? "Retry" : playing ? "Pause" : "Resume";
   return (
-    <ListenStrip
-      lead={
-        active ? (
-          <span aria-hidden="true" className="listen-tile">
-            <Bars moving={playback.playing} />
-          </span>
-        ) : (
+    <>
+      <div className="listen-strip">
+        <div className="listen-main">
           <button
-            aria-expanded={false}
-            aria-label="Listen to article audio"
-            aria-pressed={false}
-            className="listen-play"
+            aria-controls={active ? playerId : undefined}
+            aria-describedby={playerId + "-time"}
+            aria-label={active ? action + " narration" : "Listen to article audio"}
+            className="listen-action"
             data-haptic="light"
-            onClick={() => listen({ bookmarkId, narration: summary, title, artist: artist ?? null }, client)}
-            title="Listen"
+            onClick={() => {
+              if (active) toggle();
+              else listen({ bookmarkId, narration: summary, title, artist: artist ?? null }, client);
+            }}
             type="button"
           >
-            <Play aria-hidden="true" fill="currentColor" size={14} strokeWidth={1} />
+            <span className="listen-play" aria-hidden="true">
+              {failure ? <RefreshCw size={16} /> : active && playing ? (
+                <Bars moving={playback.playing} />
+              ) : (
+                <Play fill="currentColor" size={15} strokeWidth={1} />
+              )}
+            </span>
+            {active ? action : "Listen"}
           </button>
-        )
-      }
-      time={active ? <Remaining /> : minutes(summary.duration_ms / 1000)}
-    >
-      <span className="listen-side">
-        {active ? null : <SpeedControl rate={playback.rate} />}
+          <span className="listen-time" id={playerId + "-time"}>
+            {active ? <Remaining /> : minutes(summary.duration_ms / 1000)}
+          </span>
+        </div>
         {saved ? (
           <span className="listen-saved" title="Saved on this device">
-            <CircleCheck aria-label="Saved on this device" role="img" size={18} strokeWidth={1.75} />
+            <CloudCheck aria-label="Saved on this device" role="img" size={17} />
           </span>
         ) : saved === null && online ? (
           <span className="listen-saved shown-if-slow" title="Saving to this device">
-            <CircleArrowDown aria-label="Saving to this device" role="img" size={18} strokeWidth={1.75} />
+            <CircleArrowDown aria-label="Saving to this device" role="img" size={17} />
           </span>
         ) : null}
-        {active ? (
-          <button
-            aria-controls={playerId}
-            aria-expanded
-            aria-label="Close audio player"
-            aria-pressed
-            className="icon-button"
-            data-haptic="light"
-            onClick={() => close()}
-            title="Close audio player"
-            type="button"
-          >
-            <X aria-hidden="true" size={19} strokeWidth={1.75} />
-          </button>
-        ) : null}
-      </span>
-      {active ? <DockedPlayer id={playerId} /> : null}
-    </ListenStrip>
+        {!active && <SpeedControl rate={playback.rate} />}
+      </div>
+      {active && <DockedPlayer id={playerId} />}
+    </>
   );
 }
 
@@ -172,98 +146,37 @@ export function ArticleAudio(props: AudioProps) {
     );
   }
 
-  if (view.kind === "pending" || view.kind === "checking") {
-    if (!online) return null;
-    return (
-      <ListenStrip
-        lead={
-          <button
-            aria-busy="true"
-            aria-label={view.kind === "pending" ? "Preparing article audio" : "Checking article audio"}
-            className="listen-play is-quiet"
-            disabled
-            type="button"
-          >
-            <span aria-hidden="true" className="spinner" />
-          </button>
-        }
-      >
-        <span className="article-audio-label" role="status">
-          {view.kind === "pending" ? "Preparing audio…" : "Checking audio…"}
-        </span>
-      </ListenStrip>
-    );
+  if (view.kind === "generation-failed" && (!view.retryable || !online)) {
+    return <p className="listen-message muted" role="status">{view.message}</p>;
   }
-
-  if (view.kind === "check-failed") {
-    if (!online) return null;
-    return (
-      <ListenStrip
-        lead={
-          <button
-            aria-label="Retry checking article audio"
-            className="listen-play is-quiet"
-            onClick={() => startStatusWork()}
-            title="Retry checking article audio"
-            type="button"
-          >
-            <RefreshCw aria-hidden="true" size={15} strokeWidth={1.8} />
-          </button>
-        }
-      >
-        <span className="article-audio-label" role="status">
-          Retry checking
-        </span>
-      </ListenStrip>
-    );
-  }
-
-  if (view.kind === "generation-failed") {
-    // Nothing to offer: say why once, and leave the article to itself.
-    if (!view.retryable || !online)
-      return (
-        <span>
-          <span className="article-audio-label" role="status" title={view.message}>
-            {view.message}
-          </span>
-        </span>
-      );
-    return (
-      <ListenStrip
-        lead={
-          <button
-            aria-label="Retry generating article audio"
-            className="listen-play is-quiet"
-            onClick={() => void requestNarration(view.retryMode === "retry")}
-            title="Retry generating audio"
-            type="button"
-          >
-            <RefreshCw aria-hidden="true" size={15} strokeWidth={1.8} />
-          </button>
-        }
-      >
-        <span className="article-audio-label" role="status" title={view.message}>
-          Retry generating audio
-        </span>
-      </ListenStrip>
-    );
-  }
-
   if (!online) return null;
+  if (view.kind === "pending" || view.kind === "checking") {
+    return (
+      <div className="listen-strip" role="status">
+        <span className="listen-play is-quiet" aria-hidden="true"><span className="spinner" /></span>
+        {view.kind === "pending" ? "Preparing audio…" : "Checking audio…"}
+      </div>
+    );
+  }
+
+  const checking = view.kind === "check-failed";
+  const retry = view.kind === "generation-failed";
+  const Icon = checking || retry ? RefreshCw : AudioLines;
   return (
-    <ListenStrip
-      lead={
-        <button
-          aria-label="Generate article audio"
-          className="listen-play is-quiet"
-          data-haptic="light"
-          onClick={() => void requestNarration(false)}
-          title="Generate audio"
-          type="button"
-        >
-          <AudioLines aria-hidden="true" size={16} strokeWidth={1.8} />
-        </button>
-      }
-    />
+    <div className="listen-strip">
+      <button
+        aria-label={checking ? "Retry checking article audio" : retry ? "Retry generating article audio" : "Generate article audio"}
+        className="listen-action"
+        data-haptic="light"
+        onClick={() => {
+          if (checking) startStatusWork();
+          else void requestNarration(retry && view.retryMode === "retry");
+        }}
+        type="button"
+      >
+        <span className="listen-play is-quiet" aria-hidden="true"><Icon size={18} /></span>
+        {checking ? "Retry checking" : retry ? "Retry generating audio" : "Generate audio"}
+      </button>
+    </div>
   );
 }

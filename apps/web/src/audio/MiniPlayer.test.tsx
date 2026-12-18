@@ -89,22 +89,25 @@ afterEach(() => {
 describe("MiniPlayer", () => {
   it("stays out of the way until something is playing, then leads back to the article", async () => {
     renderMini();
-    expect(screen.queryByRole("group", { name: "Article audio" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Article audio" })).not.toBeInTheDocument();
 
     await start();
-    expect(screen.getByRole("group", { name: "Article audio" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Article audio" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Open Example Article" })).toHaveAttribute("href", "/read/bookmark-1");
-    expect(document.documentElement).toHaveClass("has-mini-player");
 
     fireEvent.click(screen.getByRole("button", { name: "Pause article audio" }));
     expect(getPlayback().playing).toBe(false);
     act(() => media.advance(30));
     expect(screen.getByRole("timer", { name: "Time remaining" })).toHaveTextContent("−1:30");
+    fireEvent.click(screen.getByRole("button", { name: "Skip forward 10 seconds" }));
+    expect(media.time).toBe(40);
+    fireEvent.click(screen.getByRole("button", { name: "Skip back 10 seconds" }));
+    expect(media.time).toBe(30);
+    expect(getPlayback().playing).toBe(false);
 
     fireEvent.click(screen.getByRole("button", { name: "Close audio player" }));
     expect(getPlayback().track).toBeNull();
-    expect(screen.queryByRole("group", { name: "Article audio" })).not.toBeInTheDocument();
-    expect(document.documentElement).not.toHaveClass("has-mini-player");
+    expect(screen.queryByRole("region", { name: "Article audio" })).not.toBeInTheDocument();
   });
 
   it("shows the article's picture, and the bars alone when there is none or it fails", async () => {
@@ -137,8 +140,7 @@ describe("MiniPlayer", () => {
     renderMini("/read/bookmark-1", true);
     await start();
     expect(screen.getByRole("group", { name: "Article audio player" })).toBeInTheDocument();
-    expect(screen.queryByRole("group", { name: "Article audio" })).not.toBeInTheDocument();
-    expect(document.documentElement).not.toHaveClass("has-mini-player");
+    expect(screen.queryByRole("region", { name: "Article audio" })).not.toBeInTheDocument();
   });
 
   it("stops when the save is deleted or its article is replaced", async () => {

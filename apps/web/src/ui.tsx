@@ -1,6 +1,6 @@
 import { ApiError } from "@url-keep/api-client";
 import { ArrowLeft, Info, Plus, RefreshCw, Settings, X } from "lucide-react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   useEffect,
   useId,
@@ -9,6 +9,7 @@ import {
   useState,
   type InputHTMLAttributes,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -150,6 +151,30 @@ export function PageHeader({ back, actions }: { back?: boolean; actions?: ReactN
   );
 }
 
+/** Back restores the actual list entry, including its filters, loaded pages and scroll position.
+ * A direct visit, or opening the link in another tab, has a useful destination too. */
+export function BackLink({ fallback = "/", label = "Back to library" }: { fallback?: string; label?: string }) {
+  const { state } = useLocation();
+  const navigate = useNavigate();
+  const from = (state as { from?: string } | null)?.from;
+  return (
+    <Link
+      aria-label={label}
+      className="icon-button reader-back-link"
+      onClick={(event) => {
+        if (from && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) {
+          event.preventDefault();
+          navigate(-1);
+        }
+      }}
+      title={label}
+      to={from || fallback}
+    >
+      <ArrowLeft aria-hidden="true" size={21} strokeWidth={1.85} />
+    </Link>
+  );
+}
+
 const shortDay = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
 const fullDay = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
 const monthName = new Intl.DateTimeFormat("en-US", { month: "long" });
@@ -218,6 +243,99 @@ export function useDismiss(
   }, [open, container]);
 }
 
+/** Anchor a popup to its control and keep it between the toolbar and the player. */
+export function usePopupPosition(open: boolean, control: RefObject<HTMLElement | null>) {
+  useLayoutEffect(() => {
+    if (!open) return;
+    const anchor = control.current;
+    const panel = anchor?.querySelector<HTMLElement>(".menu, .reader-preferences-menu");
+    if (!anchor || !panel) return;
+
+    function position() {
+      if (!anchor || !panel) return;
+      const parent = panel.offsetParent;
+      if (!parent) return;
+      const rect = anchor.getBoundingClientRect();
+      const bounds = parent.getBoundingClientRect();
+      const header = document.querySelector(".page-header");
+      const player = document.querySelector(".audio-dock");
+      const onPlayer = player?.contains(anchor);
+      const top = header && !header.contains(anchor) ? header.getBoundingClientRect().bottom : 0;
+      const bottom = player && !onPlayer ? player.getBoundingClientRect().top : window.innerHeight;
+      const edge = player && onPlayer ? player.getBoundingClientRect().top : rect.top;
+      const below = bottom - rect.bottom - 16;
+      const above = edge - top - 16;
+      const flip = onPlayer || (below < panel.scrollHeight + 2 && above > below);
+
+      panel.dataset.side = flip ? "top" : "bottom";
+      panel.style.maxHeight = Math.max(48, flip ? above : below) + "px";
+      panel.style.top = flip ? "auto" : rect.bottom - bounds.top + 6 + "px";
+      panel.style.bottom = flip ? bounds.bottom - edge + 6 + "px" : "auto";
+      const right = Math.min(rect.right, document.documentElement.clientWidth - 6);
+      panel.style.left = Math.max(12, right - panel.offsetWidth) - bounds.left + "px";
+    }
+    position();
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", position, { passive: true });
+    return () => {
+      window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", position);
+    };
+  }, [open, control]);
+}
+
+/** Identical mouse, touch and keyboard behavior for actions and playback speed. */
+export function useMenu<Container extends HTMLElement>() {
+  const container = useRef<Container>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const focus = useRef<"first" | "last" | "current">("current");
+  const id = useId();
+
+  function close() {
+    setOpen(false);
+    trigger.current?.focus({ preventScroll: true });
+  }
+
+  useDismiss(open, container, reason => reason === "escape" ? close() : setOpen(false));
+  usePopupPosition(open, container);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const items = container.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled)');
+    if (!items?.length) return;
+    const checked = focus.current === "current"
+      ? container.current?.querySelector<HTMLElement>('[aria-checked="true"]:not(:disabled)')
+      : null;
+    (checked ?? items[focus.current === "last" ? items.length - 1 : 0])?.focus();
+  }, [open]);
+
+  const button = {
+    ref: trigger,
+    "aria-expanded": open,
+    "aria-controls": open ? id : undefined,
+    "aria-haspopup": "menu" as const,
+    onClick() {
+      focus.current = "current";
+      setOpen(!open);
+    },
+    onKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
+      if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+      event.preventDefault();
+      focus.current = event.key === "ArrowUp" ? "last" : "first";
+      setOpen(true);
+    },
+  };
+  const panel = {
+    id,
+    role: "menu",
+    onKeyDown: moveMenuFocus,
+    onClick(event: ReactMouseEvent) {
+      if ((event.target as Element).closest('[role^="menuitem"]')) close();
+    },
+  };
+  return { container, button, panel, open };
+}
+
 /** Arrow, Home and End keys move between the enabled items of a menu. */
 export function moveMenuFocus(event: ReactKeyboardEvent<HTMLElement>) {
   const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
@@ -263,7 +381,8 @@ export function Dialog({
   const pressedBackdrop = useRef(false);
   const titleId = useId();
 
-  useEffect(() => {
+  // Close while the dialog is still connected so the browser can restore its opener.
+  useLayoutEffect(() => {
     const element = dialog.current!;
     if (!element.open) element.showModal();
     element.querySelector<HTMLElement>("[data-autofocus]")?.focus();

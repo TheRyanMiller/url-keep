@@ -126,7 +126,9 @@ describe("ArticleAudio", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Listen to article audio" }));
     expect(screen.getByRole("group", { name: "Article audio player" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Close audio player" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("group", { name: "Article audio player" })).toContainElement(
+      screen.getByRole("button", { name: "Close audio player" }),
+    );
     await settle();
     expect(audioStorage.loadVerifiedAudio).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("button", { name: "Pause article audio" })).toBeInTheDocument();

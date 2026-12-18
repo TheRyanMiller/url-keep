@@ -1081,18 +1081,27 @@ textarea:focus-visible {
 
 /* ── Menu ───────────────────────────────────────────────────────────────── */
 
-.menu {
+.menu,
+.reader-preferences-menu {
   position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
+  top: calc(100% + 6px);
   z-index: var(--z-popover);
-  width: 208px;
-  padding: 4px;
+  width: min(224px, 100vw - 24px);
+  padding: 5px;
+  overflow: auto;
+  overscroll-behavior: contain;
   border: var(--hairline) solid var(--line-2);
   background: var(--raised);
   color: var(--fg);
-  animation: fade-in var(--fast) linear;
+  animation: pop-in 145ms var(--ease-out);
+  transform-origin: top right;
 }
+
+.menu[data-side="top"] {
+  transform-origin: bottom right;
+}
+
+.row-menu .menu { right: 0; }
 
 .menu.above {
   top: auto;
@@ -1112,10 +1121,15 @@ textarea:focus-visible {
 
 .menu-item svg {
   flex: none;
-  width: 15px;
-  height: 15px;
+  width: 17px;
+  height: 17px;
   color: var(--muted);
   stroke-width: 1.7;
+}
+
+.menu-danger,
+.menu-danger svg {
+  color: var(--danger);
 }
 
 .menu-item:focus-visible {
@@ -1576,15 +1590,6 @@ button.bookmark-link:disabled {
   }
 }
 
-/* Popovers and the audio player hang from the header and travel with it. */
-.reader-dock {
-  flex-basis: 100%;
-}
-
-.reader-dock:empty {
-  display: none;
-}
-
 .reader-actions {
   position: relative;
   display: inline-flex;
@@ -1602,19 +1607,11 @@ button.bookmark-link:disabled {
 }
 
 .reader-preferences-menu {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: var(--z-popover);
   display: grid;
-  width: min(336px, 100%);
-  max-height: 75dvh;
-  overflow-y: auto;
-  gap: 8px;
-  padding: 10px;
-  border: var(--hairline) solid var(--line-2);
-  background: var(--raised);
-  animation: fade-in var(--fast) linear;
+  grid-template-columns: minmax(0, 1fr);
+  width: min(344px, 100vw - 24px);
+  gap: 14px;
+  padding: 16px;
 }
 
 .reader-size-row {
@@ -1627,10 +1624,10 @@ button.bookmark-link:disabled {
   flex: 1;
 }
 
-.reader-preferences-menu .segmented {
-  padding: 0;
-  border: 0;
-}
+.reader-size-row .segmented button { font-weight: 550; }
+.reader-size-row .segmented button:nth-child(1) { font-size: 14px; }
+.reader-size-row .segmented button:nth-child(2) { font-size: 18px; }
+.reader-size-row .segmented button:nth-child(3) { font-size: 22px; }
 
 .reader-preferences-menu .icon-button {
   width: 44px;
@@ -1686,10 +1683,6 @@ button.bookmark-link:disabled {
   font-weight: 500;
   line-height: 1.2;
   letter-spacing: -0.008em;
-}
-
-:root[data-typeface="mono"] .reader-byline {
-  font-size: 13.5px;
 }
 
 .reader-meta-tooltip {
@@ -1934,7 +1927,7 @@ kbd {
 .reader-empty {
   padding: 16px;
   border: var(--hairline) solid var(--line-2);
-  border-radius: calc(var(--radius) * 1.15);
+  border-radius: var(--panel-radius);
   background: var(--raised);
   color: var(--muted);
 }
@@ -1952,518 +1945,6 @@ kbd {
   border-top: var(--hairline) solid var(--line);
   color: var(--muted);
   font-size: var(--text-sm);
-}
-
-/* ── Audio ──────────────────────────────────────────────────────────────── */
-
-.article-audio-engine {
-  position: absolute;
-  overflow: hidden;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-  pointer-events: none;
-}
-
-/* The way into an article's recording: one strip between two rules, under the byline. */
-.listen-strip {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  height: 54px;
-  margin-top: 18px;
-  border-block: var(--hairline) solid var(--line);
-}
-
-/* A play button is a filled accent: a circle in Calm, the style's own corner elsewhere. */
-.listen-play,
-.article-audio-play {
-  position: relative;
-  display: grid;
-  flex: none;
-  place-items: center;
-  border-radius: var(--radius);
-  background: var(--accent);
-  color: var(--on-accent);
-  transition: background-color var(--fast);
-}
-
-:root[data-style="calm"] :is(.listen-play, .article-audio-play, .listen-tile) {
-  border-radius: 50%;
-}
-
-/* A finger-sized target around the small button. */
-.listen-play::after,
-.article-audio-play::after {
-  position: absolute;
-  inset: -6px;
-  content: "";
-}
-
-.listen-play:not(:disabled):active,
-.article-audio-play:not(:disabled):active {
-  background: var(--accent-pressed);
-}
-
-.listen-play {
-  width: 32px;
-  height: 32px;
-}
-
-.listen-play .lucide-play {
-  margin-left: 1.5px;
-}
-
-/* Nothing to play yet: the same place, without the accent. */
-.listen-play.is-quiet,
-.listen-tile {
-  border: var(--hairline) solid var(--line);
-  background: var(--sunken);
-  color: var(--fg);
-}
-
-.listen-play.is-quiet:disabled {
-  opacity: 1;
-  cursor: default;
-}
-
-.listen-play.is-quiet:not(:disabled):active {
-  background: var(--pressed);
-}
-
-.listen-tile {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius);
-  color: var(--accent);
-}
-
-.listen-label {
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1;
-  letter-spacing: -0.01em;
-}
-
-:root[data-typeface="mono"] .listen-label {
-  font-size: 14px;
-}
-
-.listen-time {
-  color: var(--muted);
-  font-size: var(--meta-size);
-  font-weight: var(--meta-weight);
-  line-height: 1;
-  letter-spacing: var(--meta-tracking);
-  font-variant-numeric: tabular-nums;
-}
-
-.listen-side {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: auto;
-  color: var(--muted);
-}
-
-.listen-saved {
-  display: inline-flex;
-}
-
-/* Closing is always on while the player is open, so it does not read as a pressed toggle. */
-.listen-side > .icon-button,
-.listen-side > .icon-button[aria-pressed="true"] {
-  margin-right: -10px;
-  background: transparent;
-  color: var(--faint);
-}
-
-/* Status copy is for assistive tech unless it is the only thing to show. */
-.article-audio-label {
-  position: absolute;
-  overflow: hidden;
-  width: 1px;
-  height: 1px;
-  clip-path: inset(50%);
-}
-
-.article-audio-label:only-child {
-  position: fixed;
-  inset: auto 16px calc(20px + env(safe-area-inset-bottom));
-  z-index: var(--z-toast);
-  width: fit-content;
-  height: auto;
-  margin: auto;
-  padding: 10px 14px;
-  border-radius: var(--radius);
-  background: var(--fg);
-  color: var(--bg);
-  font-size: var(--text-sm);
-  font-weight: 500;
-  clip-path: none;
-  pointer-events: none;
-  animation: hide-status 0s 4s forwards;
-}
-
-/* One row on a wide screen: transport, timeline, speed. */
-.article-audio-player {
-  display: flex;
-  align-items: center;
-  gap: 4px 12px;
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: var(--hairline) solid var(--line);
-  animation: fade-in var(--base) linear;
-}
-
-.article-audio-transport {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-}
-
-.article-audio-transport .icon-button,
-.article-audio-speed-button {
-  width: 36px;
-  height: 36px;
-  color: var(--fg);
-}
-
-.article-audio-transport .article-audio-play {
-  width: 34px;
-  height: 34px;
-  margin-inline: 4px;
-}
-
-.article-audio-skip-button {
-  position: relative;
-}
-
-/* A recording on its way: the ring fills as it arrives, and turns while the wait is open-ended. */
-.article-audio-ring {
-  position: absolute;
-  inset: 2px;
-  pointer-events: none;
-}
-
-.article-audio-ring circle {
-  fill: none;
-  stroke: color-mix(in srgb, var(--on-accent) 30%, transparent);
-  stroke-width: 2;
-}
-
-.article-audio-ring circle + circle {
-  stroke: var(--on-accent);
-  transition: stroke-dashoffset var(--base) linear;
-}
-
-.article-audio-ring-waiting {
-  animation:
-    fade-in var(--base) linear 400ms backwards,
-    spin 900ms linear infinite;
-}
-
-.article-audio-skip-label {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  padding-top: 1px;
-  font-size: 8px;
-  font-weight: 700;
-  line-height: 1;
-  pointer-events: none;
-}
-
-.article-audio-timeline {
-  display: grid;
-  flex: 1;
-  grid-template-columns: auto minmax(52px, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.article-audio-time {
-  min-width: 2.7em;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-  white-space: nowrap;
-}
-
-.article-audio-duration {
-  text-align: right;
-}
-
-.article-audio-seek {
-  width: 100%;
-  min-width: 0;
-  height: 20px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  /* A sideways drag scrubs. An up or down one still scrolls the page. */
-  touch-action: pan-y;
-  background: linear-gradient(
-      to right,
-      var(--accent) 0 var(--audio-progress),
-      var(--line-2) var(--audio-progress) 100%
-    )
-    center / 100% 2px no-repeat;
-  appearance: none;
-  cursor: pointer;
-}
-
-.article-audio-seek::-webkit-slider-runnable-track {
-  height: 2px;
-  background: transparent;
-}
-
-.article-audio-seek::-webkit-slider-thumb {
-  width: 12px;
-  height: 12px;
-  margin-top: -5px;
-  border: 2px solid var(--bg);
-  border-radius: 50%;
-  background: var(--accent);
-  appearance: none;
-}
-
-.article-audio-seek::-moz-range-track {
-  height: 2px;
-  border: 0;
-  background: var(--line-2);
-}
-
-.article-audio-seek::-moz-range-progress {
-  height: 2px;
-  background: var(--accent);
-}
-
-.article-audio-seek::-moz-range-thumb {
-  width: 8px;
-  height: 8px;
-  border: 2px solid var(--bg);
-  border-radius: 50%;
-  background: var(--accent);
-}
-
-.article-audio-speed-control {
-  position: relative;
-  flex: none;
-}
-
-.article-audio-speed-button {
-  width: auto;
-  min-width: 40px;
-  padding: 0 6px;
-  color: var(--muted);
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-}
-
-.article-audio-speed-menu {
-  width: 104px;
-  font-variant-numeric: tabular-nums;
-}
-
-.article-audio-speed-menu .menu-item {
-  justify-content: space-between;
-  min-height: 34px;
-}
-
-.article-audio-playback-error {
-  flex-basis: 100%;
-  color: var(--muted);
-  font-size: var(--text-xs);
-  line-height: 1.4;
-}
-
-/* The player away from its article: a raised bar floating over the foot of the page. */
-.mini-player {
-  position: fixed;
-  inset: auto 0 0;
-  z-index: var(--z-header);
-  padding: 0 max(10px, env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom))
-    max(10px, env(safe-area-inset-left));
-  pointer-events: none;
-  animation: fade-in var(--base) linear;
-}
-
-/* The page fades out beneath it. */
-.mini-player::before {
-  position: absolute;
-  inset: -78px 0 0;
-  background: linear-gradient(to bottom, transparent, var(--bg) 55%);
-  content: "";
-}
-
-.mini-player-bar {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  /* As wide as a page's text, plus the inset on each side. */
-  max-width: 880px;
-  height: 60px;
-  margin-inline: auto;
-  padding: 0 6px 0 12px;
-  overflow: hidden;
-  border: var(--hairline) solid var(--line-2);
-  border-radius: calc(var(--radius) * 1.5);
-  background: var(--raised);
-  box-shadow: var(--float);
-  pointer-events: auto;
-}
-
-/* The article's picture when it has one. Until it loads, and when there is none, the bars. */
-.mini-player-tile {
-  position: relative;
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  overflow: hidden;
-  border-radius: calc(var(--radius) / 2);
-  background: var(--sunken);
-  color: var(--accent);
-  outline: var(--hairline) solid var(--line-2);
-  outline-offset: calc(-1 * var(--hairline));
-}
-
-.mini-player-tile img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  opacity: 0;
-  transition: opacity var(--base) linear;
-}
-
-.mini-player-tile img[data-loaded] {
-  opacity: 1;
-}
-
-.mini-player-copy {
-  position: relative;
-  display: grid;
-  flex: 1;
-  gap: 4px;
-  min-width: 0;
-}
-
-.mini-player-title {
-  overflow: hidden;
-  color: var(--fg);
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.2;
-  letter-spacing: -0.012em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-:root[data-typeface="mono"] .mini-player-title {
-  font-size: 14px;
-}
-
-/* The tile, the title and the time all lead back to the article. */
-.mini-player-title::after {
-  position: absolute;
-  inset: -12px 0 -12px -64px;
-  content: "";
-}
-
-/* With a picture in the tile, the bars lead the time instead. */
-.mini-player-status {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--accent);
-}
-
-.mini-player-status .bars {
-  gap: 1.5px;
-  height: 11px;
-}
-
-.mini-player-status .bars i {
-  width: 1.5px;
-}
-
-.mini-player-time {
-  min-width: 0;
-}
-
-.mini-player .article-audio-play {
-  width: 38px;
-  height: 38px;
-}
-
-.mini-player .icon-button {
-  width: 38px;
-  height: 38px;
-  color: var(--faint);
-}
-
-/* Skip, play and skip sit close together, as one control, and the close keeps apart from them. */
-.mini-player-transport {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 2px;
-}
-
-.mini-player .mini-player-transport .icon-button {
-  width: 36px;
-  color: var(--fg);
-}
-
-/* The bar's lower edge is the timeline. */
-.mini-player-progress {
-  position: absolute;
-  inset: auto 0 0;
-  height: 2px;
-  background: linear-gradient(
-    to right,
-    var(--accent) 0 var(--audio-progress),
-    var(--line) var(--audio-progress) 100%
-  );
-}
-
-:root.has-mini-player .page {
-  padding-bottom: calc(128px + env(safe-area-inset-bottom));
-}
-
-:root.has-mini-player :is(.toast-region, .article-audio-label:only-child) {
-  bottom: calc(88px + env(safe-area-inset-bottom));
-}
-
-@media (hover: hover) {
-  .listen-play:not(:disabled, :active, .is-quiet):hover,
-  .article-audio-play:not(:disabled, :active):hover {
-    background: var(--accent-hover);
-  }
-
-  .listen-play.is-quiet:not(:disabled, :active):hover {
-    background: var(--hover);
-  }
-
-  .listen-side > .icon-button:not(:active):hover,
-  .mini-player .icon-button:not(:active):hover {
-    background: var(--hover);
-    color: var(--fg);
-  }
 }
 
 /* ── Settings ───────────────────────────────────────────────────────────── */
@@ -2847,6 +2328,14 @@ kbd {
   }
 }
 
+@keyframes pop-in {
+  from { opacity: 0; transform: scale(0.97); }
+}
+
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(6px); }
+}
+
 @keyframes fade-in {
   from {
     opacity: 0;
@@ -2888,12 +2377,6 @@ kbd {
   }
 }
 
-@keyframes hide-status {
-  to {
-    visibility: hidden;
-  }
-}
-
 @keyframes reader-progress {
   to {
     transform: scaleX(1);
@@ -2903,7 +2386,8 @@ kbd {
 @media (prefers-reduced-motion: reduce) {
   *:not(.reader-progress, .page-header),
   *::before,
-  *::after {
+  *::after,
+  dialog::backdrop {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0s !important;
@@ -2985,49 +2469,6 @@ kbd {
 
   .reader-toolbar {
     gap: 0;
-  }
-
-  /* Two rows on a phone: controls, then the full-width timeline. */
-  .article-audio-player {
-    display: grid;
-    grid-template-columns: 1fr auto 1fr;
-  }
-
-  .article-audio-transport {
-    grid-area: 1 / 2;
-  }
-
-  .article-audio-transport .icon-button,
-  .article-audio-speed-button {
-    width: 44px;
-    height: 44px;
-  }
-
-  .article-audio-transport .article-audio-play {
-    width: 38px;
-    height: 38px;
-    margin-inline: 8px;
-  }
-
-  .article-audio-speed-control {
-    grid-area: 1 / 3;
-    justify-self: end;
-  }
-
-  .article-audio-timeline {
-    grid-area: 2 / 1 / auto / -1;
-  }
-
-  .article-audio-playback-error {
-    grid-area: 3 / 1 / auto / -1;
-  }
-
-  .article-audio-seek {
-    height: 28px;
-  }
-
-  .article-audio-speed-menu .menu-item {
-    min-height: 44px;
   }
 }
 

@@ -1,8 +1,7 @@
-import { useDismiss } from "../ui";
-import { Check, Pause, Play, RefreshCw, RotateCcw, RotateCw } from "lucide-react";
+import { useMenu } from "../ui";
+import { Check, Pause, Play, RefreshCw, X } from "lucide-react";
 import {
   useEffect,
-  useId,
   useRef,
   useState,
   type CSSProperties,
@@ -12,6 +11,7 @@ import {
 import {
   PLAYBACK_RATES,
   SKIP_SECONDS,
+  close,
   seek,
   setRate,
   skip,
@@ -45,8 +45,36 @@ const FAILURES: Record<NonNullable<Playback["failure"]>, string> = {
   error: "Audio could not be played.",
 };
 
+/** Rotate the arrow alone. Each tap adds a turn, even halfway through the previous one. */
+function SkipButton({ forward, ready }: { forward: boolean; ready: boolean }) {
+  const [turns, setTurns] = useState(0);
+  const direction = forward ? 1 : -1;
+  const label = `Skip ${forward ? "forward" : "back"} ${SKIP_SECONDS} seconds`;
+  return (
+    <button
+      aria-label={label}
+      className="icon-button article-audio-skip-button"
+      data-haptic="light"
+      disabled={!ready}
+      onClick={() => {
+        skip(direction * SKIP_SECONDS);
+        setTurns(value => value + direction);
+      }}
+      title={label}
+      type="button"
+    >
+      <span aria-hidden="true" className="skip-arrow" style={{ transform: `rotate(${turns}turn)` }}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M14 3h-2a9 9 0 1 0 6.36 2.64 M11.5 0.5 14 3 11.5 5.5" transform={forward ? undefined : "translate(24 0) scale(-1 1)"} />
+        </svg>
+      </span>
+      <span aria-hidden="true" className="article-audio-skip-label">{SKIP_SECONDS}</span>
+    </button>
+  );
+}
+
 /** Play, pause, or try again. A ring around it shows a recording on its way. */
-export function PlayButton({ playback }: { playback: Playback }) {
+function PlayButton({ playback }: { playback: Playback }) {
   const { status, playing, starting, progress } = playback;
   const loading = status === "loading";
   const failed = status === "failed";
@@ -72,10 +100,11 @@ export function PlayButton({ playback }: { playback: Playback }) {
     >
       {failed ? (
         <RefreshCw aria-hidden="true" size={16} strokeWidth={2} />
-      ) : active ? (
-        <Pause aria-hidden="true" fill="currentColor" size={17} strokeWidth={1} />
       ) : (
-        <Play aria-hidden="true" fill="currentColor" size={17} strokeWidth={1} />
+        <span aria-hidden="true" className="play-symbol" data-active={active}>
+          <Play fill="currentColor" size={18} strokeWidth={1} />
+          <Pause fill="currentColor" size={18} strokeWidth={1} />
+        </span>
       )}
       {loading ? (
         <svg
@@ -94,6 +123,32 @@ export function PlayButton({ playback }: { playback: Playback }) {
           />
         </svg>
       ) : null}
+    </button>
+  );
+}
+
+export function Transport({ playback }: { playback: Playback }) {
+  const ready = playback.status === "ready";
+  return (
+    <span className="article-audio-transport">
+      <SkipButton forward={false} ready={ready} />
+      <PlayButton playback={playback} />
+      <SkipButton forward ready={ready} />
+    </span>
+  );
+}
+
+export function ClosePlayer() {
+  return (
+    <button
+      aria-label="Close audio player"
+      className="icon-button close-player"
+      data-haptic="light"
+      onClick={() => close()}
+      title="Close audio player"
+      type="button"
+    >
+      <X aria-hidden="true" size={18} />
     </button>
   );
 }
@@ -191,42 +246,28 @@ function Timeline() {
 }
 
 export function SpeedControl({ rate }: { rate: PlaybackRate }) {
-  const [open, setOpen] = useState(false);
-  const control = useRef<HTMLSpanElement | null>(null);
-  const button = useRef<HTMLButtonElement | null>(null);
-  const optionsId = useId();
-
-  useDismiss(open, control, (reason) => {
-    setOpen(false);
-    if (reason === "escape") button.current?.focus();
-  });
+  const menu = useMenu<HTMLSpanElement>();
 
   return (
-    <span className="article-audio-speed-control" ref={control}>
+    <span className="article-audio-speed-control" ref={menu.container}>
       <button
-        aria-controls={open ? optionsId : undefined}
-        aria-expanded={open}
+        {...menu.button}
         aria-label={`Playback speed ${formatPlaybackRate(rate)}`}
         className="icon-button article-audio-speed-button"
-        onClick={() => setOpen((value) => !value)}
-        ref={button}
         type="button"
       >
         {formatPlaybackRate(rate)}
       </button>
-      {open ? (
-        <span aria-label="Playback speed" className="menu article-audio-speed-menu" id={optionsId} role="group">
+      {menu.open ? (
+        <span {...menu.panel} aria-label="Playback speed" className="menu article-audio-speed-menu">
           {PLAYBACK_RATES.map((option) => (
             <button
-              aria-pressed={option === rate}
+              role="menuitemradio"
+              aria-checked={option === rate}
               className="menu-item"
               data-haptic="selection"
               key={option}
-              onClick={() => {
-                setRate(option);
-                setOpen(false);
-                window.requestAnimationFrame(() => button.current?.focus());
-              }}
+              onClick={() => setRate(option)}
               type="button"
             >
               <span>{formatPlaybackRate(option)}</span>
@@ -239,49 +280,22 @@ export function SpeedControl({ rate }: { rate: PlaybackRate }) {
   );
 }
 
-/** The full transport for the app's player, shown with the article being heard. */
+/** Keep the controls in one place as the article scrolls. */
 export function AudioPlayer({ id }: { id?: string }) {
   const playback = usePlayback();
-  const ready = playback.status === "ready";
-
   return (
-    <div aria-label="Article audio player" className="article-audio-player" id={id} role="group">
-      <span className="article-audio-transport">
-        <button
-          aria-label={`Skip back ${SKIP_SECONDS} seconds`}
-          className="icon-button article-audio-skip-button"
-          data-haptic="light"
-          disabled={!ready}
-          onClick={() => skip(-SKIP_SECONDS)}
-          type="button"
-        >
-          <RotateCcw aria-hidden="true" size={21} strokeWidth={1.8} />
-          <span aria-hidden="true" className="article-audio-skip-label">
-            {SKIP_SECONDS}
+    <div className="audio-dock">
+      <div aria-label="Article audio player" className="article-audio-player" id={id} role="group">
+        <Transport playback={playback} />
+        <Timeline />
+        <SpeedControl rate={playback.rate} />
+        <ClosePlayer />
+        {playback.status === "failed" && playback.failure ? (
+          <span className="article-audio-playback-error" role="status">
+            {FAILURES[playback.failure]}
           </span>
-        </button>
-        <PlayButton playback={playback} />
-        <button
-          aria-label={`Skip forward ${SKIP_SECONDS} seconds`}
-          className="icon-button article-audio-skip-button"
-          data-haptic="light"
-          disabled={!ready}
-          onClick={() => skip(SKIP_SECONDS)}
-          type="button"
-        >
-          <RotateCw aria-hidden="true" size={21} strokeWidth={1.8} />
-          <span aria-hidden="true" className="article-audio-skip-label">
-            {SKIP_SECONDS}
-          </span>
-        </button>
-      </span>
-      <Timeline />
-      <SpeedControl rate={playback.rate} />
-      {playback.status === "failed" && playback.failure ? (
-        <span className="article-audio-playback-error" role="status">
-          {FAILURES[playback.failure]}
-        </span>
-      ) : null}
+        ) : null}
+      </div>
     </div>
   );
 }
