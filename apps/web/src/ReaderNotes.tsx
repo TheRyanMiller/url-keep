@@ -17,7 +17,7 @@ const Prose = memo(function Prose({ html }: { html: string }) {
   return <div dangerouslySetInnerHTML={{ __html: html }} />;
 });
 
-export function ReaderNotes({ html, notes, size }: {
+export const ReaderNotes = memo(function ReaderNotes({ html, notes, size }: {
   html: string; notes: Map<string, string>; size: string;
 }) {
   const [open, setOpen] = useState<OpenNote | null>(null);
@@ -134,4 +134,4 @@ export function ReaderNotes({ html, notes, size }: {
       </details>}
     </>
   );
-}
+});

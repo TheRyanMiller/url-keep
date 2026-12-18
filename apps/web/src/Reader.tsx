@@ -137,16 +137,9 @@ function imageAssetKey(value: string, sourceUrl: string): string | null {
   }
 }
 
-function articleContainsImage(html: string, imageUrl: string, sourceUrl: string): boolean {
-  const template = document.createElement("template");
-  template.innerHTML = html;
-
+function articleContainsImage(images: string[], imageUrl: string, sourceUrl: string): boolean {
   const target = imageAssetKey(imageUrl, sourceUrl);
-  if (!target) return false;
-
-  return [...template.content.querySelectorAll("img[src]")].some(
-    (image) => imageAssetKey(image.getAttribute("src")!, sourceUrl) === target,
-  );
+  return !!target && images.some(image => imageAssetKey(image, sourceUrl) === target);
 }
 
 // Handle copies saved before the server started dropping access messages too.
@@ -189,6 +182,7 @@ function ReaderLeadImage({ src, alt = "" }: { src: string; alt?: string }) {
 
 export function ReaderDocument({
   header,
+  library,
   title,
   sourceUrl,
   imageUrl,
@@ -208,6 +202,7 @@ export function ReaderDocument({
 }: {
   renderBody?: (size: ReaderTextSize) => ReactNode;
   header: ReactNode;
+  library?: object;
   title: string;
   sourceUrl: string;
   imageUrl?: string | null;
@@ -243,8 +238,8 @@ export function ReaderDocument({
   useDismiss(preferencesMenuOpen, preferencesControlRef, () => setPreferencesMenuOpen(false));
 
   const content = useMemo(
-    () => contentHtml ? prepareReaderContent(contentHtml, API_ORIGIN, preview) : null,
-    [contentHtml, preview],
+    () => contentHtml ? prepareReaderContent(contentHtml, API_ORIGIN, preview, library) : null,
+    [contentHtml, preview, library],
   );
   const html = content?.html;
   const resolvedPublishedDate = formatOptionalDate(publishedDate);
@@ -258,8 +253,8 @@ export function ReaderDocument({
   const secondaryAuthorLabel =
     cleanedAuthor && normalizedAuthor !== normalizedSiteName ? cleanedAuthor : null;
   const showLeadImage = useMemo(
-    () => Boolean(!preview && imageUrl && html && !articleContainsImage(html, imageUrl, sourceUrl)),
-    [preview, html, imageUrl, sourceUrl],
+    () => Boolean(!preview && imageUrl && content?.html && !articleContainsImage(content.images, imageUrl, sourceUrl)),
+    [preview, content, imageUrl, sourceUrl],
   );
   const readable = extractionStatus === "complete" && Boolean(html || renderBody);
   const sample = useMemo(() => preview && html ? previewParts(html) : null, [preview, html]);
@@ -650,6 +645,7 @@ function Reader({ id }: { id: string }) {
       {sharing.confirmation}
       {bookmark && article ? (
         <ReaderDocument
+          library={offline.manager}
           audioControl={
             auth.instance.capabilities.narration &&
             !article.updating &&

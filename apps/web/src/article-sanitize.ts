@@ -19,6 +19,7 @@ function cleanArticle(contentHtml: string, apiOrigin: string) {
   template.innerHTML = sanitized;
 
   for (const element of template.content.querySelectorAll("*")) {
+    if (!element.hasAttributes()) continue;
     const tag = element.tagName.toLowerCase();
     const allowed = ARTICLE_SANITIZER_POLICY.allowedAttributes[
       tag as keyof typeof ARTICLE_SANITIZER_POLICY.allowedAttributes
@@ -60,7 +61,10 @@ export function sanitizeArticleHtml(contentHtml: string, apiOrigin: string) {
 function shortenAddresses(root: DocumentFragment) {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const texts: Text[] = [];
-  while (walker.nextNode()) texts.push(walker.currentNode as Text);
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text;
+    if (/(?:https?:\/\/|www\.)/i.test(node.data)) texts.push(node);
+  }
   for (const node of texts) {
     if (node.parentElement?.closest("code, pre")) continue;
     const matches = webAddresses(node.data);
@@ -85,7 +89,7 @@ function shortenAddresses(root: DocumentFragment) {
   }
 }
 
-export function prepareReaderContent(contentHtml: string, apiOrigin: string, preview = false) {
+function prepare(contentHtml: string, apiOrigin: string, preview: boolean) {
   const template = cleanArticle(contentHtml, apiOrigin);
   const root = template.content;
   shortenAddresses(root);
@@ -109,7 +113,37 @@ export function prepareReaderContent(contentHtml: string, apiOrigin: string, pre
       ref.replaceWith(button);
     });
   }
-  return { html: template.innerHTML, notes };
+  const images = Array.from(root.querySelectorAll("img[src]"), image => image.getAttribute("src")!);
+  return { html: template.innerHTML, notes, images };
+}
+
+// Switching between a few long reads should not reparse thousands of elements on every tap.
+// Only the same signed-in library can reuse a result, and only for the exact same input.
+type Prepared = ReturnType<typeof prepare>;
+type Recent = { source: string; origin: string; preview: boolean; size: number; result: Prepared };
+const recent = new WeakMap<object, Recent[]>();
+const characterBudget = 1_500_000;
+
+export function prepareReaderContent(contentHtml: string, apiOrigin: string, preview = false, library?: object) {
+  if (!library) return prepare(contentHtml, apiOrigin, preview);
+  const copies = recent.get(library) ?? [];
+  const index = copies.findIndex(copy =>
+    copy.origin === apiOrigin && copy.preview === preview && copy.source === contentHtml);
+  if (index >= 0) {
+    const [hit] = copies.splice(index, 1);
+    copies.unshift(hit);
+    return hit.result;
+  }
+  const result = prepare(contentHtml, apiOrigin, preview);
+  let size = contentHtml.length + result.html.length;
+  for (const note of result.notes.values()) size += note.length;
+  if (size <= characterBudget) {
+    copies.unshift({ source: contentHtml, origin: apiOrigin, preview, size, result });
+    let total = copies.reduce((sum, item) => sum + item.size, 0);
+    while (copies.length > 6 || total > characterBudget) total -= copies.pop()!.size;
+    recent.set(library, copies);
+  }
+  return result;
 }
 
 function hasAllowedScheme(value: string, baseUrl: string) {
