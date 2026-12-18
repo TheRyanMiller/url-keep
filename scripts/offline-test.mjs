@@ -11,6 +11,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { chromium, webkit } from "playwright";
 
 const count = process.argv.includes("--large") ? 25000 : 125;
+const expire = process.argv.includes("--expiry");
 const binary = resolve("apps/api/dist", process.platform === "win32" ? "url-keep.exe" : "url-keep");
 const email = "reader@example.test";
 const password = "test account only";
@@ -199,17 +200,31 @@ async function test(engine) {
     assert.equal(await story("Story 2").count(), 0);
     assert.deepEqual(writes, []);
 
+    if (expire) {
+      db.prepare("UPDATE access_tokens SET expires_at=? WHERE kind='web'")
+        .run(new Date(Date.now() - 60000).toISOString());
+    }
     await start();
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    if (expire) {
+      await button("sign in").waitFor();
+      await page.reload();
+      await page.locator('input[name="email"]').fill(email);
+      await page.locator('input[name="password"]').fill(password);
+      await button("sign in").click();
+      await story("Story 3").waitFor();
+    }
     await page.locator(".waiting-changes").waitFor({ state: "hidden" });
-    await page.getByRole("link", { name: /^downloaded,/ }).click();
-    await story("Story 25").waitFor();
-    await story("Story 26").waitFor();
+    if (!expire) {
+      await page.getByRole("link", { name: /^downloaded,/ }).click();
+      await story("Story 25").waitFor();
+      await story("Story 26").waitFor();
+      assert.equal(manifests, 0);
+    }
     assert.equal(db.prepare("SELECT title FROM bookmarks WHERE id=?").get(id(1)).title, "Renamed offline");
     assert.equal(db.prepare("SELECT id FROM bookmarks WHERE id=?").get(id(2)), undefined);
     assert.equal(db.prepare("SELECT count(*) AS n FROM bookmarks WHERE url=?").get(link).n, 1);
     assert.deepEqual(writes, ["PATCH", "DELETE", "POST"]);
-    assert.equal(manifests, 0);
     assert.deepEqual(errors, []);
     console.log(engine.name(), count, "saves", metrics);
   } finally {

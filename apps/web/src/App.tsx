@@ -98,7 +98,7 @@ function LoginPage() {
         password,
         client_name: "web app",
       });
-      auth.setSession(response.user);
+      await auth.setSession(response.user);
       navigate(redirect, { replace: true });
     } catch (caught) {
       haptic("error");

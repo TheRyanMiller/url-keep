@@ -3,7 +3,7 @@ import "fake-indexeddb/auto";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AuthProvider, OfflineProvider, useAuth, useOffline } from "./session";
-import { activeScope, bindPrivateStorage, clearOfflineData, replaceOfflineManifest, storageScope } from "./offline/db";
+import { activeScope, bindPrivateStorage, clearOfflineData, getOfflineDb, replaceOfflineManifest, storageScope } from "./offline/db";
 
 const user = { email: "reader@example.test", owner: true, id: "reader" };
 const instance = {
@@ -11,6 +11,7 @@ const instance = {
   capabilities: { narration: false, public_sharing: false, x_threads: true },
   limits: { capture_bytes: 5242880 },
 };
+const pending = { kind: "rename", id: "first", original: "Story", title: "New", queued: "2026-01-01" } as const;
 const account = storageScope(location.origin, instance, user.id);
 const me = {
   user,
@@ -85,6 +86,7 @@ it("opens in airplane mode with no requests, then verifies the session on reconn
 });
 
 it("retains downloads through a server outage, but honors local logout when unreachable", async () => {
+  await (await getOfflineDb()).add("outbox", pending);
   vi.stubGlobal("fetch", vi.fn(async () => new Response("Unavailable", { status: 503 })));
   open();
   await screen.findByText("opened locally");
@@ -94,7 +96,38 @@ it("retains downloads through a server outage, but honors local logout when unre
   await screen.findByText("signed out");
   expect(activeScope()).toBeNull();
   expect(JSON.parse(localStorage.getItem(sessionKey)!).user).toBeNull();
+  bindPrivateStorage(account);
+  expect(await (await getOfflineDb()).count("outbox")).toBe(0);
 });
+
+it.each(["same account", "different account", "restored server"])(
+  "keeps only unsent edits after expiry and scopes them on login with the %s", async reason => {
+    await (await getOfflineDb()).add("outbox", pending);
+    const nextUser = reason === "different account" ? { ...user, id: "another" } : user;
+    let server = instance;
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => path === "/api/instance"
+      ? Response.json(server)
+      : Response.json({ error: { code: "unauthorized", message: "Expired" } }, { status: 401 })));
+    function Login() {
+      const auth = useAuth();
+      return auth.user ? null : <button onClick={() => void auth.setSession(nextUser)}>sign in</button>;
+    }
+    render(<AuthProvider><OfflineProvider><Status /><Login /></OfflineProvider></AuthProvider>);
+    await screen.findByText("signed out");
+    expect(activeScope()).toBeNull();
+    expect(() => getOfflineDb()).toThrow("No active library");
+    // Inspect the local queue before the next sync can send it.
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    fireEvent(window, new Event("offline"));
+    if (reason === "restored server") server = { ...instance, epoch: "d".repeat(32) };
+    fireEvent.click(screen.getByText("sign in"));
+    await screen.findByText("sign out");
+    expect(activeScope()).toBe(storageScope(location.origin, server, nextUser.id));
+    const db = await getOfflineDb();
+    expect(await db.count("sync_meta")).toBe(0);
+    expect(await db.getAll("outbox")).toEqual(reason === "same account" ? [{ ...pending, key: expect.any(Number) }] : []);
+  },
+);
 
 it.each(["revoked", "changed user", "restored server"])("detaches a %s session before sync", async reason => {
   const network = vi.fn(async (path: string) => {

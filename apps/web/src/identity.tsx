@@ -9,7 +9,7 @@ type Session = Identity & { client: UrlKeepClient; controller: AbortController; 
 type AuthState = Identity & {
   client: UrlKeepClient;
   verify: () => Promise<void>;
-  setSession: (user: User) => void;
+  setSession: (user: User) => Promise<void>;
   logout: () => Promise<void>;
 };
 const AuthContext = createContext<AuthState | null>(null);
@@ -39,7 +39,7 @@ const browser = (signal?: AbortSignal, userId?: string, onUnauthorized?: () => v
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<Session | null>(null);
   const [error, setError] = useState("");
-  function activate(identity: Identity, restored = false) {
+  function activate(identity: Identity, reason?: "restored" | "expired") {
     const { instance, user } = identity;
     const previous = cached();
     const old =
@@ -50,16 +50,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       localStorage.setItem(sessionKey, JSON.stringify(identity));
     } catch {}
-    if (old && old !== key) clearDetachedStorage(old);
+    if (old && old !== key) clearDetachedStorage(old, reason === "expired");
     const controller = new AbortController();
     const client = browser(controller.signal, user?.id, () => {
       if (controller.signal.aborted) return;
       controller.abort();
-      activate({ instance, user: null });
+      activate({ instance, user: null }, "expired");
     });
     // Local reads need no round trip. Only synchronize a restored session after verifying it.
     // A failed connection leaves this check pending for the next retry or reconnect.
-    let verified = !restored;
+    let verified = reason !== "restored";
     let checking: Promise<void> | undefined;
     async function verify() {
       controller.signal.throwIfAborted();
@@ -86,7 +86,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const saved = cached();
     if (saved && (saved.user || !navigator.onLine)) {
-      const controller = activate(saved, true);
+      const controller = activate(saved, "restored");
       return () => controller.abort();
     }
     const controller = new AbortController();
@@ -127,9 +127,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       </main>
     );
   const { instance, user, client, controller } = state;
-  function setSession(user: User) {
+  async function setSession(user: User) {
+    // The server may have been restored while the login page was open.
+    const current = await client.instance();
+    controller.signal.throwIfAborted();
     controller.abort();
-    activate({ instance: { ...instance, setup_required: false }, user });
+    activate({ instance: current, user });
   }
   async function logout() {
     controller.abort();

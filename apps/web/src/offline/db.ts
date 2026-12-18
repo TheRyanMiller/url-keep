@@ -18,9 +18,21 @@ export function audioCacheName() {
   if (!scope) throw new Error("No active library");
   return "url-keep-audio:" + scope;
 }
-export function clearDetachedStorage(old: string) {
+export function clearDetachedStorage(old: string, keepPending = false) {
   if (scope === old) return;
-  indexedDB.deleteDatabase("url-keep:" + old);
+  if (keepPending) {
+    // Leave the queue in its original, account- and epoch-specific database.
+    // Copying it out before deleting the database could lose edits from another tab.
+    void openPrivateDb(old).then(async db => {
+      try {
+        const stores = Array.from(db.objectStoreNames).filter(name => name !== "outbox");
+        const tx = db.transaction(stores, "readwrite");
+        await Promise.all([tx.done, ...stores.map(name => tx.objectStore(name).clear())]);
+      } finally {
+        db.close();
+      }
+    }).catch(() => {});
+  } else indexedDB.deleteDatabase("url-keep:" + old);
   if (typeof caches !== "undefined") void caches.delete("url-keep-audio:" + old).catch(() => {});
   try {
     for (const key of Object.keys(localStorage)) {
@@ -176,8 +188,11 @@ function notifyBlockedUpgrade() {
 
 export function getOfflineDb() {
   if (!scope) throw new Error("No active library");
-  const identity = scope;
-  dbPromise ??= openDB<OfflineDBSchema>("url-keep:" + identity, 3, {
+  return dbPromise ??= openPrivateDb(scope);
+}
+
+function openPrivateDb(identity: string) {
+  return openDB<OfflineDBSchema>("url-keep:" + identity, 3, {
     upgrade(db, previous, _next, tx) {
       db.createObjectStore("outbox", { keyPath: "key", autoIncrement: true });
       if (previous >= 2) return;
@@ -205,7 +220,6 @@ export function getOfflineDb() {
       if (identity === scope) dbPromise = null;
     },
   });
-  return dbPromise;
 }
 
 export async function closeOfflineDb() {
