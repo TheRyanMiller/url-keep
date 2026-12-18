@@ -1455,6 +1455,47 @@ final class LibraryTests: XCTestCase {
     }
 
     @MainActor
+    func testLargeLibraryLaunchPageAlwaysBelongsToTheIndexAndIncludesPendingEdits() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let account = session
+        let files = LibraryFiles(id: account.libraryID, root: root)
+        _ = try await files.open()
+        var items = [entry]
+        for index in 1...1000 {
+            let bookmark = Entry.Bookmark(id: UUID().uuidString, title: "Save \(index)",
+                                          url: URL(string: "https://news.test/\(index)")!, bucket: "reading",
+                                          created_at: entry.bookmark.created_at, extraction_status: nil, share_url: nil)
+            items.append(Entry(bookmark: bookmark, article: nil, narration: nil))
+        }
+        try await files.install(.init(revision: 1, entries: items, capabilities: info.capabilities))
+        try await files.saveArticle(Data("<p>Recent</p>".utf8), id: article)
+        _ = try await files.changeEdits(adding: [LibraryEdit(entry, title: "Local title"), LibraryEdit(items[1], title: nil)])
+        var preview = [Entry]()
+        let opened = try await files.open { page in
+            XCTAssertEqual(page.snapshot?.entries.count, 100)
+            XCTAssertNil(page.snapshot?.revision)
+            XCTAssertEqual(page.articles, [self.article])
+            preview = LibraryEdit.applying(page.edits, to: page.snapshot?.entries ?? [])
+        }
+        XCTAssertEqual(preview.count, 99)
+        XCTAssertEqual(preview.first?.title, "Local title")
+        XCTAssertEqual(opened.snapshot?.entries.count, 1001)
+        let cache = root.appending(path: account.libraryID.uuidString + "/recent")
+        let old = try Data(contentsOf: cache)
+        items.remove(at: 2)
+        try await files.install(.init(revision: 2, entries: items, capabilities: info.capabilities))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cache.path))
+        for invalid in [old, Data("broken".utf8)] {
+            try invalid.write(to: cache)
+            let current = try await files.open { _ in XCTFail("Stale or unreadable page") }
+            XCTAssertEqual(current.snapshot?.revision, 2)
+            XCTAssertEqual(current.snapshot?.entries.count, 1000)
+            XCTAssertEqual(current.articles, [article])
+        }
+    }
+
+    @MainActor
     func testFirstLoginKeepsRecentSavesWhenLaterPagesFailAndResumesAtTheCursor() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         let previous = UserDefaults.standard.string(forKey: "downloads")

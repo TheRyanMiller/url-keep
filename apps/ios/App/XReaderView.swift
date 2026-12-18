@@ -98,9 +98,9 @@ struct XReaderView<Actions: View>: View {
             }
         }
         .onChange(of: library.syncProblem) {
-            if library.syncProblem == nil, thread == nil, x?.copyID != nil {
-                Task { await read() }
-            }
+            guard library.syncProblem == nil, thread == nil else { return }
+            if x?.copyID != nil { Task { await read() } }
+            else if !requested, x?.status == "link" || x?.status == "ready" { Task { await check() } }
         }
         .task(id: entry.pending && !library.offline) {
             guard entry.pending, !library.offline else { return }
@@ -153,6 +153,7 @@ struct XReaderView<Actions: View>: View {
 
     private func check() async {
         guard !busy else { return }
+        guard !library.offline else { error = "Connect to check for more."; return }
         requesting = true
         requested = true
         error = nil
@@ -170,6 +171,11 @@ struct XReaderView<Actions: View>: View {
     private func read() async {
         error = nil
         do {
+            if library.offline, !library.downloaded(entry) {
+                try await library.requestDownload(entry)
+                error = "This copy will download when you reconnect."
+                return
+            }
             let copy = try await library.thread(entry)
             try Task.checkCancellation()
             thread = copy

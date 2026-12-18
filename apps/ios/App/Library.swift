@@ -24,6 +24,7 @@ final class Library {
         didSet { showEdits() }
     }
     private var loaded = false
+    private var opening: Task<Void, Error>?
     var refreshing: Bool { syncTask != nil }
     private var syncTask: Task<Void, Never>?
     private(set) var syncProblem: String?
@@ -171,29 +172,44 @@ final class Library {
         await task.value
     }
 
+    private func openLocal() async throws {
+        let local = try await files.open { [self] page in
+            guard !closed else { return }
+            // Render the recent rows only. A launch page must never be saved or treated as
+            // the base of a sync. Row taps can already read and parse the stored article.
+            articles = page.articles
+            threads = page.threads
+            places = page.places
+            xPlaces = page.xPlaces
+            recordings = page.recordings
+            entries = LibraryEdit.applying(page.edits, to: page.snapshot?.entries ?? [])
+            rows = LibraryRows(entries)
+            listVersion += 1
+        }
+        guard !closed else { throw CancellationError() }
+        edits = local.edits
+        if local.editsUnreadable { issue = "Couldn’t read pending changes. Your downloads are still available." }
+        requested = local.requested
+        snapshot = local.snapshot
+        replacements = local.snapshot?.replacements ?? []
+        videos.open()
+        articles = local.articles
+        threads = local.threads
+        xPlaces = local.xPlaces
+        recordings = local.recordings
+        pendingAudio = local.pendingAudio
+        places = local.places
+        photographed = local.photographed
+        loaded = true
+    }
+
     private func synchronize() async {
         if !loaded {
-            do {
-                let local = try await files.open()
-                guard !closed else { return }
-                edits = local.edits
-                if local.editsUnreadable { issue = "Couldn’t read pending changes. Your downloads are still available." }
-                requested = local.requested
-                snapshot = local.snapshot
-                replacements = local.snapshot?.replacements ?? []
-                videos.open()
-                articles = local.articles
-                threads = local.threads
-                xPlaces = local.xPlaces
-                recordings = local.recordings
-                pendingAudio = local.pendingAudio
-                places = local.places
-                photographed = local.photographed
-            } catch {
-                syncProblem = "Couldn’t open downloads"
-                return
-            }
-            loaded = true
+            let task = Task { try await openLocal() }
+            opening = task
+            defer { opening = nil }
+            do { try await task.value }
+            catch { syncProblem = "Couldn’t open downloads"; return }
             Task { await resumeListening() }
         }
         repeat {
@@ -270,14 +286,16 @@ final class Library {
                     if let id = player.recordingID, !audio.contains(id) { player.stop() }
                     videos.reconcile(next.entries)
                 }
-                if entries.contains(where: \.video) { videos.sync() }
+                if rows.videos > 0 { videos.sync() }
                 let reconnected = syncProblem != nil
                 syncProblem = nil
                 if next != nil || !downloading { download(retry: reconnected) }
                 // The list now reflects prior successful uploads. A drop between an upload and
                 // this sync leaves the saved page on the phone, without sending it a second time.
-                for item in unsent where item.sent == true && item.held == nil { outbox?.discard(item) }
-                unsent.removeAll { $0.sent == true && $0.held == nil }
+                if unsent.contains(where: { $0.sent == true && $0.held == nil }) {
+                    for item in unsent where item.sent == true && item.held == nil { outbox?.discard(item) }
+                    unsent.removeAll { $0.sent == true && $0.held == nil }
+                }
                 if await sendWaiting() { again = true }
                 try await sendEdits()
                 // Once every share has reached the server, and the library shows what it made of them.
@@ -322,6 +340,7 @@ final class Library {
     }
 
     func edit(_ items: [Entry], title: String?) async throws {
+        try await opening?.value
         guard loaded, !closed, !expired else { throw KeepError.changed }
         let changes = items.map { LibraryEdit($0, title: title) }
         edits = try await files.changeEdits(adding: changes)
@@ -402,7 +421,7 @@ final class Library {
     // latest saved, one at a time and each once: a page that shows no more waits for a sign-in to
     // its site.
     private func finishShares() {
-        guard !closed, !expired, !disconnected, syncProblem == nil, let outbox else { return }
+        guard loaded, !closed, !expired, !disconnected, syncProblem == nil, let outbox else { return }
         let upgrades = outbox.upgrades(for: api.session)
         // One the sheet is still reading is looked at as soon as the sheet lets go of it or iOS
         // stops the sheet, not at the next sync.
@@ -681,6 +700,7 @@ final class Library {
     // A successful publish or revoke stands even if the next sync fails.
     // Invalidate both the cached revision and any older manifest in flight.
     private func recordSharing(_ entry: Entry, link: URL?) async throws {
+        try await opening?.value
         guard !closed else { throw CancellationError() }
         guard var local = snapshot, let index = local.entries.firstIndex(where: { $0.id == entry.id }),
               local.entries[index].article?.id == entry.article?.id else { throw KeepError.changed }
@@ -713,6 +733,7 @@ final class Library {
             return data
         }
         try Task.checkCancellation()
+        // A failed sync does not mean a direct retry for this article cannot succeed.
         guard !disconnected else { throw URLError(.notConnectedToInternet) }
         let data = try await api.body(id)
         try Task.checkCancellation()
@@ -784,6 +805,7 @@ final class Library {
     }
 
     func requestDownload(_ entry: Entry) async throws {
+        try await opening?.value
         guard !closed, !expired, let id = entry.downloadID,
               entries.contains(where: { $0.id == entry.id && $0.downloadID == id }) else { throw KeepError.changed }
         if downloaded(entry) { return }
@@ -811,6 +833,7 @@ final class Library {
 
     // Start with small, readable copies. A slow publisher or recording must never hold up text.
     private func download(retry: Bool) {
+        guard loaded else { return }
         downloads?.cancel()
         downloads = nil
         if retry {
@@ -1227,6 +1250,7 @@ final class Library {
     }
 
     func clearDownloads() async {
+        try? await opening?.value
         stopDownloads()
         do {
             try await files.clearDownloads()
@@ -1246,6 +1270,7 @@ final class Library {
 
     func close() async throws {
         closed = true
+        opening?.cancel()
         videos.close()
         syncTask?.cancel()
         finishing?.cancel()

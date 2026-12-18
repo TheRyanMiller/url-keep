@@ -102,7 +102,15 @@ actor LibraryFiles {
         let photographed: Set<String>
     }
 
-    func open() throws -> Local {
+    // Optional acceleration for large libraries. A mismatched or missing page is ignored.
+    // The digest ties the page to the exact atomic index, including local edits and sharing.
+    private struct Recent: Codable {
+        let digest: Data
+        let entries: [Entry]
+        let capabilities: Instance.Capabilities
+    }
+
+    func open(showRecent: (@MainActor (Local) -> Void)? = nil) async throws -> Local {
         guard !closed else { throw CancellationError() }
         var folder = directory
         try manager.createDirectory(at: folder, withIntermediateDirectories: true,
@@ -110,19 +118,13 @@ actor LibraryFiles {
         var options = URLResourceValues()
         options.isExcludedFromBackup = true
         try folder.setResourceValues(options)
-        var snapshot = read(LibrarySnapshot.self, "index")
+        let data = try? Data(contentsOf: folder.appending(path: "index"), options: .mappedIfSafe)
         // A damaged queue must neither block access to downloaded articles nor get overwritten.
         let pending = read([LibraryEdit].self, "edits")
         editsUnreadable = pending == nil && manager.fileExists(atPath: directory.appending(path: "edits").path)
         edits = pending ?? []
         let places = read([String: ReadingPlace].self, "places") ?? [:]
         let files = try contents()
-        if let previous = snapshot?.previousArticles {
-            let bodies = files["html"] ?? []
-            snapshot?.previousArticles = previous.filter { !bodies.contains($0.key) && bodies.contains($0.value.id) }
-        }
-        if let snapshot { allow(snapshot) }
-        try pruneThreads(files)
         let xPlaces = read([String: String].self, "x-places") ?? [:]
         // New completion markers live beside the HTML. Only old photo directories need a stat.
         var photographed = files["pictured"] ?? []
@@ -131,12 +133,39 @@ actor LibraryFiles {
                 photographed.insert(id)
             }
         }
-        return Local(snapshot: snapshot, edits: edits, editsUnreadable: editsUnreadable, requested: files["request"] ?? [],
-                     articles: files["html"] ?? [],
-                     threads: (files["xread"] ?? []).intersection(threadExpiry.keys), xPlaces: xPlaces,
-                     recordings: files["mp3"] ?? [],
-                     pendingAudio: files["narrating"] ?? [],
-                     places: places, photographed: photographed)
+        func local(_ snapshot: LibrarySnapshot?) -> Local {
+            Local(snapshot: snapshot, edits: edits, editsUnreadable: editsUnreadable, requested: files["request"] ?? [],
+                  articles: files["html"] ?? [],
+                  threads: (files["xread"] ?? []).intersection(threadExpiry.keys), xPlaces: xPlaces,
+                  recordings: files["mp3"] ?? [], pendingAudio: files["narrating"] ?? [],
+                  places: places, photographed: photographed)
+        }
+        guard let data else { return local(nil) }
+        // Keep the file actor available for a tap on a downloaded row during decoding.
+        let loading = Task.detached(priority: .userInitiated) {
+            try? JSONDecoder().decode(LibrarySnapshot.self, from: data)
+        }
+        var showedPage = false
+        if let showRecent, let recent = read(Recent.self, "recent"),
+           recent.digest == Data(SHA256.hash(data: data)) {
+            let first = LibrarySnapshot(revision: nil, entries: recent.entries, capabilities: recent.capabilities)
+            allow(first)
+            await showRecent(local(first))
+            showedPage = true
+        }
+        var snapshot = await loading.value
+        guard !closed else { throw CancellationError() }
+        if let previous = snapshot?.previousArticles {
+            let bodies = files["html"] ?? []
+            snapshot?.previousArticles = previous.filter { !bodies.contains($0.key) && bodies.contains($0.value.id) }
+        }
+        if let snapshot {
+            allow(snapshot)
+            try pruneThreads(files)
+            // Libraries from before the launch cache can still use it on their next opening.
+            if showRecent != nil, !showedPage, snapshot.entries.count > 1000 { saveRecent(snapshot, data: data) }
+        }
+        return local(snapshot)
     }
 
     private func read<T: Decodable>(_ type: T.Type, _ name: String) -> T? {
@@ -176,7 +205,19 @@ actor LibraryFiles {
     }
 
     func saveIndex(_ snapshot: LibrarySnapshot) throws {
-        try write(JSONEncoder().encode(snapshot), "index")
+        let data = try JSONEncoder().encode(snapshot)
+        try write(data, "index")
+        saveRecent(snapshot, data: data)
+    }
+
+    private func saveRecent(_ snapshot: LibrarySnapshot, data: Data) {
+        if snapshot.entries.count > 1000 {
+            let recent = Recent(digest: Data(SHA256.hash(data: data)), entries: Array(snapshot.entries.prefix(100)),
+                                capabilities: snapshot.capabilities)
+            try? write(JSONEncoder().encode(recent), "recent")
+        } else {
+            try? manager.removeItem(at: directory.appending(path: "recent"))
+        }
     }
 
     // Serialize an edit with any acknowledgments already on their way back from the server.

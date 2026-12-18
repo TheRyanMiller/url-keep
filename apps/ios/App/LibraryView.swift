@@ -255,7 +255,7 @@ struct LibraryView: View {
                     }.frame(maxWidth: .infinity).banner(style, colors)
                 }.buttonStyle(.plain)
             }
-            if library.snapshot == nil && library.syncProblem == nil {
+            if library.snapshot == nil && library.entries.isEmpty && library.syncProblem == nil {
                 Spacer()
                 ProgressView("Loading library…")
                 Spacer()
