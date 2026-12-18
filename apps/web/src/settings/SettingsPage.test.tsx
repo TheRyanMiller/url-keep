@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import { Videos } from "../video/context";
@@ -12,14 +12,19 @@ const client = {
   revokeToken: vi.fn(),
   issueCode: vi.fn(),
 };
+const setFull = vi.fn();
+const persist = vi.fn();
+const worker = Object.assign(new EventTarget(), { controller: null as object | null });
 
 vi.mock("../session", () => ({
   useAuth: () => ({ client, user: { owner: true }, instance: { capabilities: {} } }),
-  useOffline: () => ({ online: true, full: false, coverage: { stored: 20, total: 96 } }),
+  useOffline: () => ({ online: true, full: false, setFull, coverage: { stored: 20, total: 96 } }),
 }));
 
 beforeEach(() => {
   vi.stubGlobal("matchMedia", () => ({ matches: false }));
+  worker.controller = null;
+  vi.stubGlobal("navigator", { serviceWorker: worker, storage: { persist } });
   render(
     <MemoryRouter>
       <Videos><SettingsPage /></Videos>
@@ -36,6 +41,21 @@ afterEach(() => {
 it("shows the actual offline count without suggesting that limited downloads failed", () => {
   expect(screen.getByText("20 of 96 items on this device")).toBeVisible();
   expect(screen.queryByText(/retry downloads/)).toBeNull();
+});
+
+it("warns until the browser has installed the app even when articles have already downloaded", () => {
+  expect(screen.getByText(/Offline launch isn’t ready/)).toBeVisible();
+  worker.controller = {};
+  act(() => { worker.dispatchEvent(new Event("controllerchange")); });
+  expect(screen.queryByText(/Offline launch isn’t ready/)).toBeNull();
+});
+
+it("only requests persistent storage on a full download and continues if permission is unavailable", () => {
+  expect(persist).not.toHaveBeenCalled();
+  persist.mockRejectedValueOnce(new Error("Blocked"));
+  fireEvent.click(screen.getByLabelText("download the entire library"));
+  expect(persist).toHaveBeenCalledOnce();
+  expect(setFull).toHaveBeenCalledWith(true);
 });
 
 it("keeps the recipient and purpose fixed until the one-time code arrives", async () => {

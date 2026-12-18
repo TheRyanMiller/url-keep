@@ -34,7 +34,9 @@ Safari and Chrome can send the loaded page, including personalized or subscriber
 
 The iPhone app and web reader keep the latest 20 articles and X reads by default, plus copies you open. Use the **Downloaded** filter (cloud with a checkmark) to see what you can read. To bring an older item with you, choose **Download** from its menu. If you open an undownloaded article offline, the app queues it for your next connection. When a new edition is arriving, you can keep reading the previous download.
 
-Before a trip, check the counts in **Settings → Downloads** on iPhone or **Settings → Offline reading** on the web. Choose **All items** or **Download the entire library** for every available reader copy. Headphones on iPhone mark downloaded audio. On the web, open a narrated article to save the recording if offline audio is enabled and space allows. Some publisher images may still need a connection.
+Before a trip, check the counts in **Settings → Downloads** on iPhone or **Settings → Offline reading** on the web. Choose **All items** or **Download the entire library** for every available reader copy. Wait for any offline launch warning to clear before closing the browser. A full download also requests persistent browser storage when available. Clearing site data still removes downloads and pending changes.
+
+Headphones on iPhone mark downloaded audio. On the web, open a narrated article to save the recording if offline audio is enabled and space allows. Some publisher images may still need a connection.
 
 Without a connection you can search, read, resume, mark videos watched, add links, rename saves and delete them. Changes stay on this device across restarts. On iPhone, tap the pending count to read a captured Safari page while it waits to send. A link alone needs the server to fetch its text. Open URL Keep when connected to send pending changes and check any that need attention. A deletion takes down the public link only after the server accepts it.
 

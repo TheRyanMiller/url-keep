@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { haptic } from "../haptics";
 import { useAuth, useOffline } from "../session";
@@ -18,6 +18,18 @@ export async function copyWithToast(value: string, message: string) {
 
 export function OfflineReading() {
   const { coverage, full, setFull } = useOffline();
+  // An IndexedDB download count alone can't tell someone whether the app itself
+  // will reopen on the train. The worker only takes control after all routes install.
+  const [installed, setInstalled] = useState(() => !!navigator.serviceWorker?.controller);
+  useEffect(() => {
+    const worker = navigator.serviceWorker;
+    if (!worker) return;
+    const check = () => setInstalled(!!worker.controller);
+    worker.addEventListener("controllerchange", check);
+    check();
+    return () => worker.removeEventListener("controllerchange", check);
+  }, []);
+
   return (
     <Section title="offline reading">
       <span>
@@ -25,11 +37,22 @@ export function OfflineReading() {
           ? `${coverage.stored} of ${coverage.total} items on this device`
           : "checking this device…"}
       </span>
+      {!installed && (
+        <p className="settings-note" role="status">
+          {navigator.serviceWorker
+            ? "Offline launch isn’t ready yet. Stay online until this message disappears. If it stays, allow site storage and reload."
+            : "This browser can’t reopen URL Keep offline. Use HTTPS or localhost and allow site storage."}
+        </p>
+      )}
       <SettingSwitch
         checked={full}
-        description="When off, this device keeps the latest 20 articles and X reads, plus any you open. Some images still need a connection."
+        description="When off, this device keeps the latest 20 articles and X reads, plus any you open. Turning this on also asks the browser to keep downloads when space runs low. Some images still need a connection."
         label="download the entire library"
-        onChange={setFull}
+        onChange={(enabled) => {
+          setFull(enabled);
+          // Only ask on an explicit download. A denial must never block the transfer.
+          if (enabled) void navigator.storage?.persist?.().catch(() => {});
+        }}
       />
     </Section>
   );
