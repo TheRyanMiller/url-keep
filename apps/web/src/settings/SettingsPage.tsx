@@ -1,13 +1,12 @@
 import { PASSWORD_MIN_LENGTH, type CreateTokenResponse, type TokenItem } from "@url-keep/shared";
-import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { haptic } from "../haptics";
-import { TransitionHold } from "../screen-transition";
+import { onDemand } from "../on-demand";
 import { useAuth, useOffline } from "../session";
 import { toast } from "../toast";
 import { PageHeader, PasswordField, formatDate, formatError } from "../ui";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { ConfirmButton, Section } from "./controls";
-import { freshImport } from "../fresh-import";
 import {
   Connection,
   DeleteAccount,
@@ -17,8 +16,8 @@ import {
   copyWithToast,
 } from "./LibrarySettings";
 
-const OfflineAudioSettings = lazy(() =>
-  freshImport(() => import("./OfflineAudioSettings")).then((m) => ({ default: m.OfflineAudioSettings })),
+const OfflineAudioSettings = onDemand(
+  () => import("./OfflineAudioSettings").then(m => m.OfflineAudioSettings), { inline: true },
 );
 
 const TOKEN_KINDS: Record<TokenItem["kind"], string> = {
@@ -359,11 +358,7 @@ export function SettingsPage() {
       <main className="settings-sections">
         <AppearanceSettings />
         <OfflineReading />
-        {auth.instance.capabilities.narration ? (
-          <Suspense fallback={<TransitionHold />}>
-            <OfflineAudioSettings />
-          </Suspense>
-        ) : null}
+        {auth.instance.capabilities.narration && <OfflineAudioSettings />}
         <Connection />
         <LibraryTransfer />
         <Account />

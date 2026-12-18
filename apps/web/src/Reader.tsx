@@ -7,7 +7,7 @@ import {
   type PublicShareArticle,
 } from "@url-keep/shared";
 import { ArrowLeft, ArrowUpRight, Ellipsis, Link2, Link2Off, Moon, Share2, Sun } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { prepareReaderContent } from "./article-sanitize";
 import { ReaderNotes } from "./ReaderNotes";
@@ -15,10 +15,10 @@ import { ReaderDockContext } from "./audio/dock";
 import type { OfflineArticle } from "./offline/db";
 import { PalettePicker } from "./PalettePicker";
 import { useReadingPosition } from "./reading-position";
-import { TransitionHold, useTransitionHold } from "./screen-transition";
+import { useTransitionHold } from "./screen-transition";
 import { API_ORIGIN, useAuth, useOffline } from "./session";
 import { sendLink, useSharing, type Shareable } from "./share";
-import { freshImport } from "./fresh-import";
+import { onDemand } from "./on-demand";
 import { useTheme } from "./theme";
 import { TypefacePicker } from "./TypefacePicker";
 import {
@@ -32,9 +32,7 @@ import {
   useDismiss,
 } from "./ui";
 
-const ArticleAudio = lazy(() =>
-  freshImport(() => import("./audio/ArticleAudio")).then((mod) => ({ default: mod.ArticleAudio })),
-);
+const ArticleAudio = onDemand(() => import("./audio/ArticleAudio").then(m => m.ArticleAudio), { inline: true });
 
 const READER_TEXT_SIZE_KEY = "url_keep_reader_text_size";
 type ReaderTextSize = "s" | "m" | "l";
@@ -651,17 +649,15 @@ function Reader({ id }: { id: string }) {
             !article.updating &&
             article.status === "complete" &&
             article.content_html ? (
-              <Suspense fallback={<TransitionHold />}>
-                <ArticleAudio
-                  articleId={article.id}
-                  artist={article.author ?? bookmark.site_name}
-                  bookmarkId={bookmark.id}
-                  client={auth.client}
-                  initialNarration={article.narration}
-                  key={article.id}
-                  title={title ?? bookmark.title}
-                />
-              </Suspense>
+              <ArticleAudio
+                articleId={article.id}
+                artist={article.author ?? bookmark.site_name}
+                bookmarkId={bookmark.id}
+                client={auth.client}
+                initialNarration={article.narration}
+                key={article.id}
+                title={title ?? bookmark.title}
+              />
             ) : null
           }
           author={article.author}

@@ -9,8 +9,6 @@ import {
   type Location,
 } from "react-router-dom";
 import {
-  lazy,
-  Suspense,
   useEffect,
   useLayoutEffect,
   useState,
@@ -19,21 +17,20 @@ import {
   type ReactNode,
 } from "react";
 import { haptic, installHaptics } from "./haptics";
-import { TransitionHold, useShownLocation } from "./screen-transition";
+import { useShownLocation } from "./screen-transition";
 import { AuthProvider, OfflineProvider, useAuth } from "./session";
 import { useTheme } from "./theme";
 import { Toaster } from "./toast";
 import { BrandLogo, PasswordField, StandaloneControls, formatError } from "./ui";
 import { Library } from "./Library";
 import { Videos } from "./video/context";
-import { ReaderPage, PublicSharePage } from "./Reader";
-import { freshImport } from "./fresh-import";
+import { onDemand } from "./on-demand";
 
-const SettingsPage = lazy(() =>
-  freshImport(() => import("./settings/SettingsPage")).then(({ SettingsPage }) => ({ default: SettingsPage })),
-);
-const XReader = lazy(() => freshImport(() => import("./x/XReader")));
-const Watch = lazy(() => freshImport(() => import("./video/Watch")));
+const SettingsPage = onDemand(() => import("./settings/SettingsPage").then(m => m.SettingsPage));
+const ReaderPage = onDemand(() => import("./Reader").then(m => m.ReaderPage));
+const PublicSharePage = onDemand(() => import("./Reader").then(m => m.PublicSharePage));
+const XReader = onDemand(() => import("./x/XReader").then(m => m.default));
+const Watch = onDemand(() => import("./video/Watch").then(m => m.default));
 
 /**
  * Narration plays on across screens, so its player lives beside them. It is an extra: where its
@@ -245,16 +242,14 @@ function AppRoutes() {
         />
         <Route path="/x/:id" element={
           <RequireAuth>
-            <Suspense fallback={<TransitionHold />}><XReader /></Suspense>
+            <XReader />
           </RequireAuth>
         } />
         <Route
           path="/watch/:id"
           element={
             <RequireAuth>
-              <Suspense fallback={<TransitionHold />}>
-                <Watch />
-              </Suspense>
+              <Watch />
             </RequireAuth>
           }
         />
@@ -263,9 +258,7 @@ function AppRoutes() {
           path="/settings"
           element={
             <RequireAuth>
-              <Suspense fallback={<TransitionHold />}>
-                <SettingsPage />
-              </Suspense>
+              <SettingsPage />
             </RequireAuth>
           }
         />
