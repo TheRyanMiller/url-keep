@@ -14,7 +14,8 @@ export function resolveBookmarkDestination(
   if (bookmark.x && ((online && lookup) || (xHasCopy(bookmark.x) && (online || availableOffline))))
     return { kind: "x", href: "/x/" + bookmark.id };
   // The server names the videos this app can play. Any other video opens at its source.
-  if (bookmark.video && online) {
+  // The player still shows the title, watch status and share action without a stream.
+  if (bookmark.video) {
     return { kind: "watch", href: `/watch/${bookmark.id}` };
   }
   if (

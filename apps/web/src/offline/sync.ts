@@ -80,9 +80,15 @@ export class SyncManager {
     this.invalidate();
   }
 
-  async requestDownload(bookmarkId: string) {
+  async requestDownload(bookmarkId: string, online = false) {
     if (!isPrivateStorageGenerationCurrent(this.generation)) throw new Error("Library changed");
-    if (await requestOfflineCopy(bookmarkId, this.generation)) this.invalidate();
+    const requested = await requestOfflineCopy(bookmarkId, this.generation);
+    if (requested) {
+      const local = this.snapshot;
+      this.invalidate(true, local?.state ? { ...local, state: { ...local.state, requested } } : undefined);
+    }
+    // A user-picked copy has a known immutable ID. Don't wait for the next manifest poll.
+    if (online) this.startHydration();
   }
 
   setFullLibrary(enabled: boolean) {

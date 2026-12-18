@@ -228,6 +228,21 @@ describe("changes made on the phone", () => {
   });
 });
 
+it("starts a requested download without waiting for a manifest or fetching it twice", async () => {
+  const save = item("Read this later");
+  const remote = client({ revisions: [], pages: [] });
+  await replaceOfflineManifest([save], 1);
+  const manager = new SyncManager(remote.api);
+  const local = await manager.getLibrary();
+  await manager.requestDownload(save.bookmark.id, true);
+  await manager.requestDownload(save.bookmark.id, true);
+  await manager.waitForHydrationForTests();
+  expect(remote.getSyncRevision).not.toHaveBeenCalled();
+  expect(remote.getArticleBody).toHaveBeenCalledOnce();
+  expect(manager.peekLibrary()?.items).toBe(local.items);
+  expect(manager.peekLibrary()?.ids.has(save.bookmark.id)).toBe(true);
+});
+
 it("remembers an explicit download beyond the recent 20 and gives it priority on reconnect", async () => {
   const requested = item("Take this on the train");
   const recent = Array.from({ length: 23 }, (_, i) => item("Recent", i + 2));

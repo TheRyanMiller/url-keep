@@ -233,6 +233,7 @@ function BookmarkRow({
   bookmark,
   compact,
   available,
+  queued,
   progress,
   finished,
   live,
@@ -244,6 +245,7 @@ function BookmarkRow({
   bookmark: LibraryRow;
   compact: boolean;
   available: boolean;
+  queued: boolean;
   progress?: number;
   finished: boolean;
   /** Set when this save is the one in the player. */
@@ -309,9 +311,8 @@ function BookmarkRow({
   async function download() {
     setBusy(true);
     try {
-      await offline.manager.requestDownload(bookmark.id);
+      await offline.manager.requestDownload(bookmark.id, offline.online);
       toast(offline.online ? "queued for download" : "will download when online");
-      if (offline.online) void offline.refresh();
     } catch {
       toast.error("Couldn’t queue this download");
     } finally {
@@ -387,7 +388,14 @@ function BookmarkRow({
                 ) : (
                   <span>link only</span>
                 ))}
-              {destination.kind === "unavailable" && (!x || x.version) && <span>online only</span>}
+              {destination.kind === "unavailable" && (
+                copy ? (
+                  <span className="meta-mark" title={queued ? "download queued" : "download when online"}>
+                    <Download aria-hidden="true" size={13} />
+                    {queued ? "queued" : "download when online"}
+                  </span>
+                ) : <span>online only</span>
+              )}
               {bookmark.share_url && (
                 <span className="meta-mark" title="reader view is shared">
                   <Globe aria-label="reader view is shared" size={12} />
@@ -439,6 +447,16 @@ function BookmarkRow({
         <a className="bookmark-link" href={destination.href} target="_blank" rel="noopener noreferrer">
           {content}
         </a>
+      ) : copy ? (
+        <button
+          className="bookmark-link"
+          type="button"
+          aria-label={queued ? `Download queued for ${bookmark.title}` : `Download ${bookmark.title} when online`}
+          disabled={busy || queued}
+          onClick={() => void download()}
+        >
+          {content}
+        </button>
       ) : (
         <span className="bookmark-link is-disabled" aria-disabled="true">
           {content}
@@ -498,8 +516,9 @@ function BookmarkRow({
               </a>
             )}
             {copy && !available && (
-              <button className="menu-item" role="menuitem" type="button" onClick={() => void download()}>
-                <Download aria-hidden="true" /> {offline.online ? "download" : "download when online"}
+              <button className="menu-item" role="menuitem" type="button" disabled={queued && !offline.online}
+                onClick={() => void download()}>
+                <Download aria-hidden="true" /> {offline.online ? "download" : queued ? "download queued" : "download when online"}
               </button>
             )}
             {sharing.canShareReaderView(bookmark) && (
@@ -619,6 +638,7 @@ export function Library() {
   const [remembered] = useState(() => offline.manager.peekLibrary());
   const [bookmarks, setBookmarks] = useState<LibraryBookmark[]>(remembered?.items ?? []);
   const [changes, setChanges] = useState<PendingChange[]>(remembered?.pending ?? []);
+  const [requests, setRequests] = useState(() => new Set(remembered?.state?.requested));
   const [partialList, setPartialList] = useState(!!remembered?.state?.initial);
   const [readable, setReadable] = useState(remembered?.ids ?? new Set<string>());
   const [error, setError] = useState("");
@@ -721,6 +741,7 @@ export function Library() {
         setBookmarks(local.items);
         setReadable(local.ids);
         setChanges(local.pending);
+        setRequests(new Set(local.state?.requested));
         setPartialList(!!local.state?.initial);
         setError("");
       })
@@ -954,6 +975,7 @@ export function Library() {
                   bookmark={bookmark}
                   compact={compact}
                   available={readable.has(bookmark.id)}
+                  queued={requests.has(bookmark.id)}
                   progress={bookmark.articleId ? positions[bookmark.articleId] : undefined}
                   finished={bookmark.articleId ? finished.has(bookmark.articleId) : false}
                   live={nowPlaying?.bookmarkId === bookmark.id ? nowPlaying : null}

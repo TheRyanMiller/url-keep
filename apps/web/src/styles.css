@@ -1277,6 +1277,15 @@ textarea:focus-visible {
   opacity: 0.45;
 }
 
+button.bookmark-link {
+  text-align: start;
+}
+
+button.bookmark-link:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
 .bookmark-copy {
   flex: 1;
   min-width: 0;

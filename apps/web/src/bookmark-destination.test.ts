@@ -53,7 +53,7 @@ describe("resolveBookmarkDestination", () => {
   });
 });
 
-it("opens a video the server can play in the player while online", () => {
+it("keeps video details and watch controls accessible even when streaming is offline", () => {
   const video = bookmark({
     bucket: "videos",
     url: "https://youtu.be/AbCdEfGhI01",
@@ -64,7 +64,7 @@ it("opens a video the server can play in the player while online", () => {
     kind: "watch",
     href: "/watch/bookmark-1",
   });
-  expect(resolveBookmarkDestination(video, false, false).kind).toBe("unavailable");
+  expect(resolveBookmarkDestination(video, false, false).kind).toBe("watch");
 });
 
 it("opens a link-only video at its source, however playable its address looks", () => {

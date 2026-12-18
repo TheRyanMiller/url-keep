@@ -78,7 +78,7 @@ function Player({ item, stop }: { item: Bookmark; stop: RefObject<(() => void) |
   if (failed || !online)
     return (
       <div className="watch-error" role="status">
-        {!online ? "offline" : "playback unavailable"}
+        {!online ? "Connect to play this video." : "playback unavailable"}
         {online && (
           <a href={item.url} target="_blank" rel="noreferrer">
             open original ↗

@@ -551,11 +551,11 @@ export async function requestOfflineCopy(bookmarkId: string, generation: number)
   const id = article?.status === "complete" ? article.id : xHasCopy(bookmark?.x) ? bookmark?.x?.version : null;
   if (!id || !state) throw new Error("Copy no longer available");
   const requested = new Set(state.requested);
-  if (requested.has(bookmarkId)) return false;
+  if (requested.has(bookmarkId)) return;
   requested.add(bookmarkId);
-  await tx.objectStore("sync_meta").put({ ...state, requested: [...requested] });
-  await tx.done;
-  return true;
+  const keys = [...requested];
+  await Promise.all([tx.objectStore("sync_meta").put({ ...state, requested: keys }), tx.done]);
+  return keys;
 }
 
 export async function getBodyCoverage(downloadLimit = 0, current?: LocalLibrary) {
