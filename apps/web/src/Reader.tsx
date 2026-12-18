@@ -9,11 +9,11 @@ import { ArrowLeft, ArrowUpRight, Ellipsis, Link2, Link2Off, Moon, Share2, Sun }
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { prepareReaderContent } from "./article-sanitize";
-import { ReaderNotes } from "./ReaderNotes";
+import { Prose, ReaderNotes } from "./ReaderNotes";
 import { ReaderDockContext } from "./audio/dock";
 import type { OfflineArticle } from "./offline/db";
 import { PalettePicker } from "./PalettePicker";
-import { useReadingPosition } from "./reading-position";
+import { holdReadingPlace, useReadingPosition } from "./reading-position";
 import { useTransitionHold } from "./screen-transition";
 import { API_ORIGIN, useAuth, useOffline } from "./session";
 import { sendLink, useSharing, type Shareable } from "./share";
@@ -283,7 +283,12 @@ export function ReaderDocument({
               Aa
             </button>
             {preferencesMenuOpen ? (
-              <span aria-label="Reading preferences" className="reader-preferences-menu" role="group">
+              <span
+                aria-label="Reading preferences"
+                className="reader-preferences-menu"
+                onClickCapture={holdReadingPlace}
+                role="group"
+              >
                 <span className="reader-size-row">
                   <Segmented
                     label="Text size"
@@ -380,8 +385,9 @@ export function ReaderDocument({
           <section className="reader-sample" aria-label="Saved preview">
             {photo && <ReaderLeadImage key={photo} src={photo} alt={sample.alt} />}
             {sample.excerpt && (
-              <div className={`reader-content reader-content-size-${textSize}`}
-                   dangerouslySetInnerHTML={{ __html: sample.excerpt }} />
+              <div className={`reader-content reader-content-size-${textSize}`}>
+                <Prose html={sample.excerpt} />
+              </div>
             )}
             {sourceAvailable ? (
               <a className="reader-publisher" href={sourceHref} rel="noopener noreferrer" target="_blank">
@@ -391,8 +397,9 @@ export function ReaderDocument({
             {sample.more && (
               <details>
                 <summary>More from the saved copy</summary>
-                <div className={`reader-content reader-content-size-${textSize}`}
-                     dangerouslySetInnerHTML={{ __html: sample.more }} />
+                <div className={`reader-content reader-content-size-${textSize}`}>
+                  <Prose html={sample.more} />
+                </div>
               </details>
             )}
           </section>

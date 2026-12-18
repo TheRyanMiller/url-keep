@@ -12,8 +12,8 @@ function reference(target: EventTarget | null) {
   return target instanceof Element ? target.closest<HTMLButtonElement>("button.reader-noteref") : null;
 }
 
-// Never replace the prose or the focused marker while toggling a note.
-const Prose = memo(function Prose({ html }: { html: string }) {
+// Keep the text, loaded images and focused markers in place through size and note changes.
+export const Prose = memo(function Prose({ html }: { html: string }) {
   return <div dangerouslySetInnerHTML={{ __html: html }} />;
 });
 
@@ -78,8 +78,11 @@ export const ReaderNotes = memo(function ReaderNotes({ html, notes, size }: {
     };
   }, [open]);
 
-  if (!notes.size) return <div className={`reader-content reader-content-size-${size}`}
-    dangerouslySetInnerHTML={{ __html: html }} />;
+  if (!notes.size) return (
+    <div className={`reader-content reader-content-size-${size}`}>
+      <Prose html={html} />
+    </div>
+  );
   const citations = [...notes].filter(([key]) => !key.startsWith("s")).sort(([a], [b]) => Number(a) - Number(b));
   const key = open?.citation ?? open?.marker.value;
   const active = key && notes.get(key);

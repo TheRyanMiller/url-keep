@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReaderDocument } from "./Reader";
 
 function renderReader() {
@@ -23,6 +23,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   delete document.documentElement.dataset.style;
   delete document.documentElement.dataset.palette;
   delete document.documentElement.dataset.typeface;
@@ -30,6 +31,31 @@ afterEach(() => {
 });
 
 describe("reader preferences", () => {
+  it("keeps the current paragraph in place when the text reflows", () => {
+    renderReader();
+    fireEvent.click(screen.getByRole("button", { name: "Reading preferences" }));
+    const paragraph = screen.getByText("Readable article text.");
+    const move = vi.fn();
+    vi.stubGlobal("scrollY", 1500);
+    vi.stubGlobal("scrollBy", move);
+    let frame!: FrameRequestCallback;
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frame = callback; });
+    const hit = Object.getOwnPropertyDescriptor(document, "elementsFromPoint");
+    Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [paragraph] });
+    try {
+      vi.spyOn(paragraph, "getBoundingClientRect")
+        .mockReturnValueOnce(new DOMRect(0, 240, 350, 80))
+        .mockReturnValue(new DOMRect(0, 710, 350, 120));
+      fireEvent.click(screen.getByRole("button", { name: "L text size" }));
+      frame(0);
+      expect(screen.getByText("Readable article text.")).toBe(paragraph);
+      expect(move).toHaveBeenCalledWith(0, 470);
+    } finally {
+      if (hit) Object.defineProperty(document, "elementsFromPoint", hit);
+      else Reflect.deleteProperty(document, "elementsFromPoint");
+    }
+  });
+
   it("keeps text size and theme in one menu and persists both choices", () => {
     const reader = renderReader();
 

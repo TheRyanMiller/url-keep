@@ -79,6 +79,30 @@ function scrollRange() {
   return Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
 }
 
+// Keep the passage just below the preferences panel in view as the text reflows.
+// Hit testing avoids measuring every paragraph of a long article.
+export function holdReadingPlace() {
+  if (window.scrollY < 60 || !document.elementsFromPoint) return;
+  const x = window.innerWidth / 2;
+  const y = Math.min(window.innerHeight * 0.4, 360);
+  for (const offset of [0, 24, -24]) {
+    const block = document.elementsFromPoint(x, y + offset).find(node =>
+      node.matches(".reader-shell :is(p, li, blockquote, pre, figure, img, h1, h2, h3, .x-text)"),
+    );
+    if (!block) continue;
+    const before = block.getBoundingClientRect();
+    // In a very long paragraph, keep the same fraction of the block on screen.
+    const fraction = before.height > window.innerHeight / 2 ? (y - before.top) / before.height : 0;
+    requestAnimationFrame(() => {
+      if (!block.isConnected) return;
+      const after = block.getBoundingClientRect();
+      const shift = after.top - before.top + fraction * (after.height - before.height);
+      if (Math.abs(shift) >= 0.5) window.scrollBy(0, shift);
+    });
+    break;
+  }
+}
+
 export function useReadingPosition(articleId: string | undefined, hash: string) {
   useLayoutEffect(() => {
     if (!articleId || !activeScope()) return;
