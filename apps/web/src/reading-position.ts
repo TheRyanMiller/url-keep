@@ -33,21 +33,26 @@ function readAll(): [string, number][] {
   }
 }
 
-export function readPositions(): Record<string, number> {
+export function readPositions(all = readAll()): Record<string, number> {
   return Object.fromEntries(
-    readAll()
+    all
       .filter(([, ratio]) => inProgress(ratio))
       .slice(-LIMIT),
   );
 }
 
 /** The articles read to the end on this device. */
-export function readFinished(): Set<string> {
+export function readFinished(all = readAll()): Set<string> {
   return new Set(
-    readAll()
+    all
       .filter(([, ratio]) => finished(ratio))
       .map(([id]) => id),
   );
+}
+
+export function readProgress() {
+  const all = readAll();
+  return { positions: readPositions(all), finished: readFinished(all) };
 }
 
 function savePosition(id: string, ratio: number) {
@@ -78,7 +83,11 @@ export function useReadingPosition(articleId: string | undefined, hash: string) 
   useLayoutEffect(() => {
     if (!articleId || !activeScope()) return;
     const generation = getPrivateStorageGeneration();
-    if (!hash) window.scrollTo(0, Math.round((readPositions()[articleId] ?? 0) * scrollRange()));
+    if (!hash) {
+      const position = readPositions()[articleId];
+      // Only a resumed article needs to lay out the entire document before the first paint.
+      window.scrollTo(0, position ? Math.round(position * scrollRange()) : 0);
+    }
 
     let timer = 0;
     let pending: number;

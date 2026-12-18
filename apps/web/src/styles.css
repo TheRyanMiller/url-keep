@@ -1735,6 +1735,11 @@ button.bookmark-link:disabled {
   text-wrap: pretty;
 }
 
+/* WebKit can spend several frames optimizing line endings across hundreds of paragraphs. */
+.reader-shell[data-long-read] .reader-content {
+  text-wrap: wrap;
+}
+
 .reader-content-size-s {
   --reader-font-size: 14px;
 }

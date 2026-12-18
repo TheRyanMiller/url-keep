@@ -345,7 +345,10 @@ export function ReaderDocument({
         <div className="reader-dock" ref={setDock} />
         {readable && !preview ? <span aria-hidden="true" className="reader-progress" /> : null}
       </header>
-      {renderBody ? renderBody(textSize) : <article className="reader-shell">
+      {renderBody ? renderBody(textSize) : <article
+        className="reader-shell"
+        data-long-read={html && html.length > 50_000 ? true : undefined}
+      >
         <header className="reader-header">
           <div className="reader-meta">
             {primarySourceLabel ? <span className="reader-meta-item">{primarySourceLabel}</span> : null}

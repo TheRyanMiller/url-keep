@@ -23,6 +23,13 @@ function scroll(top: number) {
   window.dispatchEvent(new Event("scroll"));
 }
 
+it("does not measure the whole document to open a new article at the top", () => {
+  const height = vi.spyOn(document.documentElement, "scrollHeight", "get");
+  renderHook(() => useReadingPosition("new", ""));
+  expect(height).not.toHaveBeenCalled();
+  expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
+});
+
 it("resumes the exact article, starts a replacement at the top and forgets finished copies", () => {
   const reader = renderHook((id) => useReadingPosition(id, ""), { initialProps: "one" });
   scroll(350);

@@ -32,7 +32,7 @@ import { resolveBookmarkDestination } from "./bookmark-destination";
 import { haptic } from "./haptics";
 import type { LibraryBookmark, PendingChange } from "./offline/db";
 import { libraryRows, searchRows, shelf, xLabel, XMark, type LibraryRow } from "./x/library";
-import { readFinished, readPositions } from "./reading-position";
+import { readProgress } from "./reading-position";
 import { useTransitionHold } from "./screen-transition";
 import { SaveDialog, sharedUrl } from "./SaveDialog";
 import { useAuth, useOffline } from "./session";
@@ -702,8 +702,7 @@ export function Library() {
     }
     return until;
   }, [bookmarks]);
-  const [positions] = useState(readPositions);
-  const [finished] = useState(readFinished);
+  const [{ positions, finished }] = useState(readProgress);
 
   // The page count belongs to one view of the list and starts over when it changes.
   const view = activeTab + "\n" + videoFilter + "\n" + needle;
