@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   captureResponseSchema,
   syncRevisionResponseSchema,
@@ -6,6 +6,7 @@ import {
   type ManifestResponse,
 } from "@url-keep/shared";
 import { runOneExtraction } from "./jobs";
+import { newToken } from "./accounts";
 import { createApp } from "./app";
 import { testDatabase } from "./test-database";
 import { hashPassword, makeId, nowIso } from "./utils";
@@ -25,6 +26,8 @@ describe("api", () => {
   let store: ReturnType<typeof testDatabase>;
   let app: ReturnType<typeof createApp>;
   let user: UserRecord;
+  let passwordHash: string;
+
   async function processNextArticle(text = "offline article text ") {
     const result = await runOneExtraction({
       DB: store.db,
@@ -53,17 +56,28 @@ describe("api", () => {
       "X-URL-Keep": "1",
     };
   }
-  beforeEach(async () => {
+
+  beforeAll(async () => {
+    passwordHash = await hashPassword("secret");
+  });
+
+  beforeEach(() => {
     store = testDatabase(false);
     app = createApp();
     user = {
       id: "user-1",
       email: "me@example.com",
-      passwordHash: await hashPassword("secret"),
+      passwordHash,
       createdAt: nowIso(),
     };
     store.accounts.insertUser(user);
   });
+
+  function deviceToken() {
+    const { record, token } = newToken(user, "web app", "device", TEST_ENV.TOKEN_PEPPER);
+    expect(store.accounts.insertAccessToken(record, user.passwordHash)).toBe(true);
+    return token;
+  }
 
   async function login(clientName = "web app") {
     const response = await request("http://localhost/auth/login", {
@@ -114,7 +128,7 @@ describe("api", () => {
   }
 
   it("coalesces simultaneous phone and browser saves without invalidating sync on repeat", async () => {
-    const { token } = await login();
+    const token = deviceToken();
     const save = (source: string) =>
       request("http://localhost/bookmarks", {
         method: "POST",
@@ -177,7 +191,7 @@ describe("api", () => {
   });
 
   it("creates metadata only and returns authoritative mutation patches", async () => {
-    const { token } = await login();
+    const token = deviceToken();
     const created = await createBookmark(token, "https://example.com/post");
 
     expect(created.item.bookmark).toMatchObject({
@@ -210,7 +224,7 @@ describe("api", () => {
   });
 
   it("preserves user titles and canonicalizes special bookmark URLs", async () => {
-    const { token } = await login();
+    const token = deviceToken();
     const created = await createBookmark(token, "https://example.com/title", {
       title: "Client title",
       saved_via: "extension",
@@ -255,7 +269,7 @@ describe("api", () => {
 
   it("syncs video checkpoints separately and rejects a stale rewind", async () => {
     const session = await web();
-    const { token } = await login();
+    const token = deviceToken();
     const item = await createBookmark(token, "https://youtu.be/AbCdEfGh123");
     const id = item.item.bookmark.id;
     const revision = store.getSyncRevision(user.id);
@@ -279,7 +293,7 @@ describe("api", () => {
   });
 
   it("accepts bounded raw capture and exposes body only by immutable article id", async () => {
-    const { token } = await login();
+    const token = deviceToken();
     const created = await createBookmark(token, "https://example.com/live/article", {
       saved_via: "ios_share",
     });
@@ -336,7 +350,7 @@ describe("api", () => {
   });
 
   it("keeps a full subscriber article, its public link and audio until the reviewed teaser is approved", async () => {
-    const { token } = await login();
+    const token = deviceToken();
     const id = (
       await createBookmark(token, "https://example.com/subscriber", { saved_via: "ios_share" })
     ).item.bookmark.id;
@@ -411,7 +425,7 @@ describe("api", () => {
   });
 
   it("enforces raw capture content type and streamed byte limits", async () => {
-    const { token } = await login();
+    const token = deviceToken();
     const created = await createBookmark(token, "https://example.com/limits");
     const id = created.item.bookmark.id;
 
@@ -448,7 +462,7 @@ describe("api", () => {
   });
 
   it("coalesces manual retries with queued work and protects complete client copies", async () => {
-    const { token } = await login();
+    const token = deviceToken();
     const created = await createBookmark(token, "https://example.com/extract");
     const id = created.item.bookmark.id;
     const first = await extractBookmark(token, id);
@@ -498,7 +512,7 @@ describe("api", () => {
   });
 
   it("conditionally replays edits without overwriting a newer title or deleting a replacement copy", async () => {
-    const { token } = await login();
+    const token = deviceToken();
     const { item } = await createBookmark(token, "https://example.com/started-offline");
     const id = item.bookmark.id;
     const address = "http://localhost/bookmarks/" + id;
@@ -530,7 +544,7 @@ describe("api", () => {
   });
 
   it("returns the same current saves as a full list after concurrent changes, without unchanged rows", async () => {
-    const { token } = await login();
+    const token = deviceToken();
     const headers = { Authorization: "Bearer " + token, "Content-Type": "application/json" };
     const revision = async (since: number) => {
       const response = await request("http://localhost/sync/revision?since=" + since, { headers });
@@ -567,7 +581,7 @@ describe("api", () => {
   });
 
   it("bounds change history and isolates equal revisions on different accounts", async () => {
-    const { token } = await login();
+    const token = deviceToken();
     const { item } = await createBookmark(token, "https://example.com/bounded");
     const first = store.getSyncRevision(user.id);
     store.db.transaction(() => {
@@ -593,7 +607,7 @@ describe("api", () => {
   });
 
   it("keeps the first page small and batches later pages without losing timestamp ties", async () => {
-    const { token } = await login();
+    const token = deviceToken();
     const headers = { Authorization: "Bearer " + token };
     const ids = Array.from({ length: 605 }, () => makeId()).sort().reverse();
     const time = nowIso();
@@ -624,7 +638,7 @@ describe("api", () => {
   });
 
   it("serves a paginated metadata manifest with a separate monotonic revision", async () => {
-    const { token } = await login();
+    const token = deviceToken();
     const initialRevision = await request("http://localhost/sync/revision", {
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -678,7 +692,7 @@ describe("api", () => {
   });
 
   it("removes the legacy list, status, bundle, and JSON body read routes", async () => {
-    const { token } = await login();
+    const token = deviceToken();
     const headers = { Authorization: `Bearer ${token}` };
     expect((await request("http://localhost/bookmarks", { headers })).status).toBe(404);
     expect((await request("http://localhost/offline/status", { headers })).status).toBe(404);
@@ -687,7 +701,7 @@ describe("api", () => {
   });
 
   it("publishes metadata and HTML separately, idempotently, and revokes on replacement", async () => {
-    const { token } = await login();
+    const token = deviceToken();
     const created = await createBookmark(token, "https://example.com/shareable", {
       image_url: "https://cdn.example.com/shareable.jpg",
     });
@@ -775,7 +789,7 @@ describe("api", () => {
   });
 
   it("labels a paywall teaser as a possible preview, lets it be published and never lets one quietly replace a full copy", async () => {
-    const { token } = await login();
+    const token = deviceToken();
     const headers = { Authorization: `Bearer ${token}` };
     const id = (await createBookmark(token, "https://example.com/paid")).item.bookmark.id;
     const capture = (text: string, base?: string, upgrade = false) =>
@@ -816,7 +830,7 @@ describe("api", () => {
   });
 
   it("lists the live reader link with each save and bumps the revision when it changes", async () => {
-    const { token } = await login();
+    const token = deviceToken();
     const headers = { Authorization: `Bearer ${token}` };
     const id = (await createBookmark(token, "https://example.com/listed")).item.bookmark.id;
     await processNextArticle();
@@ -852,7 +866,7 @@ describe("api", () => {
   });
 
   it("finds the NYT app and plain article links in either order without merging other queries", async () => {
-    const { token } = await login();
+    const token = deviceToken();
     const tag = "?smid=nytcore-ios-share";
     const story = "https://www.nytimes.com/2026/12/14/news/story.html";
     for (const taggedFirst of [true, false]) {
@@ -877,7 +891,7 @@ describe("api", () => {
   });
 
   it("deletes only the selected bookmark even if an encoded URL looks the same", async () => {
-    const { token } = await login();
+    const token = deviceToken();
     const literal = await createBookmark(token, "https://example.com/a|b?[x]=a+b");
     const encoded = await createBookmark(token, "https://example.com/a%7Cb?%5Bx%5D=a+b");
     const id = literal.item.bookmark.id;
