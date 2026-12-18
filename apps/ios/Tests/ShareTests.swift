@@ -187,31 +187,43 @@ extension WebKitTests {
         let name = "share-tests-\(UUID().uuidString)"
         let settings = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { settings.removePersistentDomain(forName: name) }
-        // One share: whether the site still knew the visitor, who then signs in.
-        func signedIn(_ library: UUID) async -> Bool {
+        // Each share opens a fresh web view. Let the publisher check its own cookie
+        // and sign the visitor in, just as it does on the first visit in the sheet.
+        let paper = try await Site(["/story": (200, ["Content-Type": "text/html", "Cache-Control": "no-store"], """
+            <html><body><script>
+            const returning = document.cookie.split("; ").includes("subscriber=1")
+            document.cookie = "subscriber=1; Path=/; Max-Age=3600"
+            document.title = returning ? "Welcome back" : "Welcome"
+            </script></body></html>
+            """)])
+        func signedIn(_ library: UUID) async throws -> Bool {
             let sites = await WKWebsiteDataStore.sites(for: library, settings: settings)
             XCTAssertEqual(sites.identifier, library)
-            let cookie = HTTPCookie(properties: [.domain: "example.com", .path: "/", .name: "session", .value: "1",
-                                                 .expires: Date.now.addingTimeInterval(3600)])!
-            let known = await sites.httpCookieStore.allCookies().contains { $0.name == "session" }
-            await sites.httpCookieStore.setCookie(cookie)
-            return known
+            let page = PageCapture(sites: sites)
+            page.open(paper.url("/story"))
+            for _ in 0..<400 {
+                if page.web.title == "Welcome back" { return true }
+                if page.web.title == "Welcome" { return false }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTFail("The publisher did not finish checking the subscription")
+            return false
         }
         let first = UUID(), second = UUID()
-        var known = await signedIn(first)
+        var known = try await signedIn(first)
         XCTAssertFalse(known)
-        known = await signedIn(first)
+        known = try await signedIn(first)
         XCTAssertTrue(known, "a sign-in lasts from one share to the next")
         // Another sign-in to URL Keep starts clean. The first one's sites are removed as well, once
         // nothing in the process still holds them, which a test that just used them cannot promise.
-        known = await signedIn(second)
+        known = try await signedIn(second)
         XCTAssertFalse(known)
         // Asked in Settings to forget: the next share starts clean, once.
         settings.set(true, forKey: KeepAppearance.forgetSites)
-        known = await signedIn(second)
+        known = try await signedIn(second)
         XCTAssertFalse(known)
         XCTAssertFalse(settings.bool(forKey: KeepAppearance.forgetSites))
-        known = await signedIn(second)
+        known = try await signedIn(second)
         XCTAssertTrue(known)
     }
 

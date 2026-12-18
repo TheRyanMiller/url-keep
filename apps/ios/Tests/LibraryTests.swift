@@ -791,8 +791,14 @@ final class LibraryTests: XCTestCase {
             return audio
         }
         defer { player.stop() }
-        try player.start(url, entry: copy, from: 1, files: files)
+        try player.start(url, entry: copy, from: 1, files: files, paused: true)
+        XCTAssertEqual(player.elapsed, 1, accuracy: 0.1)
+        player.toggle()
         for decodeError in [true, false] {
+            XCTAssertTrue(player.playing)
+            // Playback advances even while the system is setting up lock screen controls.
+            let heard = player.elapsed
+            XCTAssertGreaterThanOrEqual(heard, 0.9)
             let audio = try XCTUnwrap(current)
             let delegate = try XCTUnwrap(audio.delegate)
             // Simulate a failed decoder that has already lost its own clock.
@@ -805,13 +811,16 @@ final class LibraryTests: XCTestCase {
             }
             for _ in 0..<50 where player.playing { try await Task.sleep(for: .milliseconds(20)) }
             XCTAssertFalse(player.playing)
-            XCTAssertEqual(player.elapsed, 1, accuracy: 0.1)
+            XCTAssertEqual(player.elapsed, heard, accuracy: 0.1)
             XCTAssertEqual(Narration.remembered, id)
             let saved = await files.time(id)
-            XCTAssertEqual(saved, 1, accuracy: 0.1)
+            XCTAssertEqual(saved, heard, accuracy: 0.1)
+            let reopened = try XCTUnwrap(current)
+            XCTAssertFalse(reopened === audio)
+            XCTAssertEqual(reopened.currentTime, heard, accuracy: 0.1)
             player.toggle()
             XCTAssertTrue(player.playing)
-            XCTAssertEqual(player.elapsed, 1, accuracy: 0.1)
+            XCTAssertGreaterThanOrEqual(player.elapsed, heard - 0.1)
         }
     }
 
