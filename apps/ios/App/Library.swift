@@ -1337,7 +1337,6 @@ final class Library {
     func close(keepEdits: Bool = false) async throws {
         closed = true
         opening?.cancel()
-        videos.close()
         syncTask?.cancel()
         finishing?.cancel()
         urgent?.cancel()
@@ -1346,6 +1345,9 @@ final class Library {
         outbox?.timings(for: api.session).clear()
         outbox?.keep(trail: nil, for: api.session)
         stopDownloads()
+        // A failed progress write must not prevent the download directory from closing.
+        let videoResult = Result { try videos.close(keepEdits: keepEdits) }
         try await files.close(keepEdits: keepEdits)
+        try videoResult.get()
     }
 }

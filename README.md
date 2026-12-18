@@ -40,7 +40,7 @@ Headphones on iPhone mark downloaded audio. On the web, open a narrated article 
 
 Without a connection you can search, read, resume, mark videos watched, add links, rename saves and delete them. Changes stay on this device across restarts. On iPhone, tap the pending count to read a captured Safari page while it waits to send. A link alone needs the server to fetch its text. Open URL Keep when connected to send pending changes and check any that need attention. A deletion takes down the public link only after the server accepts it.
 
-If your session expires, sign back in to the same account to send pending links, renames and deletions. Signing out yourself or clearing site data removes local copies and can discard unsent changes. Keep the app signed in while traveling. Browser storage can also be evicted if the device runs low on space.
+If your session expires, sign back in to the same account to send pending links, renames, deletions and video progress. Signing out yourself or clearing site data removes local copies and can discard unsent changes. Keep the app signed in while traveling. Browser storage can also be evicted if the device runs low on space.
 
 ## Getting a full article
 

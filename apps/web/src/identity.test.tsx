@@ -87,6 +87,7 @@ it("opens in airplane mode with no requests, then verifies the session on reconn
 
 it("retains downloads through a server outage, but honors local logout when unreachable", async () => {
   await (await getOfflineDb()).add("outbox", pending);
+  localStorage.setItem("url_keep_watch:" + account, JSON.stringify({ rows: [["clip", { pending: true }]] }));
   vi.stubGlobal("fetch", vi.fn(async () => new Response("Unavailable", { status: 503 })));
   open();
   await screen.findByText("opened locally");
@@ -96,6 +97,7 @@ it("retains downloads through a server outage, but honors local logout when unre
   await screen.findByText("signed out");
   expect(activeScope()).toBeNull();
   expect(JSON.parse(localStorage.getItem(sessionKey)!).user).toBeNull();
+  expect(localStorage.getItem("url_keep_watch:" + account)).toBeNull();
   bindPrivateStorage(account);
   expect(await (await getOfflineDb()).count("outbox")).toBe(0);
 });
@@ -103,6 +105,9 @@ it("retains downloads through a server outage, but honors local logout when unre
 it.each(["same account", "different account", "restored server"])(
   "keeps only unsent edits after expiry and scopes them on login with the %s", async reason => {
     await (await getOfflineDb()).add("outbox", pending);
+    const point = { position: 35, duration: 300, watched: false, sequence: 7 };
+    const unsent = ["clip", { ...point, pending: true }];
+    localStorage.setItem("url_keep_watch:" + account, JSON.stringify({ cursor: 7, rows: [unsent, ["saved", point]] }));
     const nextUser = reason === "different account" ? { ...user, id: "another" } : user;
     let server = instance;
     vi.stubGlobal("fetch", vi.fn(async (path: string) => path === "/api/instance"
@@ -123,6 +128,8 @@ it.each(["same account", "different account", "restored server"])(
     fireEvent.click(screen.getByText("sign in"));
     await screen.findByText("sign out");
     expect(activeScope()).toBe(storageScope(location.origin, server, nextUser.id));
+    const history = localStorage.getItem("url_keep_watch:" + activeScope());
+    expect(JSON.parse(history ?? "null")).toEqual(reason === "same account" ? { cursor: 0, rows: [unsent] } : null);
     const db = await getOfflineDb();
     expect(await db.count("sync_meta")).toBe(0);
     expect(await db.getAll("outbox")).toEqual(reason === "same account" ? [{ ...pending, key: expect.any(Number) }] : []);

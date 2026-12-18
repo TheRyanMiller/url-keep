@@ -28,6 +28,7 @@ private struct VideoIndex: Codable {
 final class VideoLibrary {
     private let api: LibraryAPI
     private let folder: URL
+    private let unsent: URL
     private var index = VideoIndex()
     private var closed = false
     @ObservationIgnored private var syncing: Task<Void, Never>?
@@ -37,6 +38,7 @@ final class VideoLibrary {
     init(api: LibraryAPI, root: URL) {
         self.api = api
         folder = root.appending(path: api.session.libraryID.uuidString + "/videos", directoryHint: .isDirectory)
+        unsent = LibraryFiles.pendingFile(for: api.session, root: root).appendingPathExtension("watch")
     }
 
     func open() {
@@ -44,6 +46,9 @@ final class VideoLibrary {
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let file = folder.appending(path: "index")
+            if !FileManager.default.fileExists(atPath: file.path), FileManager.default.fileExists(atPath: unsent.path) {
+                try FileManager.default.moveItem(at: unsent, to: file)
+            }
             if FileManager.default.fileExists(atPath: file.path) {
                 index = try JSONDecoder().decode(VideoIndex.self, from: Data(contentsOf: file))
             }
@@ -65,10 +70,20 @@ final class VideoLibrary {
         persist()
     }
 
-    func close() {
+    func close(keepEdits: Bool = false) throws {
         closed = true
         syncing?.cancel()
         for task in writing.values { task.cancel() }
+        if keepEdits && !index.pending.isEmpty {
+            // Start the next login at cursor zero so it fetches the rest of the history.
+            let points = index.points.filter { index.pending.contains($0.key) }
+            let waiting = VideoIndex(points: points, pending: index.pending)
+            try LibraryFiles.prepareDirectory(unsent.deletingLastPathComponent())
+            try JSONEncoder().encode(waiting).write(to: unsent,
+                                                   options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        } else if !keepEdits && FileManager.default.fileExists(atPath: unsent.path) {
+            try FileManager.default.removeItem(at: unsent)
+        }
     }
 
     func point(_ id: String) -> WatchPoint { index.points[id] ?? WatchPoint(bookmark_id: id) }

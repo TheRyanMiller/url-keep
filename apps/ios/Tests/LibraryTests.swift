@@ -118,7 +118,7 @@ final class LibraryTests: XCTestCase {
         local.open()
         local.record(id, position: 95, duration: 300, watched: false)
         await local.sync().value
-        local.close()
+        try local.close()
         let other = VideoLibrary(api: LibraryAPI(session, client: offline), root: root)
         other.open()
         XCTAssertEqual(other.point(id).position, 0)
@@ -141,6 +141,42 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(point.sequence, 0)
         XCTAssertTrue(restored.point(id).watched)
         XCTAssertEqual(restored.point(id).sequence, 7)
+    }
+
+    @MainActor
+    func testExpiryKeepsOnlyUnsentWatchProgressForTheSameAccount() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let other = UUID().uuidString
+        let history = #"{"items":[{"bookmark_id":"\#(other)","position":25,"duration":300,"watched":false,"sequence":7}]}"#
+        let account = session
+        let local = Library(account, client: api([history, "expired"]).client, root: root, outbox: nil)
+        local.videos.open()
+        await local.videos.sync().value
+        XCTAssertEqual(local.videos.point(other).position, 25)
+        local.videos.toggle(id)
+        await Task.yield()
+        try await local.close(keepEdits: true)
+        _ = try await LibraryFiles.restoreSession(root: root) { nil }
+
+        let different = Session(origin: origin, instance: info, libraryID: UUID(), token: "other",
+                                user: .init(id: "other", email: "other@example.test"))
+        let stranger = Library(different, root: root, outbox: nil)
+        stranger.videos.open()
+        XCTAssertFalse(stranger.videos.point(id).watched)
+        try await stranger.close()
+
+        var requests = [URLRequest]()
+        let sent = #"{"applied":true,"state":{"bookmark_id":"\#(id)","position":0,"duration":0,"watched":true,"sequence":8}}"#
+        let online = Library(session, client: api([sent, history]) { requests.append($0) }.client, root: root, outbox: nil)
+        online.videos.open()
+        XCTAssertTrue(online.videos.point(id).watched)
+        XCTAssertEqual(online.videos.point(other).position, 0)
+        await online.videos.sync().value
+        XCTAssertEqual(requests.map(\.httpMethod), ["PUT", "GET"])
+        XCTAssertEqual(requests.last?.url?.query, "after=0")
+        XCTAssertEqual(online.videos.point(other).position, 25)
+        try await online.close()
     }
 
     func testSmallSyncMergesAddedEditedAndRemovedItemsWithoutPaging() async throws {

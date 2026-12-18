@@ -86,11 +86,15 @@ actor LibraryFiles {
 
     // A fresh login gets a new download directory. Only pending edits follow the same
     // account across logins, and never across a server restore.
-    init(session: Session, root: URL = LibraryFiles.root, audio: AudioTransport? = nil) {
+    static func pendingFile(for session: Session, root: URL) -> URL {
         let scope = [session.origin.absoluteString, session.instance.id, session.instance.epoch, session.user.id]
         let key = SHA256.hash(data: Data(scope.joined(separator: "\0").utf8)).map { String(format: "%02x", $0) }.joined()
+        return root.appending(path: pending).appending(path: key)
+    }
+
+    init(session: Session, root: URL = LibraryFiles.root, audio: AudioTransport? = nil) {
         self.init(id: session.libraryID, root: root, audio: audio,
-                  editFile: root.appending(path: Self.pending).appending(path: key))
+                  editFile: Self.pendingFile(for: session, root: root))
     }
 
     init(id: UUID, root: URL = LibraryFiles.root, audio: AudioTransport? = nil, editFile: URL? = nil) {
@@ -123,10 +127,10 @@ actor LibraryFiles {
         let previousArticles: [String: Entry.Article]?
     }
 
-    private func prepareDirectory(_ url: URL) throws {
+    static func prepareDirectory(_ url: URL) throws {
         var folder = url
-        try manager.createDirectory(at: folder, withIntermediateDirectories: true,
-                                    attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
         var options = URLResourceValues()
         options.isExcludedFromBackup = true
         try folder.setResourceValues(options)
@@ -134,12 +138,12 @@ actor LibraryFiles {
 
     func open(showRecent: (@MainActor (Local) -> Void)? = nil) async throws -> Local {
         guard !closed else { throw CancellationError() }
-        try prepareDirectory(directory)
+        try Self.prepareDirectory(directory)
         let data = try? Data(contentsOf: directory.appending(path: "index"), options: .mappedIfSafe)
         // Move the previous per-login queue once, without decoding or replacing its contents.
         let legacy = directory.appending(path: "edits")
         if editFile != legacy && manager.fileExists(atPath: legacy.path) {
-            try prepareDirectory(editFile.deletingLastPathComponent())
+            try Self.prepareDirectory(editFile.deletingLastPathComponent())
             try manager.moveItem(at: legacy, to: editFile)
         }
         // A damaged queue must neither block access to downloaded articles nor get overwritten.
@@ -254,7 +258,7 @@ actor LibraryFiles {
         if next.isEmpty {
             if manager.fileExists(atPath: editFile.path) { try manager.removeItem(at: editFile) }
         } else {
-            try prepareDirectory(editFile.deletingLastPathComponent())
+            try Self.prepareDirectory(editFile.deletingLastPathComponent())
             try JSONEncoder().encode(next).write(to: editFile,
                                                  options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         }

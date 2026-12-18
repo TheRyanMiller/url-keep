@@ -18,6 +18,20 @@ export function audioCacheName() {
   if (!scope) throw new Error("No active library");
   return "url-keep-audio:" + scope;
 }
+
+function retainPendingWatchRows(key: string) {
+  try {
+    const data = JSON.parse(localStorage.getItem(key) ?? "null");
+    const rows = data?.rows.filter(([, point]: [string, { pending?: boolean }]) => point.pending);
+    if (!rows?.length) return false;
+    // A new login has to fetch acknowledged positions from the beginning.
+    localStorage.setItem(key, JSON.stringify({ cursor: 0, rows }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function clearDetachedStorage(old: string, keepPending = false) {
   if (scope === old) return;
   if (keepPending) {
@@ -36,6 +50,7 @@ export function clearDetachedStorage(old: string, keepPending = false) {
   if (typeof caches !== "undefined") void caches.delete("url-keep-audio:" + old).catch(() => {});
   try {
     for (const key of Object.keys(localStorage)) {
+      if (keepPending && key === "url_keep_watch:" + old && retainPendingWatchRows(key)) continue;
       if (
         key.startsWith("url_keep_audio_position:" + old + ":") ||
         key === "url_keep_audio_track:" + old ||
