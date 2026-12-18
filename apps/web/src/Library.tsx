@@ -1022,12 +1022,11 @@ export function Library() {
             if (tab === "all") next.delete("tab");
             else next.set("tab", tab);
             const total = loading ? "…" : totals[tab];
-            const name = tab === "x" ? "X posts and threads" : tabLabels[tab];
             return (
               <Link
                 key={tab}
                 aria-current={activeTab === tab ? "page" : undefined}
-                aria-label={`${name} ${total}`}
+                aria-label={`${tabLabels[tab]} ${total}`}
                 className="chip"
                 data-haptic="selection"
                 title={tab === "x" ? "X posts, threads and articles" : tabLabels[tab]}
