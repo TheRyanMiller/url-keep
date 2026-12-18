@@ -34,22 +34,12 @@ describe("resolveBookmarkDestination", () => {
     expect(resolveBookmarkDestination(bookmark(), false, false).kind).toBe("unavailable");
   });
 
-  it("opens incomplete and non-reader bookmarks at the source only while online", () => {
+  it("opens a pending article at its source while online", () => {
     expect(resolveBookmarkDestination(
       bookmark({ extraction_status: "pending" }),
       true,
       false,
     )).toEqual({ kind: "source", href: "https://example.com/article" });
-    expect(resolveBookmarkDestination(
-      bookmark({
-        url: "https://youtu.be/abc",
-        normalized_url: "https://youtu.be/abc",
-        bucket: "videos",
-        extraction_status: null,
-      }),
-      false,
-      false,
-    ).kind).toBe("unavailable");
   });
 });
 

@@ -31,7 +31,7 @@ afterEach(() => {
 
 describe("reader preferences", () => {
   it("keeps text size and theme in one menu and persists both choices", () => {
-    renderReader();
+    const reader = renderReader();
 
     fireEvent.click(screen.getByRole("button", { name: "Reading preferences" }));
     expect(screen.getByRole("group", { name: "Reading preferences" })).toBeVisible();
@@ -44,7 +44,6 @@ describe("reader preferences", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Switch to dark theme" }));
     expect(document.documentElement.dataset.theme).toBe("dark");
-    expect(localStorage.getItem("url_keep_theme")).toBe("dark");
     expect(screen.getByRole("button", { name: "Switch to light theme" })).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "L text size" }));
@@ -54,6 +53,10 @@ describe("reader preferences", () => {
 
     fireEvent.pointerDown(document.body);
     expect(screen.queryByRole("group", { name: "Reading preferences" })).not.toBeInTheDocument();
+
+    reader.unmount();
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(localStorage.getItem("url_keep_theme")).toBe("dark");
   });
 
   it("changes the typeface without losing the chosen style or reading size", () => {
@@ -92,16 +95,5 @@ describe("reader preferences", () => {
     expect(screen.getByRole("button", { name: "plum" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("article")).toBe(article);
     expect(document.querySelector(".reader-content")).toHaveClass("reader-content-size-l");
-  });
-
-  it("keeps the chosen theme for the whole app after the reader closes", () => {
-    const reader = renderReader();
-    fireEvent.click(screen.getByRole("button", { name: "Reading preferences" }));
-    fireEvent.click(screen.getByRole("button", { name: "Switch to dark theme" }));
-
-    reader.unmount();
-
-    expect(document.documentElement.dataset.theme).toBe("dark");
-    expect(localStorage.getItem("url_keep_theme")).toBe("dark");
   });
 });

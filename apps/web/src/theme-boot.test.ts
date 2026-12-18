@@ -33,19 +33,6 @@ it("starts in the classic style with light bars when nothing is saved", () => {
   expect(bars()).toEqual(["#fcfcfb", "#fcfcfb"]);
 });
 
-it("gives a saved style its own typeface, as the app will, and leaves the palette alone", () => {
-  localStorage.setItem("url_keep_theme", "dark");
-  localStorage.setItem("url_keep_style", "press");
-  new Function(boot)();
-  expect(root.dataset).toMatchObject({
-    theme: "dark",
-    style: "press",
-    typeface: "serif",
-    palette: "graphite",
-  });
-  expect(bars()).toEqual(["#0e0f11", "#0e0f11"]);
-});
-
 it("paints both browser bars with the selected palette in either mode before React starts", () => {
   const css = readFileSync(resolve(import.meta.dirname, "styles.css"), "utf8");
   for (const name of ["graphite", "paper", "sage", "atlantic", "plum"]) {
@@ -56,7 +43,7 @@ it("paints both browser bars with the selected palette in either mode before Rea
       localStorage.setItem("url_keep_palette", name);
       localStorage.setItem("url_keep_theme", mode);
       new Function(boot)();
-      expect(root.dataset).toMatchObject({ palette: name, style: "press", theme: mode });
+      expect(root.dataset).toMatchObject({ palette: name, style: "press", typeface: "serif", theme: mode });
       const page = colors[mode === "light" ? 1 : 2];
       expect(bars()).toEqual([page, page]);
     }

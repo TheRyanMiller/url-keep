@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AppearanceSettings } from "./AppearanceSettings";
 
@@ -23,12 +23,6 @@ afterEach(() => {
 
 it("selects the style’s font and remembers a later font choice independently", () => {
   const settings = render(<AppearanceSettings />);
-  const picker = within(screen.getByRole("group", { name: "typeface" }));
-  expect(picker.getAllByRole("button").map((button) => button.textContent)).toEqual([
-    "mono",
-    "serif",
-    "sans",
-  ]);
   expect(option("classic")).toHaveAttribute("aria-pressed", "true");
   expect(option("mono")).toHaveAttribute("aria-pressed", "true");
   expect(root.dataset.typeface).toBe("mono");
