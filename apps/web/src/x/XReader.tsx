@@ -50,11 +50,10 @@ function Reader({ id }: { id: string }) {
   const [reload, retry] = useState(0);
   const x = row?.x;
   const posts = thread?.posts ?? [];
-  const here = posts.findIndex((p) => p.id === x?.post_id);
-  const canFocusPost = posts.length > 1 && here >= 0;
+  const isThread = posts.length > 1;
+  const canFocusPost = isThread && posts.some((p) => p.id === x?.post_id);
   const single = savedOnly && canFocusPost;
   const preparing = x?.status === "loading";
-  const postIds = useMemo(() => new Set(row?.saves?.map((s) => s.x!.post_id)), [row?.saves]);
   const canLoad = instance.capabilities.x_threads && online;
   useTransitionHold(loading);
   useXPosition(x?.group_id ?? null, thread?.version, location.hash, single);
@@ -155,17 +154,18 @@ function Reader({ id }: { id: string }) {
   const back = <BackLink fallback="/?tab=x" />;
   const openOutline = () => {
     const headings = ".x-blocks > :is(h2, h3)[id]";
-    setOutline(currentSection(document.querySelectorAll(posts.length > 1 ? ".x-post, " + headings : headings)));
+    setOutline(currentSection(document.querySelectorAll(isThread ? ".x-post, " + headings : headings)));
   };
   const sections = useMemo(() => {
     const links: SectionLink[] = [];
+    const savedPosts = new Set(row?.saves?.map((save) => save.x?.post_id));
     for (const [index, post] of posts.entries()) {
-      if (posts.length > 1) {
+      if (isThread) {
         links.push({
           id: "post-" + post.id,
           title: xTitle(post.headline || post.parts.map(part => part.text).join(""), post.handle),
           number: index + 1,
-          saved: postIds.has(post.id),
+          saved: savedPosts.has(post.id),
         });
       }
       post.blocks?.forEach((block, i) => {
@@ -174,13 +174,13 @@ function Reader({ id }: { id: string }) {
             id: blockId(post.id, i),
             title: block.parts.map(part => part.text).join(""),
             number: posts.length === 1 ? links.length + 1 : undefined,
-            nested: posts.length > 1 || block.kind === "subheading",
+            nested: isThread || block.kind === "subheading",
           });
         }
       });
     }
     return links;
-  }, [posts, postIds]);
+  }, [posts, isThread, row?.saves]);
   const jump = (target: string, focusPost = false) => {
     setSavedOnly(focusPost);
     setOutline(null);
@@ -188,7 +188,33 @@ function Reader({ id }: { id: string }) {
   };
   const show = thread && thread.version === x?.version && xHasCopy(x) ? thread : null;
   const isArticle = x?.article;
-  const showsSummary = isArticle || sections.length > 0;
+  const showsSummary = !isThread && (isArticle || sections.length > 0);
+  const copyStatus = show && (
+    <>
+      {!single && x?.partial && <span>partial</span>}
+      {!show.temporary && (
+        <span
+          aria-label={online ? "Available offline" : "Offline"}
+          className="x-available"
+          role="img"
+          title={"Downloaded " + new Date(show.checked_at).toLocaleString()}
+        >
+          {online ? <CloudCheck size={16} /> : <WifiOff size={16} />}
+        </span>
+      )}
+    </>
+  );
+  const threadInfo = isThread && x && (
+    <>
+      {!single && isArticle && <span>{xLabel(x)}</span>}
+      {copyStatus}
+      {single && (
+        <button type="button" className="text-action x-jump" onClick={() => jump("post-" + x.post_id)}>
+          Show thread
+        </button>
+      )}
+    </>
+  );
   const checkLabel = isArticle ? "Refresh Article" : "Check for more posts";
   return (
     <div className="page reader-page x-page" aria-busy={loading || preparing}>
@@ -299,40 +325,10 @@ function Reader({ id }: { id: string }) {
                 {showsSummary && (
                   <div className="x-overview">
                     <div className="reader-meta">
-                      <span>{single ? "Saved post" : xLabel(x)}</span>
-                      {!single && x.partial && <span>partial</span>}
-                      {!show.temporary && (
-                        <span
-                          aria-label={online ? "Available offline" : "Offline"}
-                          className="x-available"
-                          role="img"
-                          title={"Downloaded " + new Date(show.checked_at).toLocaleString()}
-                        >
-                          {online ? <CloudCheck size={16} /> : <WifiOff size={16} />}
-                        </span>
-                      )}
+                      <span>{xLabel(x)}</span>
+                      {copyStatus}
                     </div>
-                    {single ? (
-                      <button
-                        type="button"
-                        className="text-action x-jump"
-                        aria-label="Show thread"
-                        title="Show thread"
-                        onClick={() => jump("post-" + x.post_id)}
-                      >
-                        <List size={15} /> {xLabel(x)}
-                      </button>
-                    ) : canFocusPost && (
-                      <button
-                        type="button"
-                        className="text-action x-jump"
-                        onClick={() => (postIds.size > 1 ? openOutline() : jump("post-" + x.post_id))}
-                      >
-                        <Bookmark size={14} />{" "}
-                        {postIds.size > 1 ? postIds.size + " saves" : "Saved at " + (here + 1)}
-                      </button>
-                    )}
-                    {!!sections.length && posts.length === 1 && (
+                    {!!sections.length && (
                       <button
                         type="button"
                         className="text-action x-jump"
@@ -344,7 +340,7 @@ function Reader({ id }: { id: string }) {
                     )}
                   </div>
                 )}
-                {!showsSummary && !show.earlier && x.partial && (
+                {!isThread && !showsSummary && !show.earlier && x.partial && (
                   <p className="x-notice">{posts[0]?.preview ? "Preview only" : "Partial thread"}</p>
                 )}
                 {preparing && (
@@ -366,7 +362,7 @@ function Reader({ id }: { id: string }) {
                       index={i}
                       single={single}
                       count={posts.length}
-                      saved={postIds.has(post.id)}
+                      threadInfo={threadInfo}
                       images={show.images}
                       size={size}
                       online={online}
@@ -397,7 +393,7 @@ function Reader({ id }: { id: string }) {
       )}
       {outline !== null && show && (
         <ContentsDialog
-          title={posts.length > 1 ? "Jump to post" : "Contents"}
+          title={isThread ? "Jump to post" : "Contents"}
           current={outline}
           links={sections}
           onClose={() => setOutline(null)}

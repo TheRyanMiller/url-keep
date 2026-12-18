@@ -6,7 +6,7 @@ import {
   type XPost,
   type XThread,
 } from "@url-keep/shared";
-import { ArrowUpRight, Bookmark, ChevronDown, ImageOff, Play, Plus } from "lucide-react";
+import { ArrowUpRight, ChevronDown, ImageOff, Play, Plus } from "lucide-react";
 import { Fragment, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Dialog, formatDate } from "../ui";
@@ -290,7 +290,7 @@ export function ReadingPost({
   images,
   index,
   count,
-  saved,
+  threadInfo,
   size,
   online,
   single = false,
@@ -299,7 +299,7 @@ export function ReadingPost({
   images: Images;
   index: number;
   count: number;
-  saved: boolean;
+  threadInfo?: ReactNode;
   size: string;
   online: boolean;
   single?: boolean;
@@ -315,15 +315,11 @@ export function ReadingPost({
   const first = single || index === 0;
   const Title = first ? "h1" : "h2";
   return (
-    <article className="x-post" id={"post-" + post.id} tabIndex={-1} data-saved={saved || undefined}>
+    <article className="x-post" id={"post-" + post.id} tabIndex={-1}>
       {count > 1 && (
         <div className="x-rail">
-          <span>{String(index + 1).padStart(2, "0")}</span>
-          {saved && (
-            <span className="x-pin">
-              <Bookmark size={12} fill="currentColor" /> Saved here
-            </span>
-          )}
+          <span><span className="visually-hidden">Post </span>{index + 1} of {count}</span>
+          {first && threadInfo}
         </div>
       )}
       {title ? (

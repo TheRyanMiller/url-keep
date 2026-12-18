@@ -5,7 +5,7 @@
 .x-page .reader-shell { gap: 0; }
 .x-reader-logo { margin-inline-start: 5px; }
 .x-overview, .x-credit, .x-author, .x-source, .x-actions, .x-available, .x-save-article,
-.x-pin, .x-rail, .x-page .x-jump, .x-placeholder {
+.x-rail, .x-page .x-jump, .x-placeholder {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -30,16 +30,16 @@
 .x-rail {
   color: var(--muted);
   font: 500 12px var(--font);
-  letter-spacing: 0.03em;
-  gap: 10px;
+  font-variant-numeric: tabular-nums;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   margin-bottom: 16px;
   min-height: 16px;
 }
 .x-rail::after { content: ""; height: 1px; flex: 1; background: var(--line); }
 .x-post:has(.x-rail) { padding-bottom: 14px; }
 .x-post:first-of-type .x-rail { margin-top: -4px; }
-.x-pin { order: 1; color: var(--accent); letter-spacing: 0; }
-.x-post[data-saved] .x-rail::after { background: color-mix(in srgb, var(--accent) 32%, transparent); }
+.x-rail .x-jump { order: 1; }
 .x-headline {
   color: var(--fg);
   font-family: var(--reading-face);

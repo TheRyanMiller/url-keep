@@ -153,7 +153,7 @@ it("prefers an explicit shared URL over an X link in the text", () => {
   );
 });
 
-it("renders native article blocks, byline, saved marker, quote and offline photos as data, never HTML", async () => {
+it("renders native article blocks, byline, quote and offline photos as data, never HTML", async () => {
   const post = {
     ...story.posts[0],
     headline: "My Article",
@@ -176,12 +176,11 @@ it("renders native article blocks, byline, saved marker, quote and offline photo
   };
   render(
     <MemoryRouter>
-      <ReadingPost post={post} size="m" index={0} count={2} saved images={story.images} online={false} />
+      <ReadingPost post={post} size="m" index={0} count={2} images={story.images} online={false} />
     </MemoryRouter>,
   );
   expect(screen.getByRole("heading", { name: "First section" })).toBeVisible();
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("My Article");
-  expect(screen.getByText("Saved here")).toBeVisible();
   expect(screen.getByRole("listitem")).toHaveTextContent("List item");
   expect(screen.getByText("<script>hi</script>").tagName).toBe("STRONG");
   expect(document.querySelector("script")).toBeNull();
@@ -258,10 +257,53 @@ it("keeps reading time and section navigation for a single X Article", async () 
   expect(screen.getByRole("button", { name: "2 sections" })).toBeVisible();
 });
 
+it("starts at the first post with one position line and no save labels", async () => {
+  const { bookmark } = item("2");
+  bookmark.x!.post_id = "1";
+  vi.spyOn(readerManager, "getBookmarks").mockResolvedValue([bookmark]);
+  const body = await renderReader();
+  const [first, second] = within(body).getAllByRole("article");
+  expect(body.firstElementChild).toBe(first);
+  expect(first).toHaveTextContent("Post 1 of 2");
+  expect(second).toHaveTextContent("Post 2 of 2");
+  expect(within(first).getByRole("img", { name: "Available offline" })).toBeVisible();
+  expect(body).not.toHaveTextContent(/Saved here|Saved at|2 posts/i);
+  expect(within(body).queryByLabelText("Saved post")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Jump to a post or section" }));
+  const saved = within(screen.getByRole("dialog")).getByRole("img", { name: "Saved post" });
+  expect(saved.closest("button")).toHaveTextContent("01");
+});
+
+it("marks multiple saves only in the outline and jumps to the chosen post", async () => {
+  vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  vi.spyOn(readerManager, "getBookmarks").mockResolvedValue([item("1").bookmark, item("2").bookmark]);
+  const body = await renderReader();
+  expect(body).not.toHaveTextContent(/Saved here|Saved at|2 saves/i);
+  expect(within(body).queryByLabelText("Saved post")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Jump to a post or section" }));
+  const marks = within(screen.getByRole("dialog")).getAllByRole("img", { name: "Saved post" });
+  expect(marks).toHaveLength(2);
+  fireEvent.click(marks[1]);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await waitFor(() => expect(body.lastElementChild).toHaveFocus());
+});
+
+it("keeps reading time, partial status and download state together on the first post", async () => {
+  const { bookmark } = item("2");
+  bookmark.x = { ...bookmark.x!, partial: true, article: true, words: 450 };
+  vi.spyOn(readerManager, "getBookmarks").mockResolvedValue([bookmark]);
+  const body = await renderReader();
+  const [first, second] = within(body).getAllByRole("article");
+  expect(within(first).getByText("Article · 2 min")).toBeVisible();
+  expect(within(first).getByText("partial")).toBeVisible();
+  expect(within(first).getByRole("img", { name: "Available offline" })).toBeVisible();
+  expect(second).not.toHaveTextContent(/Article|partial/);
+  expect(within(second).queryByLabelText("Available offline")).toBeNull();
+});
+
 it("ends a thread at the last post and keeps saved-post mode in the jump menu", async () => {
   const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   const body = await renderReader();
-  expect(screen.getByText("2 posts")).toBeVisible();
   expect(body.lastElementChild).toHaveAttribute("id", "post-2");
   expect(body.querySelector("footer")).toBeNull();
   expect(screen.getByRole("button", { name: "Check for more posts" })).toBeVisible();
@@ -270,6 +312,8 @@ it("ends a thread at the last post and keeps saved-post mode in the jump menu", 
   fireEvent.click(screen.getByRole("button", { name: "Saved post only" }));
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByRole("article")).toHaveAttribute("id", "post-2");
+  expect(body).toHaveTextContent("Post 2 of 2");
+  expect(body).not.toHaveTextContent(/Saved|1 of 2/i);
   await waitFor(() => expect(scroll).toHaveBeenCalledWith(0, 0));
   fireEvent.click(screen.getByRole("button", { name: "Show thread" }));
   expect(screen.getAllByRole("article")).toHaveLength(2);
@@ -280,7 +324,7 @@ it("pairs the X mark with an outbound arrow and links each byline to its own ori
   const post = { ...story.posts[0], quote: { ...story.posts[1], handle: "other" } };
   render(
     <MemoryRouter>
-      <ReadingPost post={post} size="m" index={0} count={1} saved images={story.images} online />
+      <ReadingPost post={post} size="m" index={0} count={1} images={story.images} online />
     </MemoryRouter>,
   );
   const sources = screen.getAllByRole("link", { name: /View on X/ });
@@ -308,7 +352,7 @@ it.each(["post", "article"])("uses an icon to expand and collapse a quoted %s of
   const post = { ...story.posts[0], quote };
   render(
     <MemoryRouter>
-      <ReadingPost post={post} size="m" index={0} count={1} saved images={story.images} online={false} />
+      <ReadingPost post={post} size="m" index={0} count={1} images={story.images} online={false} />
     </MemoryRouter>,
   );
   const card = within(screen.getByLabelText("Quoted post by @test"));

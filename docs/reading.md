@@ -46,7 +46,7 @@ If the new page has at least 30% less readable text, URL Keep keeps your origina
 
 ## X posts, threads and Articles
 
-Share a public X post or Article, or paste its link. Open the **Posts** tab to see your saves. Saving a post in the middle of a thread keeps your place in it. If you save several posts along the same reply chain, the reader marks each one and the library shows one row. Use **Check for more** when an author adds posts. A **partial** label flags known gaps.
+Share a public X post or Article, or paste its link. Open the **Posts** tab to see your saves. Posts saved from the same thread share one library row. Tap the list icon in the reader to jump to any post. A bookmark marks each saved post in the list. Use **Check for more** when an author adds posts. A **partial** label flags known gaps.
 
 The server automatically requests public post IDs from [FxEmbed](https://docs.fxembed.com/api/introduction/) and downloads images from X. Opening an imported link triggers its first lookup. No X sign-in is needed. Text and available photos work offline after download. X copies need revalidation within 30 days. Videos play on X. If an internal Article link opens only a sign-in page, save the author’s public post to match it to the Article.
 

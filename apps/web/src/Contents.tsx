@@ -41,7 +41,7 @@ export function ContentsDialog({ title, links, current, onJump, onClose, childre
         {!id && <ArrowUp aria-hidden size={16} />}
         {number !== undefined && <small aria-hidden>{String(number).padStart(2, "0")}</small>}
         <span dir="auto">{title}</span>
-        {saved && <Bookmark aria-label="Saved here" size={15} fill="currentColor" />}
+        {saved && <Bookmark role="img" aria-label="Saved post" size={15} fill="currentColor" />}
         {selected && <Check aria-hidden size={16} />}
       </button>
     );
