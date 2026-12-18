@@ -22,18 +22,14 @@
   text-align: center;
 }
 .watch h1 {
-  font: 600 clamp(20px, 3vw, 28px)/1.25 var(--font);
+  font: 700 var(--headline-size) / var(--headline-leading) var(--reading-face);
+  letter-spacing: var(--headline-tracking);
   overflow-wrap: anywhere;
-}
-.bookmark-image.video-image {
-  aspect-ratio: 16/9;
-  width: clamp(86px, 22vw, 116px);
-  height: auto;
+  text-wrap: balance;
 }
 .video-filter {
   display: flex;
   justify-content: flex-end;
-  border-bottom: 1px solid var(--border);
 }
 .video-filter select {
   font: inherit;
@@ -42,4 +38,11 @@
   color: var(--muted);
   border: 0;
   min-height: 44px;
+}
+.watch .page-header > .icon-button {
+  margin-left: -10px;
+  color: var(--fg);
+}
+.watch .bookmark-meta {
+  margin: 10px 0 0;
 }

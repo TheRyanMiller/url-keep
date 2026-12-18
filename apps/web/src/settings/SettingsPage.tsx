@@ -84,14 +84,6 @@ function Account() {
           >
             {editing ? "cancel" : "change password"}
           </button>
-          <button
-            className="button button-secondary button-small"
-            disabled={busy}
-            onClick={() => void auth.logout()}
-            type="button"
-          >
-            sign out
-          </button>
         </div>
       </div>
       {editing ? (
@@ -370,6 +362,9 @@ export function SettingsPage() {
         <Account />
         <AccessTokens />
         {auth.user?.owner ? <ManageAccess /> : <DeleteAccount />}
+        <button className="settings-sign-out" onClick={() => void auth.logout()} type="button">
+          sign out
+        </button>
       </main>
     </div>
   );

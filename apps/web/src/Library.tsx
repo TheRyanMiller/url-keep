@@ -21,15 +21,16 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { useListeningProgress, useNowPlaying, type NowPlaying } from "./audio/now-playing";
 import { useVideos } from "./video/context";
 import { formatTime } from "./video/progress";
 import { resolveBookmarkDestination } from "./bookmark-destination";
 import { haptic } from "./haptics";
 import { getOfflineReadableBookmarkIds, type LibraryBookmark } from "./offline/db";
 import { libraryRows, shelf, xLabel, XMark, type LibraryRow } from "./x/library";
-import { readPositions } from "./reading-position";
+import { readFinished, readPositions } from "./reading-position";
 import { useTransitionHold } from "./screen-transition";
 import { SaveDialog, sharedUrl } from "./SaveDialog";
 import { useAuth, useOffline } from "./session";
@@ -37,8 +38,10 @@ import { useSharing } from "./share";
 import { useTheme } from "./theme";
 import { toast } from "./toast";
 import {
+  Bars,
   Dialog,
   PageHeader,
+  dateGroup,
   estimateReadMinutes,
   formatDate,
   formatError,
@@ -52,6 +55,7 @@ const PAGE_SIZE = 80;
 let lastListPosition: { key: string; top: number; count: number } | undefined;
 // The list as last read, per session, so coming back to it shows it at once and in place.
 const lastList = new WeakMap<object, { items: LibraryBookmark[]; ids: Set<string> }>();
+const savedDate = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", year: "numeric" });
 const tabs = ["all", "reading", "videos", "x"] as const;
 const bucketIcons = { reading: BookOpen, videos: SquarePlay, x: XMark };
 const sources = {
@@ -195,11 +199,43 @@ function RenameDialog({ bookmark, onClose }: { bookmark: Bookmark; onClose: () =
   );
 }
 
+/** Work under way shows as a spinner. Its words are kept for whoever cannot see it. */
+function Working({ label }: { label: string }) {
+  return <span aria-label={label} className="spinner" role="img" title={label} />;
+}
+
+/** The source line of the save that is in the player, and how far through it is. */
+function Listening({ live }: { live: NowPlaying }) {
+  const { time, duration } = useListeningProgress();
+  const left = Math.max(1, Math.ceil((duration - time) / 60));
+  return (
+    <>
+      <span className="meta-lead">
+        <Bars moving={live.playing} />
+        {live.playing ? "playing" : "paused"}
+      </span>
+      {duration > 0 && <span>{left} min left</span>}
+    </>
+  );
+}
+
+function ListeningProgress() {
+  const { time, duration } = useListeningProgress();
+  return duration > 0 ? <RowProgress fraction={time / duration} /> : null;
+}
+
+function RowProgress({ fraction }: { fraction: number }) {
+  const width = Math.min(100, Math.max(0, fraction * 100));
+  return <i aria-hidden="true" className="row-progress" style={{ width: `${width}%` }} />;
+}
+
 function BookmarkRow({
   bookmark,
   compact,
   available,
   progress,
+  finished,
+  live,
   onRemember,
   onDelete,
   onRename,
@@ -209,6 +245,9 @@ function BookmarkRow({
   compact: boolean;
   available: boolean;
   progress?: number;
+  finished: boolean;
+  /** Set when this save is the one in the player. */
+  live: NowPlaying | null;
   onRemember: () => void;
   onDelete: () => void;
   onRename: () => void;
@@ -232,9 +271,17 @@ function BookmarkRow({
   const canRetry =
     classifyBookmarkUrl(bookmark.normalized_url).autoExtract &&
     bookmark.extraction_status !== "complete";
-  const Icon = bucketIcons[shelf(bookmark)];
   const x = bookmark.x;
   const minutes = estimateReadMinutes(bookmark.wordCount);
+  const timed = reader && !bookmark.preview && bookmark.wordCount > 0;
+  const read = video ? watch.watched : timed && finished && !progress;
+  const watching = video && !watch.watched && watch.duration > 0 && watch.position > 0;
+  const date = new Date(bookmark.created_at);
+  const saved =
+    "saved " +
+    (Number.isFinite(date.getTime()) ? savedDate.format(date) : "") +
+    " via " +
+    sources[bookmark.saved_via];
 
   useDismiss(open, menu, (reason) => {
     setOpen(false);
@@ -261,67 +308,96 @@ function BookmarkRow({
   const content = (
     <>
       <span className="bookmark-copy">
-        <Icon
-          className="item-type"
-          role="img"
-          aria-label={x ? "X" : video ? "video" : "reading"}
-          size={18}
-          strokeWidth={1.7}
-        />
+        <span className="bookmark-meta" title={saved}>
+          {live ? (
+            <Listening live={live} />
+          ) : (
+            <>
+              {x ? (
+                <>
+                  <span className="meta-lead">
+                    <XMark aria-label="X" role="img" size={10.5} />
+                    {x.handle ? (
+                      "@" + x.handle
+                    ) : x.status === "loading" && !x.version ? (
+                      <Working label="loading…" />
+                    ) : (
+                      xLabel(x)
+                    )}
+                  </span>
+                  {x.handle &&
+                    (x.status === "loading" && !x.version ? (
+                      <Working label="loading…" />
+                    ) : (
+                      <span>{xLabel(x)}</span>
+                    ))}
+                  {x.partial && <span>partial</span>}
+                  {x.version && x.status === "loading" && <Working label="checking…" />}
+                </>
+              ) : (
+                <span className="meta-lead">
+                  {video && <SquarePlay aria-label="video" role="img" size={12.5} strokeWidth={2} />}
+                  {(video && bookmark.site_name) || getDomain(bookmark.url).replace(/^www\./, "")}
+                </span>
+              )}
+              {bookmark.video?.provider === "youtube" && bookmark.site_name && <span>YouTube</span>}
+              {timed && (
+                <span>
+                  {progress
+                    ? `${Math.max(1, Math.ceil(minutes * (1 - progress)))} min left`
+                    : read
+                      ? "read"
+                      : `${minutes} min`}
+                </span>
+              )}
+              {bookmark.preview && (
+                <span title="only the part before a paywall or sign-up may have been saved">
+                  possible preview
+                </span>
+              )}
+              {video && watch.watched ? (
+                <span>watched</span>
+              ) : video && watch.duration > 0 ? (
+                <span>
+                  {watch.position > 0
+                    ? formatTime(Math.max(0, watch.duration - watch.position)) + " left"
+                    : formatTime(watch.duration)}
+                </span>
+              ) : null}
+              {canRetry &&
+                offline.online &&
+                (busy ? (
+                  <Working label="retrying…" />
+                ) : bookmark.extraction_status === "pending" ? (
+                  <Working label="preparing reader…" />
+                ) : (
+                  <span>link only</span>
+                ))}
+              {destination.kind === "unavailable" && (!x || x.version) && <span>online only</span>}
+              {bookmark.share_url && (
+                <span className="meta-mark" title="reader view is shared">
+                  <Globe aria-label="reader view is shared" size={12} />
+                </span>
+              )}
+              {available && (
+                <span className="meta-mark" title="available offline">
+                  <CloudCheck aria-label="available offline" size={13} />
+                </span>
+              )}
+            </>
+          )}
+        </span>
         <span className="bookmark-title">
           {bookmark.title}
           {destination.kind === "source" && <ArrowUpRight aria-label="opens original" size={14} />}
         </span>
-        <span className="bookmark-meta">
-          {x ? <>
-            {x.handle && <span>@{x.handle}</span>}
-            <span>{xLabel(x)}</span>
-            {x.partial && <span>partial</span>}
-            {x.version && x.status === "loading" && <span>checking…</span>}
-          </> : <span>{(video && bookmark.site_name) || getDomain(bookmark.url).replace(/^www\./, "")}</span>}
-          {bookmark.video?.provider === "youtube" && bookmark.site_name && <span>YouTube</span>}
-          {reader && !bookmark.preview && bookmark.wordCount > 0 && (
-            <span>
-              {progress
-                ? `${Math.max(1, Math.ceil(minutes * (1 - progress)))} min left`
-                : `${minutes} min read`}
-            </span>
-          )}
-          {bookmark.preview && (
-            <span title="only the part before a paywall or sign-up may have been saved">
-              possible preview
-            </span>
-          )}
-          {video && watch.duration > 0 && <span>{watch.position > 0
-            ? formatTime(Math.max(0, watch.duration - watch.position)) + " left"
-            : formatTime(watch.duration)}</span>}
-          {watch.watched && <span>watched</span>}
-          {canRetry && offline.online && (
-            <span>
-              {busy
-                ? "retrying…"
-                : bookmark.extraction_status === "pending"
-                  ? "preparing reader…"
-                  : "link only"}
-            </span>
-          )}
-          {destination.kind === "unavailable" && (!x || x.version) && <span>online only</span>}
-          {bookmark.share_url && (
-            <span className="shared-mark" title="reader view is shared">
-              <Globe aria-label="reader view is shared" size={12} />
-            </span>
-          )}
-          <time dateTime={bookmark.created_at} title={`saved via ${sources[bookmark.saved_via]}`}>
-            {formatDate(bookmark.created_at)}
-          </time>
-          {x && available && <span className="x-offline" title="available offline">
-            <CloudCheck size={14} aria-label="available offline" />
-          </span>}
-        </span>
+        <time className="visually-hidden" dateTime={bookmark.created_at}>
+          {formatDate(bookmark.created_at)}
+        </time>
       </span>
       {!compact && bookmark.image_url && bookmark.image_url !== failedImage && (
         <img
-          className={video ? "bookmark-image video-image" : "bookmark-image"}
+          className="bookmark-image"
           alt=""
           loading="lazy"
           referrerPolicy="no-referrer"
@@ -333,7 +409,9 @@ function BookmarkRow({
   );
 
   return (
-    <article className={`bookmark-row${compact ? " compact" : ""}${x ? " x-row" : ""}`}>
+    <article
+      className={`bookmark-row${compact ? " compact" : ""}${x ? " x-row" : ""}${read && !live ? " is-read" : ""}${live ? " is-live" : ""}`}
+    >
       {reader || destination.kind === "watch" || destination.kind === "x" ? (
         <Link
           className="bookmark-link"
@@ -469,12 +547,20 @@ function BookmarkRow({
           </div>
         )}
       </div>
+      {live ? (
+        <ListeningProgress />
+      ) : timed && progress ? (
+        <RowProgress fraction={progress} />
+      ) : watching ? (
+        <RowProgress fraction={watch.position / watch.duration} />
+      ) : null}
     </article>
   );
 }
 
 export function Library() {
   const { compact } = useTheme();
+  const nowPlaying = useNowPlaying();
   const { history } = useVideos();
   const { client } = useAuth();
   const offline = useOffline();
@@ -523,6 +609,7 @@ export function Library() {
         Date.now() - Date.parse(item.created_at) < 60000),
   );
   const [positions] = useState(readPositions);
+  const [finished] = useState(readFinished);
 
   // The page count belongs to one view of the list and starts over when it changes.
   const view = activeTab + "\n" + videoFilter + "\n" + needle;
@@ -672,12 +759,32 @@ export function Library() {
     }
   }
 
+  const today = new Date();
+  let group = "";
+
   return (
     <div className="page">
-      <PageHeader />
+      <PageHeader
+        actions={
+          searchOpen || query ? null : (
+            <button
+              aria-label="open search"
+              className="icon-button search-toggle"
+              onClick={() => {
+                setSearchOpen(true);
+                requestAnimationFrame(() => search.current?.focus());
+              }}
+              title="Search"
+              type="button"
+            >
+              <Search aria-hidden="true" size={20} strokeWidth={1.75} />
+            </button>
+          )
+        }
+      />
       <main>
         <div className={`toolbar${searchOpen || query ? " searching" : ""}`}>
-          <nav aria-label="bookmark filters" className="list-tabs">
+          <nav aria-label="bookmark filters" className="chips">
             {tabs.map((tab) => {
               const Icon = tab === "all" ? null : bucketIcons[tab];
               const next = new URLSearchParams(shared ? undefined : params);
@@ -691,30 +798,19 @@ export function Library() {
                   key={tab}
                   aria-current={activeTab === tab ? "page" : undefined}
                   aria-label={`${tab === "x" ? "X posts and threads" : tab}, ${total}`}
-                  className="list-tab"
+                  className="chip"
                   data-haptic="selection"
                   title={tab === "x" ? "X posts, threads and articles" : Icon ? tab : undefined}
                   to={{ pathname: "/", search: next.toString() }}
                 >
-                  {Icon ? <Icon aria-hidden="true" size={20} /> : tab}
-                  <span>{total}</span>
+                  {Icon ? <Icon aria-hidden="true" size={tab === "x" ? 13 : 16} /> : tab}
+                  <span className="chip-count">{total}</span>
                 </Link>
               );
             })}
           </nav>
-          <button
-            aria-label="open search"
-            className="icon-button search-toggle"
-            onClick={() => {
-              setSearchOpen(true);
-              requestAnimationFrame(() => search.current?.focus());
-            }}
-            type="button"
-          >
-            <Search aria-hidden="true" size={18} />
-          </button>
           <div className="search-field">
-            <Search aria-hidden="true" size={16} />
+            <Search aria-hidden="true" size={15} />
             <input
               ref={search}
               aria-label="search"
@@ -773,24 +869,34 @@ export function Library() {
           </p>
         )}
         <section aria-busy={pending} aria-label="bookmarks">
-          {shown.map((bookmark) => (
-            <BookmarkRow
-              key={bookmark.id}
-              bookmark={bookmark}
-              compact={compact}
-              available={readable.has(bookmark.id)}
-              progress={bookmark.articleId ? positions[bookmark.articleId] : undefined}
-              onRemember={() => {
-                lastListPosition = { key: location.key, top: window.scrollY, count };
-              }}
-              onDelete={() => {
-                setDeleteError(null);
-                setDeleting(bookmark);
-              }}
-              onRename={() => setRenaming(bookmark)}
-              sharing={sharing}
-            />
-          ))}
+          {shown.map((bookmark) => {
+            // The list is already newest first, so a new heading starts wherever the label changes.
+            const label = dateGroup(bookmark.created_at, today);
+            const heading = label === group ? null : <h2 className="group-label">{label}</h2>;
+            group = label;
+            return (
+              <Fragment key={bookmark.id}>
+                {heading}
+                <BookmarkRow
+                  bookmark={bookmark}
+                  compact={compact}
+                  available={readable.has(bookmark.id)}
+                  progress={bookmark.articleId ? positions[bookmark.articleId] : undefined}
+                  finished={bookmark.articleId ? finished.has(bookmark.articleId) : false}
+                  live={nowPlaying?.bookmarkId === bookmark.id ? nowPlaying : null}
+                  onRemember={() => {
+                    lastListPosition = { key: location.key, top: window.scrollY, count };
+                  }}
+                  onDelete={() => {
+                    setDeleteError(null);
+                    setDeleting(bookmark);
+                  }}
+                  onRename={() => setRenaming(bookmark)}
+                  sharing={sharing}
+                />
+              </Fragment>
+            );
+          })}
           {filtered.length > count && (
             <button
               className="text-action"

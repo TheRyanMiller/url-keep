@@ -19,12 +19,12 @@ struct WaitingView: View {
 
     var body: some View {
         Form {
-            if library.unsent.isEmpty { Text("Nothing waiting").foregroundStyle(.secondary) }
+            if library.unsent.isEmpty { Text("Nothing waiting").foregroundStyle(colors.muted) }
             ForEach(library.unsent) { item in
                 VStack(alignment: .leading, spacing: 8) {
                     Text(name(item)).lineLimit(2)
-                    Text("\(item.url.host ?? "") · \(status(item))").font(.caption.monospaced())
-                        .foregroundStyle(.secondary).lineLimit(1)
+                    Text("\(item.url.host ?? "") · \(status(item))").font(.footnote.weight(.medium))
+                        .foregroundStyle(colors.muted).lineLimit(1)
                     if item.held != nil {
                         HStack(spacing: 20) {
                             if item.held == .conflict {
@@ -36,13 +36,13 @@ struct WaitingView: View {
                         }.buttonStyle(.borderless).font(.footnote).padding(.top, 2)
                     }
                 }
-            }.listRowBackground(colors.panel)
-            if let problem { Text(problem).foregroundStyle(.red).listRowBackground(colors.panel) }
+            }.card(colors)
+            if let problem { Text(problem).foregroundStyle(.red).card(colors) }
         }
         .disabled(busy)
         .readingForm()
         .navigationTitle("Waiting to send").navigationBarTitleDisplayMode(.inline)
-        .toolbar { Button("Done") { dismiss() } }
+        .toolbar { DoneButton { dismiss() } }
         .presentationDetents([.medium, .large])
         .sheet(item: $reviewing) { pending in
             CaptureReviewView(review: pending.capture) {

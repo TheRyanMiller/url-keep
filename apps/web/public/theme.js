@@ -5,11 +5,11 @@
   const faces = { classic: "mono", press: "serif", calm: "sans" };
   // Page colors before the stylesheet loads. Keep in sync with styles.css.
   const pages = {
-    graphite: ["#fafaf9", "#24262b"],
-    paper: ["#faf7ef", "#292724"],
-    sage: ["#f2f6f2", "#202d2b"],
-    atlantic: ["#edf4fb", "#101c2b"],
-    plum: ["#faf0f3", "#271a26"],
+    graphite: ["#fcfcfb", "#0e0f11"],
+    paper: ["#fbf8f1", "#141210"],
+    sage: ["#f4f8f4", "#0d1513"],
+    atlantic: ["#f1f6fc", "#0a121d"],
+    plum: ["#fcf3f6", "#150d14"],
   };
   let theme, style, face, palette;
   try {

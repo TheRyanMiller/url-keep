@@ -44,6 +44,7 @@ struct XReaderView<Actions: View>: View {
                 unavailable
             }
         }
+        .tint(colors.accent)
         .background(colors.page.ignoresSafeArea())
         .foregroundStyle(colors.readerInk, colors.muted)
         .navigationBarTitleDisplayMode(.inline)
@@ -82,10 +83,10 @@ struct XReaderView<Actions: View>: View {
         }
         .sheet(isPresented: $preferences) {
             NavigationStack {
-                Form { ReaderPreferences().listRowBackground(colors.panel) }
+                Form { ReaderPreferences().card(colors) }
                     .readingForm()
                     .navigationTitle("Reading style").navigationBarTitleDisplayMode(.inline)
-                    .toolbar { Button("Done") { preferences = false } }
+                    .toolbar { DoneButton { preferences = false } }
             }
             .preferredColorScheme(scheme)
             .presentationDetents([.height(530), .large])
@@ -306,7 +307,7 @@ private struct XDocument: View {
         let anchors = ids
         return NavigationStack {
             List {
-                Button("Start", systemImage: "arrow.up.to.line") { go("start") }.listRowBackground(colors.panel)
+                Button("Start", systemImage: "arrow.up.to.line") { go("start") }.card(colors)
                 ForEach(items) { item in
                     switch item.kind {
                     case let .opening(headline) where copy.posts.count > 1:
@@ -321,11 +322,11 @@ private struct XDocument: View {
                                     Image(systemName: "bookmark.fill").accessibilityLabel("Saved here")
                                 }
                             }
-                        }.listRowBackground(colors.panel)
+                        }.card(colors)
                     case let .block(block):
                         if let title = block.title {
                             Button(title) { go(item.id) }
-                                .padding(.leading, block.kind == "subheading" ? 20 : 0).listRowBackground(colors.panel)
+                                .padding(.leading, block.kind == "subheading" ? 20 : 0).card(colors)
                         }
                     default: EmptyView()
                     }
@@ -333,7 +334,7 @@ private struct XDocument: View {
             }
             .readingForm()
             .navigationTitle("Jump to").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { outline = false } }
+            .toolbar { DoneButton { outline = false } }
         }
     }
 
@@ -458,7 +459,7 @@ private struct XByline: View {
                             Image(uiImage: avatar).resizable().scaledToFill().frame(width: 36, height: 36).clipShape(Circle())
                         } else {
                             XMark().frame(width: 20, height: 20).frame(width: 36, height: 36)
-                                .background(colors.panel, in: Circle())
+                                .background(colors.sunken, in: Circle())
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(post.name).font(.subheadline.weight(.semibold)).foregroundStyle(colors.ink).lineLimit(2)
@@ -517,7 +518,7 @@ private struct XBlockView: View {
         case "code":
             ScrollView(.horizontal) {
                 text.font(font.monospaced()).fixedSize().padding(14)
-            }.background(colors.panel, in: RoundedRectangle(cornerRadius: 6))
+            }.background(colors.sunken, in: RoundedRectangle(cornerRadius: 6))
         case "divider": Divider().padding(.vertical, 8)
         case "media":
             if let image = block.image { XPhoto(copy: copy, post: post, media: image) }
@@ -526,7 +527,7 @@ private struct XBlockView: View {
                 HStack {
                     Text(block.parts.first?.href == nil ? "Attachment" : "Embedded post")
                     XOutbound()
-                }.font(.callout).padding(14).background(colors.panel)
+                }.font(.callout).padding(14).background(colors.sunken)
             }
         default: text
         }
@@ -568,7 +569,7 @@ private struct XQuote: View {
             }
         }
         .font(.callout).lineSpacing(3).padding(15)
-        .background(colors.panel, in: RoundedRectangle(cornerRadius: style.radius))
+        .background(colors.sunken, in: RoundedRectangle(cornerRadius: style.radius))
         .overlay(RoundedRectangle(cornerRadius: style.radius).stroke(colors.muted.opacity(0.3)))
         .accessibilityElement(children: .contain).accessibilityLabel("Quoted post by @\(post.handle)")
     }
@@ -619,7 +620,7 @@ private struct XPhoto: View {
                     Text(media.alt.isEmpty ? "Image not downloaded" : media.alt)
                     XOutbound()
                 }.font(.callout).padding(14)
-            }.background(colors.panel)
+            }.background(colors.sunken)
         } else {
             Group {
                 if media.video {
@@ -649,7 +650,7 @@ private struct XPhoto: View {
     private var picture: some View {
         Color.clear.aspectRatio(max(0.25, min(5, media.width / max(1, media.height))), contentMode: .fit)
             .frame(maxWidth: .infinity)
-            .background(colors.panel)
+            .background(colors.sunken)
             .overlay {
                 if let image { Image(uiImage: image).resizable().scaledToFit() }
                 else { ProgressView() }

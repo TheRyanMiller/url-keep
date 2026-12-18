@@ -2,37 +2,6 @@ import AVKit
 import SwiftUI
 import WebKit
 
-struct VideoRow: View {
-    let entry: Entry
-    let videos: VideoLibrary
-    @AppStorage("readingStyle") private var style = ReadingStyle.standard
-
-    var body: some View {
-        let point = videos.point(entry.id)
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(entry.title).font(.body.weight(.medium)).lineLimit(3).multilineTextAlignment(.leading)
-                HStack(spacing: 6) {
-                    Image(systemName: point.watched ? "checkmark.circle" : "play.rectangle")
-                        .accessibilityLabel(point.watched ? "Watched" : "Video")
-                    Text(entry.bookmark.site_name ?? entry.domain).truncationMode(.tail)
-                    if let remaining = point.remaining, !point.watched {
-                        Text(remaining).layoutPriority(1)
-                    }
-                }.font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            if let raw = entry.bookmark.image_url, let url = URL(string: raw), url.scheme == "https" {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill().frame(width: 88, height: 50)
-                            .clipShape(RoundedRectangle(cornerRadius: style.radius))
-                    }
-                }.accessibilityHidden(true)
-            }
-        }.accessibilityElement(children: .combine)
-    }
-}
-
 struct VideoView: View {
     let library: Library
     let entry: Entry
@@ -53,17 +22,24 @@ struct VideoView: View {
                 Color.black.aspectRatio(16 / 9, contentMode: .fit).frame(minHeight: 200)
                     .overlay { player }.clipShape(RoundedRectangle(cornerRadius: style.radius))
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(entry.title).font(.title3.weight(.semibold)).fontDesign(style.design(typeface))
-                    HStack {
-                        if let channel = entry.bookmark.site_name { Text(channel).lineLimit(1) }
+                    Text(entry.title).font(.system(.title3, design: style.design(typeface), weight: .bold)).tracking(-0.3)
+                    HStack(spacing: 6) {
+                        if let channel = entry.bookmark.site_name {
+                            Text(channel).lineLimit(1)
+                            Text("·").foregroundStyle(colors.faint).accessibilityHidden(true)
+                        }
                         Text(video.provider == "youtube" ? "YouTube" : entry.domain).lineLimit(1)
-                        if point.watched { Label("Watched", systemImage: "checkmark.circle") }
+                        if point.watched || point.remaining != nil {
+                            Text("·").foregroundStyle(colors.faint).accessibilityHidden(true)
+                        }
+                        if point.watched { Text("Watched") }
                         else if let time = point.remaining { Text(time) }
-                    }.font(.caption).foregroundStyle(colors.muted)
+                    }.font(Keep.meta(style)).foregroundStyle(colors.muted)
                 }
                 if let error = videos.error { Text(error).font(.callout) }
-            }.padding()
+            }.padding(.horizontal, Keep.margin).padding(.vertical, 14)
         }
+        .tint(colors.accent)
         .background(colors.page.ignoresSafeArea())
         .foregroundStyle(colors.ink)
         .toolbarBackground(colors.page, for: .navigationBar)

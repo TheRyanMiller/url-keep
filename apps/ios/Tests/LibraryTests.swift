@@ -23,23 +23,49 @@ final class LibraryTests: XCTestCase {
             let value = color.resolve(in: EnvironmentValues())
             return 0.2126 * Double(value.linearRed) + 0.7152 * Double(value.linearGreen) + 0.0722 * Double(value.linearBlue)
         }
+        func contrast(_ one: Color, _ other: Color) -> Double {
+            let pair = [luminance(one), luminance(other)].sorted()
+            return (pair[1] + 0.05) / (pair[0] + 0.05)
+        }
         for palette in Palette.allCases {
             for scheme in [ColorScheme.light, .dark] {
                 let colors = palette.colors(scheme)
-                let page = luminance(colors.page)
-                if palette == .graphite && scheme == .dark {
-                    XCTAssertGreaterThan(luminance(colors.ink), luminance(colors.readerInk))
-                } else {
-                    XCTAssertEqual(colors.ink, colors.readerInk)
+                let name = "\(palette.rawValue) \(scheme)"
+                // Titles and article text stand well clear of the page.
+                XCTAssertGreaterThanOrEqual(contrast(colors.ink, colors.page), 10, name)
+                XCTAssertGreaterThanOrEqual(contrast(colors.readerInk, colors.page), 10, name)
+                XCTAssertGreaterThan(contrast(colors.ink, colors.page), contrast(colors.readerInk, colors.page), name)
+                // Every strength of text reads on every surface it is drawn on.
+                for surface in [colors.page, colors.raised, colors.sunken] {
+                    for role in [colors.muted, colors.faint, colors.accent] {
+                        XCTAssertGreaterThanOrEqual(contrast(role, surface), 4.5, name)
+                    }
                 }
-                for role in [colors.ink, colors.readerInk, colors.muted, colors.accent, colors.audio] {
-                    let ink = luminance(role)
-                    let contrast = (max(page, ink) + 0.05) / (min(page, ink) + 0.05)
-                    let primary = role == colors.ink || role == colors.readerInk
-                    XCTAssertGreaterThanOrEqual(contrast, primary ? 10 : 4.5, palette.rawValue)
-                }
+                XCTAssertGreaterThan(contrast(colors.muted, colors.page), contrast(colors.faint, colors.page), name)
+                // A filled button's mark reads on the accent, and a chosen filter's words on ink.
+                XCTAssertGreaterThanOrEqual(contrast(colors.onAccent, colors.accent), 4.5, name)
+                XCTAssertGreaterThanOrEqual(contrast(colors.page, colors.ink), 10, name)
             }
         }
+    }
+
+    func testSavedItemsFallUnderTheDayTheyWereSaved() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        func day(_ text: String) throws -> Date { try Date(text, strategy: .iso8601) }
+        let now = try day("2026-12-17T23:30:00Z")
+        func title(_ text: String) throws -> String { SavedGroup.title(try day(text), now: now, calendar: calendar) }
+        // Days are the reader's own: half past six in the evening in New York is still the 17th.
+        XCTAssertEqual(try title("2026-12-17T05:10:00Z"), "Today")
+        XCTAssertEqual(try title("2026-12-17T04:50:00Z"), "Yesterday")
+        XCTAssertEqual(try title("2026-12-16T15:00:00Z"), "Yesterday")
+        XCTAssertEqual(try title("2026-12-15T15:00:00Z"), "This week")
+        XCTAssertEqual(try title("2026-12-11T15:00:00Z"), "This week")
+        XCTAssertEqual(try title("2026-12-10T15:00:00Z"), "December")
+        XCTAssertEqual(try title("2026-11-28T15:00:00Z"), "November")
+        XCTAssertEqual(try title("2025-10-02T15:00:00Z"), "October 2025")
+        // A clock that is behind never files a save under a day that hasn't come.
+        XCTAssertEqual(try title("2026-12-19T15:00:00Z"), "Today")
     }
 
     private let origin = URL(string: "https://library.example")!
@@ -624,7 +650,8 @@ final class LibraryTests: XCTestCase {
     private var narrated: Entry {
         let hash = SHA256.hash(data: mp3).map { String(format: "%02x", $0) }.joined()
         return Entry(bookmark: entry.bookmark, article: entry.article,
-                     narration: .init(id: UUID().uuidString, article_id: article, byte_size: mp3.count, sha256: hash))
+                     narration: .init(id: UUID().uuidString, article_id: article, byte_size: mp3.count, sha256: hash,
+                                      duration_ms: 2_880))
     }
 
     private func audioReply(_ request: URLRequest, bytes: Data) throws -> (URL, URLResponse) {
@@ -821,6 +848,46 @@ final class LibraryTests: XCTestCase {
 
         try await first.close()
         try await second.close()
+    }
+
+    // A recording's length reached the app after recordings did. A library kept by a build from before
+    // then is fetched whole once more, though the server's revision has not moved, and then left alone.
+    @MainActor
+    func testALibraryKeptBeforeRecordingLengthsIsFetchedOnceMore() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let previous = UserDefaults.standard.string(forKey: "downloads")
+        defer { UserDefaults.standard.set(previous, forKey: "downloads") }
+        let server = try json(info)
+        let revision = #"{"revision":1}"#
+        let timed = narrated
+        let recording = try XCTUnwrap(timed.narration)
+        let untimed = Entry(bookmark: entry.bookmark, article: entry.article,
+                            narration: .init(id: recording.id, article_id: article, byte_size: recording.byte_size,
+                                             sha256: recording.sha256))
+        let old = #"{"items":[\#(try json(untimed))],"next_cursor":null}"#
+        let new = #"{"items":[\#(try json(timed))],"next_cursor":null}"#
+        XCTAssertFalse(old.contains("duration_ms"))
+        let api = api([server, revision, old, revision, server, revision,
+                       server, revision, new, revision, server, revision])
+        let library = Library(api.session, client: api.client, root: root, outbox: nil)
+        library.policy = .opened
+        await library.refresh()
+        // A server may leave a length out, so a library this build kept is not fetched again for one.
+        await library.refresh()
+        XCTAssertNotNil(library.entries.first?.narration)
+        XCTAssertNil(library.entries.first?.narration?.minutes)
+        let index = root.appending(path: "\(api.session.libraryID.uuidString)/index")
+        var kept = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: index)) as? [String: Any])
+        XCTAssertNotNil(kept.removeValue(forKey: "format"))
+        try JSONSerialization.data(withJSONObject: kept).write(to: index)
+        let reopened = Library(api.session, client: api.client, root: root, outbox: nil)
+        reopened.policy = .opened
+        await reopened.refresh()
+        XCTAssertEqual(reopened.entries.first?.narration?.minutes, 1)
+        await reopened.refresh()
+        XCTAssertNil(reopened.syncProblem)
+        try await reopened.close()
     }
 
     @MainActor

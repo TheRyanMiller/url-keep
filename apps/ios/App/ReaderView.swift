@@ -59,7 +59,7 @@ struct ReaderView<Actions: View>: View {
                     previewCard
                 }
                 if let problem {
-                    Text(problem).foregroundStyle(.secondary).font(.callout)
+                    Text(problem).foregroundStyle(colors.muted).font(.callout)
                     Button("Try again") { attempt += 1 }.buttonStyle(.bordered)
                 } else if entry.readable == nil {
                     unavailable
@@ -74,7 +74,7 @@ struct ReaderView<Actions: View>: View {
                             VStack(alignment: .leading, spacing: 16) {
                                 ForEach(citations) { note in
                                     HStack(alignment: .firstTextBaseline) {
-                                        Text((note.noteKey ?? "") + ".").font(.footnote.monospaced()).foregroundStyle(colors.muted)
+                                        Text((note.noteKey ?? "") + ".").font(Keep.meta(style)).foregroundStyle(colors.muted)
                                         render(note)
                                     }
                                 }
@@ -82,11 +82,11 @@ struct ReaderView<Actions: View>: View {
                         }
                         .font(.callout.weight(.medium))
                     }
-                    HStack {
-                        Rectangle().frame(height: 1).foregroundStyle(.quaternary)
-                        Image(systemName: "bookmark").foregroundStyle(.secondary)
-                        Rectangle().frame(height: 1).foregroundStyle(.quaternary)
-                    }.frame(maxWidth: .infinity)
+                    HStack(spacing: 14) {
+                        Hairline()
+                        Image(systemName: "bookmark").font(.footnote).foregroundStyle(colors.faint)
+                        Hairline()
+                    }.frame(maxWidth: .infinity).padding(.top, 8)
                         .id(blocks.count)
                 }
             }
@@ -105,9 +105,10 @@ struct ReaderView<Actions: View>: View {
             .foregroundStyle(colors.readerInk, colors.muted)
             .textSelection(.enabled)
             .frame(maxWidth: 640, alignment: .leading)
-            .padding(.horizontal, 22).padding(.vertical, 24)
+            .padding(.horizontal, 24).padding(.top, 14).padding(.bottom, 28)
             .frame(maxWidth: .infinity)
         }
+        .tint(colors.accent)
         .scrollPosition(id: $position, anchor: .top)
         .background(colors.page.ignoresSafeArea())
         .overlay(alignment: .top) {
@@ -117,9 +118,6 @@ struct ReaderView<Actions: View>: View {
         .toolbarBackground(.visible, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                Text(entry.domain).font(.footnote.monospaced()).foregroundStyle(colors.ink).lineLimit(1)
-            }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("Reading style", systemImage: "textformat.size") { preferences = true }
                 Menu {
@@ -152,25 +150,28 @@ struct ReaderView<Actions: View>: View {
                 nestedCitation = url.path
                 return .handled
             })
+            .tint(colors.accent)
             .preferredColorScheme(scheme)
             .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $publisher) {
             PublisherView(library: library, entry: entry)
+                .tint(colors.accent)
                 .preferredColorScheme(scheme)
         }
         .sheet(isPresented: $preferences) {
             NavigationStack {
-                Form { ReaderPreferences().listRowBackground(colors.panel) }
+                Form { ReaderPreferences().card(colors) }
                     .readingForm()
                     .navigationTitle("Reading style").navigationBarTitleDisplayMode(.inline)
-                    .toolbar { Button("Done") { preferences = false } }
+                    .toolbar { DoneButton { preferences = false } }
             }
+            .tint(colors.accent)
             .preferredColorScheme(scheme)
             .presentationDetents([.height(530), .large])
         }
         .safeAreaInset(edge: .bottom) {
-            if library.player.entry?.id == entry.id { PlaybackView(player: library.player).tint(colors.audio) }
+            if library.player.entry?.id == entry.id { PlaybackView(player: library.player) }
         }
         .task(id: attempt) { await read() }
         .onDisappear { savePlace() }
@@ -183,37 +184,46 @@ struct ReaderView<Actions: View>: View {
             render(note)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(22)
+                .padding(24)
         }
         .background(colors.page.ignoresSafeArea())
         .foregroundStyle(colors.readerInk)
         .navigationTitle(key.hasPrefix("s") ? "Details" : "Note \(key)")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { Button("Done") { selectedNote = nil } }
+        .toolbar { DoneButton { selectedNote = nil } }
     }
 
+    // Where it came from, what it is called, who wrote it, and the way to hear it.
     private var header: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(entry.title).font(entry.preview ? .title2.bold() : .title.bold()).fontDesign(style.design(typeface))
-                .fixedSize(horizontal: false, vertical: true)
-            if let article = entry.readable {
-                if let author = article.author, !author.isEmpty {
-                    Text(author).font(.subheadline.weight(.medium))
-                }
-                HStack {
-                    if entry.preview { Text("Possible preview") }
-                    else { Text("\(entry.minutes) min read") }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Text(entry.domain).truncationMode(.middle)
+                if let article = entry.readable {
                     if let raw = article.published_date, let date = raw.prefix(10).isoDay {
-                        Text("·")
-                        Text(date, format: .dateTime.month(.abbreviated).day().year())
+                        Text("·").foregroundStyle(colors.faint).accessibilityHidden(true)
+                        Text(date, format: .dateTime.month(.abbreviated).day().year()).layoutPriority(1)
                     }
-                }.font(.caption.monospaced()).foregroundStyle(.secondary)
-                if library.fetching.contains(entry.id) { fetching }
-                if !entry.preview && library.capabilities.narration && library.player.entry?.id != entry.id {
-                    ListenButton(library: library, entry: entry).tint(colors.audio)
+                    Text("·").foregroundStyle(colors.faint).accessibilityHidden(true)
+                    Text(entry.preview ? "Possible preview" : "\(entry.minutes) min read").layoutPriority(1)
                 }
             }
-            Divider().padding(.top, 6)
+            .font(Keep.meta(style)).foregroundStyle(colors.muted).lineLimit(1)
+            Text(entry.title)
+                .font(.system(entry.preview ? .title2 : .title, design: style.design(typeface), weight: .bold))
+                .tracking(-0.5).foregroundStyle(colors.ink)
+                .fixedSize(horizontal: false, vertical: true).padding(.top, 10)
+            if let article = entry.readable {
+                if let author = article.author, !author.isEmpty {
+                    Text(author).font(.system(.subheadline, design: Keep.chrome(style), weight: .medium))
+                        .foregroundStyle(colors.ink).padding(.top, 12)
+                }
+                if library.fetching.contains(entry.id) { fetching.padding(.top, 12) }
+            }
+            if entry.readable != nil, !entry.preview, library.capabilities.narration {
+                ListenStrip(library: library, entry: entry).padding(.top, 18)
+            } else {
+                Hairline().padding(.top, 20)
+            }
         }
     }
 
@@ -264,7 +274,7 @@ struct ReaderView<Actions: View>: View {
                     Image(systemName: "arrow.up.right")
                 }
                 .padding(.horizontal, 16).padding(.vertical, 14)
-                .font(.body.weight(.semibold)).foregroundStyle(colors.page)
+                .font(.body.weight(.semibold)).foregroundStyle(colors.onAccent)
                 .background(colors.accent, in: RoundedRectangle(cornerRadius: style.radius))
             }
             .buttonStyle(.plain)
@@ -272,13 +282,13 @@ struct ReaderView<Actions: View>: View {
             if canSignIn { signIn }
         }
         if !sample.remaining.isEmpty {
-            Divider()
+            Hairline()
             DisclosureGroup("More from the saved copy", isExpanded: $expanded) {
                 VStack(alignment: .leading, spacing: 18) {
                     ForEach(sample.remaining) { block in render(block) }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 14)
             }
-            .font(.footnote.monospaced())
+            .font(Keep.control(style, weight: .medium))
         }
     }
 
@@ -305,15 +315,15 @@ struct ReaderView<Actions: View>: View {
         case .note: text.font(.body).fontDesign(style.design(typeface))
         case .heading(let level):
             text.font(level <= 2 ? .title2.bold() : .headline).fontDesign(style.design(typeface)).padding(.top, 8)
-        case .caption: text.font(.footnote).foregroundStyle(.secondary)
+        case .caption: text.font(.footnote).foregroundStyle(colors.muted)
         case .quote:
             text.font(font.italic()).foregroundStyle(colors.muted).padding(.leading, 16)
                 .overlay(alignment: .leading) { Rectangle().fill(colors.accent).frame(width: 2) }
-        case .rule: Divider()
+        case .rule: Hairline(strong: true)
         case .code:
             ScrollView(.horizontal) {
                 text.font(.callout.monospaced()).fixedSize().padding(14)
-            }.background(colors.panel, in: RoundedRectangle(cornerRadius: style.radius))
+            }.background(colors.sunken, in: RoundedRectangle(cornerRadius: style.radius))
         case .image(let url, let alt, let size):
             if let article = entry.readable?.id {
                 ArticlePhoto(library: library, article: article, url: url, alt: alt, size: size)
@@ -506,9 +516,12 @@ private extension Substring {
     }
 }
 
-private struct ListenButton: View {
+// The way to hear an article, on a strip of its own between two lines.
+private struct ListenStrip: View {
     let library: Library
     let entry: Entry
+    @Environment(\.pageColors) private var colors
+    @AppStorage("readingStyle") private var style = ReadingStyle.standard
     @State private var confirm = false
     @State private var retry = false
     @State private var message: String?
@@ -522,40 +535,75 @@ private struct ListenButton: View {
         entry.narration == nil && entry.readable.map { library.pendingAudio.contains($0.id) } == true
     }
 
+    // The recording in the player is this article's.
+    private var current: Bool { library.player.entry?.id == entry.id }
+    // Asked for, and still being made or fetched.
+    private var waiting: Bool { playing && !downloaded && !current }
+
     private var hint: String {
         if downloaded { return "Plays offline" }
         if pending || entry.narration != nil { return "Downloads and plays audio when ready" }
         return "Asks before generating audio"
     }
 
+    private var symbol: String {
+        if current { return library.player.playing ? "pause.fill" : "play.fill" }
+        return pending ? "clock" : retry ? "arrow.clockwise" : "play.fill"
+    }
+
     var body: some View {
-        VStack(alignment: .leading) {
-            if playing && !downloaded {
-                Button { playing = false } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: entry.narration == nil ? "waveform" : "arrow.down.circle")
-                            .symbolEffect(.pulse, options: .repeating)
-                        Text(entry.narration == nil ? "Preparing…" : "Downloading…")
-                        Image(systemName: "xmark").font(.caption.bold()).padding(.leading, 2)
+        let player = library.player
+        VStack(alignment: .leading, spacing: 0) {
+            Hairline()
+            HStack(spacing: 10) {
+                Button {
+                    if current { player.toggle() }
+                    else if entry.narration == nil && !pending { confirm = true }
+                    else { playing = true }
+                } label: {
+                    HStack(spacing: 11) {
+                        ZStack {
+                            if waiting { ProgressView().controlSize(.small).tint(colors.onAccent) }
+                            else { Image(systemName: symbol).font(.system(size: 13, weight: .bold)) }
+                        }
+                        .foregroundStyle(colors.onAccent).frame(width: 32, height: 32)
+                        .background(colors.accent, in: style.button)
+                        Text(pending ? "Check audio" : retry ? "Retry narration" : "Listen")
+                            .font(Keep.control(style)).foregroundStyle(colors.ink)
+                        if let minutes = entry.narration?.minutes, !current {
+                            Text("\(minutes) min").font(Keep.meta(style)).foregroundStyle(colors.muted)
+                        }
+                    }.frame(maxWidth: .infinity, minHeight: 54, alignment: .leading).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).disabled(waiting)
+                .accessibilityLabel(current ? (player.playing ? "Pause" : "Play") : pending ? "Check audio" : retry ? "Retry narration" : "Listen")
+                .accessibilityValue(waiting ? (entry.narration == nil ? "Preparing audio" : "Downloading audio")
+                                    : current ? "" : entry.narration?.minutes.map { "\($0) minutes" } ?? "")
+                .accessibilityHint(current ? "" : hint)
+                if waiting {
+                    Button { playing = false } label: {
+                        Image(systemName: "xmark").font(.system(size: 14, weight: .medium))
+                            .frame(width: 44, height: 44, alignment: .trailing).contentShape(Rectangle())
                     }
+                    .tint(colors.faint).accessibilityLabel("Cancel playback")
+                    .accessibilityHint("The recording will still be saved for offline listening")
+                } else if current {
+                    let left = Duration.seconds(max(0, player.duration - player.elapsed))
+                    SoundBars(playing: player.playing, size: 12).tint(colors.accent)
+                    Text("−\(left.formatted(.time(pattern: .minuteSecond)))")
+                        .font(Keep.meta(style)).foregroundStyle(colors.accent)
+                        .accessibilityLabel("Time remaining")
+                        .accessibilityValue(left.formatted(.units(allowed: [.minutes, .seconds], width: .wide)))
+                } else if entry.narration != nil, !downloaded {
+                    Image(systemName: "cloud").font(.footnote).foregroundStyle(colors.faint)
+                        .accessibilityLabel("Not downloaded")
                 }
-                .buttonStyle(.bordered)
-                .accessibilityLabel("Cancel playback")
-                .accessibilityValue(entry.narration == nil ? "Preparing audio" : "Downloading audio")
-                .accessibilityHint("The recording will still be saved for offline listening")
-            } else {
-                let remote = entry.narration != nil && !downloaded
-                Button(pending ? "Check audio" : retry ? "Retry narration" : "Listen",
-                       systemImage: pending ? "clock" : remote ? "arrow.down.circle" : "headphones") {
-                    if entry.narration == nil && !pending { confirm = true } else { playing = true }
-                }
-                .buttonStyle(.bordered)
-                .disabled(playing)
-                .accessibilityHint(hint)
             }
-            if let message { Text(message).foregroundStyle(.secondary) }
+            Hairline()
+            if let message {
+                Text(message).font(Keep.meta(style)).foregroundStyle(colors.muted).padding(.top, 10)
+            }
         }
-        .font(.footnote.monospaced())
         .onChange(of: entry.narration?.id) { message = nil; retry = false }
         .onChange(of: downloaded) { if downloaded { message = nil } }
         .confirmationDialog("Generate audio?", isPresented: $confirm, titleVisibility: .visible) {
@@ -585,21 +633,23 @@ private struct ListenButton: View {
     }
 }
 
+// The full controls, docked under the article while its recording is in the player.
 private struct PlaybackView: View {
     let player: Narration
     @Environment(\.pageColors) private var colors
+    @AppStorage("readingStyle") private var style = ReadingStyle.standard
     @State private var dragging: Double?
 
     var body: some View {
         VStack(spacing: 2) {
-            HStack {
+            HStack(spacing: 10) {
                 Text(time(dragging ?? player.elapsed))
                 Slider(value: Binding(get: { dragging ?? player.elapsed }, set: { dragging = $0 }),
                        in: 0...max(1, player.duration)) { editing in
                     if !editing, let dragging { player.seek(dragging); self.dragging = nil }
-                }.accessibilityLabel("Playback position")
+                }.tint(colors.accent).accessibilityLabel("Playback position")
                 Text(time(player.duration))
-            }.font(.caption.monospaced()).foregroundStyle(colors.muted)
+            }.font(Keep.meta(style)).foregroundStyle(colors.muted)
             // Equal space on either side keeps play centered at every speed.
             HStack(spacing: 0) {
                 Menu {
@@ -607,7 +657,7 @@ private struct PlaybackView: View {
                         Button("\(rate.formatted())×") { player.rate = rate }
                     }
                 } label: {
-                    Text("\(player.rate.formatted())×").font(.footnote.monospaced())
+                    Text("\(player.rate.formatted())×").font(Keep.control(style))
                         .lineLimit(1).minimumScaleFactor(0.75)
                         .frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
                 }
@@ -616,24 +666,27 @@ private struct PlaybackView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .tint(colors.muted)
                 Button { player.seek(player.elapsed - Narration.skip) } label: {
-                    Image(systemName: "gobackward.15").frame(width: 44, height: 44).contentShape(Rectangle())
+                    Image(systemName: "gobackward.15").frame(width: 48, height: 48).contentShape(Rectangle())
                 }.accessibilityLabel("Back 15 seconds").tint(colors.ink)
                 Button { player.toggle() } label: {
                     Image(systemName: player.playing ? "pause.fill" : "play.fill")
-                        .font(.system(size: 24, weight: .medium)).frame(width: 56, height: 44).contentShape(Rectangle())
-                }.accessibilityLabel(player.playing ? "Pause" : "Play")
+                        .font(.system(size: 18, weight: .bold)).foregroundStyle(colors.onAccent)
+                        .frame(width: 46, height: 46).background(colors.accent, in: style.button)
+                        .frame(width: 62, height: 48).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel(player.playing ? "Pause" : "Play")
                 Button { player.seek(player.elapsed + Narration.skip) } label: {
-                    Image(systemName: "goforward.15").frame(width: 44, height: 44).contentShape(Rectangle())
+                    Image(systemName: "goforward.15").frame(width: 48, height: 48).contentShape(Rectangle())
                 }.accessibilityLabel("Forward 15 seconds").tint(colors.ink)
                 Button { player.stop() } label: {
-                    Image(systemName: "xmark").font(.body)
+                    Image(systemName: "xmark").font(.system(size: 16, weight: .medium))
                         .frame(width: 44, height: 44, alignment: .trailing).contentShape(Rectangle())
                 }.accessibilityLabel("Close player")
                     .frame(maxWidth: .infinity, alignment: .trailing)
-                    .tint(colors.muted)
-            }.font(.title2)
-        }.padding(.horizontal, 20).padding(.vertical, 6)
-            .background(.regularMaterial).overlay(alignment: .top) { Divider() }
+                    .tint(colors.faint)
+            }.font(.system(size: 21, weight: .medium))
+        }.padding(.horizontal, Keep.margin).padding(.top, 8).padding(.bottom, 4)
+            .background(colors.raised.ignoresSafeArea(edges: .bottom))
+            .overlay(alignment: .top) { Hairline(strong: true) }
     }
 
     private func time(_ seconds: Double) -> String {

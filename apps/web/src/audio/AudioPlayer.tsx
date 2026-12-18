@@ -64,18 +64,18 @@ export function PlayButton({ playback }: { playback: Playback }) {
     <button
       aria-busy={loading || undefined}
       aria-label={label}
-      className="icon-button article-audio-play"
+      className="article-audio-play"
       data-haptic="light"
       onClick={toggle}
       title={failed ? "Retry" : active ? "Pause" : "Play"}
       type="button"
     >
       {failed ? (
-        <RefreshCw aria-hidden="true" size={16} strokeWidth={1.8} />
+        <RefreshCw aria-hidden="true" size={16} strokeWidth={2} />
       ) : active ? (
-        <Pause aria-hidden="true" fill="currentColor" size={21} />
+        <Pause aria-hidden="true" fill="currentColor" size={17} strokeWidth={1} />
       ) : (
-        <Play aria-hidden="true" fill="currentColor" size={21} />
+        <Play aria-hidden="true" fill="currentColor" size={17} strokeWidth={1} />
       )}
       {loading ? (
         <svg
@@ -190,7 +190,7 @@ function Timeline() {
   );
 }
 
-function SpeedControl({ rate }: { rate: PlaybackRate }) {
+export function SpeedControl({ rate }: { rate: PlaybackRate }) {
   const [open, setOpen] = useState(false);
   const control = useRef<HTMLSpanElement | null>(null);
   const button = useRef<HTMLButtonElement | null>(null);

@@ -2,6 +2,7 @@ import { ApiError, type UrlKeepClient } from "@url-keep/api-client";
 import { readyNarrationSummarySchema, type ReadyNarrationSummary } from "@url-keep/shared";
 import { useEffect, useSyncExternalStore } from "react";
 import { activeScope } from "../offline/db";
+import { announce } from "./now-playing";
 import { loadVerifiedAudio, OfflineAudioUnavailable } from "./offline-audio";
 
 // One player for the whole app. Screens show it and steer it, and none of them owns it, so
@@ -78,14 +79,21 @@ let lastSaved = 0;
 const listeners = new Set<() => void>();
 const timeListeners = new Set<() => void>();
 
+// The list marks the save that is in the player, without loading the player to find out.
+function report() {
+  announce(state.track?.bookmarkId ?? null, state.playing, time, state.duration);
+}
+
 function set(changes: Partial<Playback>) {
   state = { ...state, ...changes };
+  report();
   for (const listener of listeners) listener();
 }
 
 function setTime(next: number) {
   if (next === time) return;
   time = next;
+  report();
   for (const listener of timeListeners) listener();
 }
 

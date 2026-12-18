@@ -280,11 +280,10 @@ export function ReaderDocument({
               title={shareAction.busy ? "Sharing" : shareAction.label}
               type="button"
             >
-              <Share2 aria-hidden="true" size={16} strokeWidth={1.8} />
+              <Share2 aria-hidden="true" size={19} strokeWidth={1.75} />
             </button>
           ) : null}
           {moreActions}
-          {!preview && audioControl}
           <span className="reader-preferences-control" ref={preferencesControlRef}>
             <button
               aria-expanded={preferencesMenuOpen}
@@ -336,7 +335,7 @@ export function ReaderDocument({
               target="_blank"
               title="Read on web"
             >
-              <ArrowUpRight aria-hidden="true" size={16} strokeWidth={1.8} />
+              <ArrowUpRight aria-hidden="true" size={20} strokeWidth={1.75} />
             </a>
           ) : (
             <span
@@ -346,7 +345,7 @@ export function ReaderDocument({
               role="link"
               title="Unavailable offline"
             >
-              <ArrowUpRight aria-hidden="true" size={16} strokeWidth={1.8} />
+              <ArrowUpRight aria-hidden="true" size={20} strokeWidth={1.75} />
             </span>
           )}
         </span>
@@ -355,11 +354,10 @@ export function ReaderDocument({
       </header>
       {renderBody ? renderBody(textSize) : <article className="reader-shell">
         <header className="reader-header">
-          <h1>{title}</h1>
           <div className="reader-meta">
             {primarySourceLabel ? <span className="reader-meta-item">{primarySourceLabel}</span> : null}
-            {secondaryAuthorLabel ? (
-              <span className="reader-meta-item">{secondaryAuthorLabel}</span>
+            {resolvedPublishedDate ? (
+              <span className="reader-meta-item">{resolvedPublishedDate}</span>
             ) : null}
             {readMinutes && wordCount ? (
               <span
@@ -367,13 +365,12 @@ export function ReaderDocument({
                 className="reader-meta-item reader-meta-tooltip"
                 title={`${wordCount.toLocaleString()} words`}
               >
-                {readMinutes} min read
+                {readMinutes} min
               </span>
             ) : null}
-            {resolvedPublishedDate ? (
-              <span className="reader-meta-item">{resolvedPublishedDate}</span>
-            ) : null}
           </div>
+          <h1>{title}</h1>
+          {secondaryAuthorLabel ? <p className="reader-byline">{secondaryAuthorLabel}</p> : null}
           {preview ? (
             <p className="reader-preview">
               possible preview
@@ -382,6 +379,7 @@ export function ReaderDocument({
               </InfoTip>
             </p>
           ) : null}
+          {!preview && audioControl}
         </header>
 
         {!sample && showLeadImage && imageUrl ? <ReaderLeadImage key={imageUrl} src={imageUrl} /> : null}
@@ -488,7 +486,7 @@ function ReaderActions({
         title="More actions"
         type="button"
       >
-        <Ellipsis aria-hidden="true" size={16} strokeWidth={1.8} />
+        <Ellipsis aria-hidden="true" size={20} strokeWidth={1.75} />
       </button>
       {open && (
         <span

@@ -10,82 +10,104 @@ struct SettingsView: View {
     @State private var clearing = false
     @State private var forgetting = false
     @State private var forgotten = false
+    @AppStorage("readingStyle") private var style = ReadingStyle.standard
+
+    // A section's label, with whatever needs explaining kept behind a tip.
+    private func head(_ title: String, tip: String? = nil) -> some View {
+        HStack(spacing: 2) {
+            Text(title).groupLabel(style, colors)
+            if let tip { InfoTip(tip) }
+        }
+    }
+
+    // How many of a kind are on this iPhone.
+    private func count(_ title: String, _ here: Int, of all: Int, tip: String? = nil) -> some View {
+        HStack(spacing: 2) {
+            Text(title)
+            if let tip { InfoTip(tip) }
+            Spacer()
+            Text("\(here) of \(all)").foregroundStyle(.secondary).monospacedDigit()
+        }.accessibilityElement(children: .combine)
+    }
 
     var body: some View {
         Form {
-            Section("Account") {
+            Section {
+                ReaderPreferences()
+            } header: { head("Reading") }.card(colors)
+            Section {
+                MenuRow("Download", selection: $library.policy) {
+                    ForEach(DownloadPolicy.allCases, id: \.self) { policy in
+                        Text(policy == .all ? "All items" : policy.rawValue).tag(policy)
+                    }
+                } current: {
+                    Text(library.policy == .all ? "All items" : library.policy.rawValue)
+                }
+                HStack {
+                    if library.downloading { ProgressView().controlSize(.small) }
+                    count("Articles", library.articles.count, of: library.entries.filter { $0.readable != nil }.count)
+                }
+                let copies = Set(library.entries.compactMap { $0.x?.copyID })
+                if !copies.isEmpty {
+                    count("X posts and Articles", library.threads.intersection(copies).count, of: copies.count)
+                }
+                if library.capabilities.narration {
+                    count("Recordings", library.recordings.count, of: library.entries.filter { $0.narration != nil }.count,
+                          tip: "Available recordings download with saved articles for offline listening. Headphones mark a recording saved on this device. Generating new audio sends the article text to your server’s narration provider.")
+                }
+                if let error = library.downloadError {
+                    Text(error).font(.footnote).foregroundStyle(.secondary)
+                    Button("Retry downloads") { Task { await library.refresh(retryDownloads: true) } }.tint(colors.ink)
+                }
+                if !library.articles.isEmpty || !library.threads.isEmpty || !library.recordings.isEmpty || library.downloading {
+                    Button("Clear downloads", role: .destructive) { clearing = true }
+                }
+            } header: {
+                head("Downloads", tip: "Articles and X reads share the download limit. Opened items stay on this device. X copies include available photos and need a refresh within 30 days. Videos open on X.")
+            }.card(colors)
+            Section {
+                HStack(spacing: 2) {
+                    Label("Tap Share, then URL Keep", systemImage: "square.and.arrow.up")
+                    Spacer()
+                    InfoTip("For one-tap access, swipe to More in the app row, tap Edit, and move URL Keep to the top of Favorites.\n\nSafari shares the loaded page with your server. From other apps, URL Keep opens the link on this iPhone and sends the page it loads. Saves made offline wait on this iPhone until the app is back online.")
+                }
+                HStack(spacing: 2) {
+                    Button("Forget website sign-ins", role: .destructive) {
+                        forgetting = true
+                        KeepAppearance.store.set(true, forKey: KeepAppearance.forgetSites)
+                        Task {
+                            let sites = WKWebsiteDataStore(forIdentifier: library.api.session.libraryID)
+                            await sites.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+                            SiteSignIns(for: library.api.session.libraryID).forget()
+                            library.outbox?.keep(trail: nil, for: library.api.session)
+                            forgotten = true
+                            forgetting = false
+                        }
+                    }.buttonStyle(.borderless).disabled(forgetting)
+                    Spacer()
+                    if forgetting { ProgressView().controlSize(.small) }
+                    else if forgotten { Image(systemName: "checkmark").foregroundStyle(.secondary).accessibilityLabel("Cleared") }
+                    InfoTip("After a publisher sign-in in the reader, URL Keep opens that site’s shared articles itself to save them whole. The sign-in also serves the share sheet. It stays on this iPhone.\n\nForgetting clears the reader’s sign-ins now. The share sheet clears its sign-ins the next time it opens a page.")
+                }
+            } header: { head("Save from other apps") }.card(colors)
+            Section {
                 Text(library.api.session.user.email).textSelection(.enabled)
-                LabeledContent("Server", value: library.api.session.origin.absoluteString)
-                    .font(.subheadline).textSelection(.enabled)
+                LabeledContent("Server") {
+                    Text(library.api.session.origin.absoluteString).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+            } header: { head("Account") }.card(colors)
+            Section {
                 Button("Sign out", role: .destructive) {
                     Task {
                         await library.checkOutbox()
                         signingOut = true
                     }
                 }
-            }.listRowBackground(colors.panel)
-            Section("Reading") {
-                ReaderPreferences()
-            }.listRowBackground(colors.panel)
-            Section {
-                Picker("Download", selection: $library.policy) {
-                    ForEach(DownloadPolicy.allCases, id: \.self) { policy in
-                        Text(policy == .all ? "All items" : policy.rawValue).tag(policy)
-                    }
-                }
-                HStack {
-                    if library.downloading { ProgressView().controlSize(.small) }
-                    LabeledContent("Articles", value: "\(library.articles.count) of \(library.entries.filter { $0.readable != nil }.count)")
-                }
-                let copies = Set(library.entries.compactMap { $0.x?.copyID })
-                if !copies.isEmpty {
-                    LabeledContent("X posts and Articles", value: "\(library.threads.intersection(copies).count) of \(copies.count)")
-                }
-                if library.capabilities.narration {
-                    LabeledContent("Recordings", value: "\(library.recordings.count) of \(library.entries.filter { $0.narration != nil }.count)")
-                }
-                if let error = library.downloadError {
-                    Text(error).font(.footnote)
-                    Button("Retry downloads") { Task { await library.refresh(retryDownloads: true) } }
-                }
-                if !library.articles.isEmpty || !library.threads.isEmpty || !library.recordings.isEmpty || library.downloading {
-                    Button("Clear downloads", role: .destructive) { clearing = true }
-                }
-            } header: { Text("Downloads") } footer: {
-                Text("Articles and X reads share the download limit. Opened items stay on this device. X copies include available photos and need a refresh within 30 days. Videos open on X.")
-            }
-            .listRowBackground(colors.panel)
-            Section("Save from other apps") {
-                Label("Tap Share, then URL Keep.", systemImage: "square.and.arrow.up")
-                Text("For one-tap access, swipe to More in the app row, tap Edit, and move URL Keep to the top of Favorites.")
-                Text("Safari shares the loaded page with your server. From other apps, URL Keep opens the link on this iPhone and sends the page it loads. Saves made offline wait on this iPhone until the app is back online.")
-                    .foregroundStyle(.secondary)
-                Button("Forget website sign-ins", role: .destructive) {
-                    forgetting = true
-                    KeepAppearance.store.set(true, forKey: KeepAppearance.forgetSites)
-                    Task {
-                        let sites = WKWebsiteDataStore(forIdentifier: library.api.session.libraryID)
-                        await sites.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
-                        SiteSignIns(for: library.api.session.libraryID).forget()
-                        library.outbox?.keep(trail: nil, for: library.api.session)
-                        forgotten = true
-                        forgetting = false
-                    }
-                }.disabled(forgetting)
-                Text(forgotten ? "Reader sign-ins cleared. The share sheet clears its sign-ins the next time it opens a page." :
-                     "After a publisher sign-in in the reader, URL Keep opens that site’s shared articles itself to save them whole. The sign-in also serves the share sheet. It stays on this iPhone.")
-                    .foregroundStyle(.secondary)
-            }.font(.callout).listRowBackground(colors.panel)
-            if library.capabilities.narration {
-                Section("Narration") {
-                    Text("Available recordings download with saved articles for offline listening. Headphones mark a recording saved on this device. Generating new audio sends the article text to your server’s narration provider.")
-                        .font(.callout)
-                }.listRowBackground(colors.panel)
-            }
+            }.card(colors)
         }
         .readingForm()
         .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
-        .toolbar { Button("Done") { dismiss() } }
+        .toolbar { DoneButton { dismiss() } }
         .confirmationDialog("Remove this library from your iPhone?", isPresented: $signingOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) { signOut() }
         } message: {
@@ -103,15 +125,56 @@ private struct ReadingForm: ViewModifier {
     @Environment(\.pageColors) private var colors
 
     func body(content: Content) -> some View {
+        // Cards are raised from a sunken sheet. A row's value and its chevron are quieter than its name.
+        // The system draws those and the lines between rows, and only its own colours follow a change
+        // of mode or palette made on this very sheet, so they are the system's secondary and separator.
         content.scrollContentBackground(.hidden)
-            .background(colors.page.ignoresSafeArea())
-            .tint(.primary)
-            .toolbarBackground(colors.page, for: .navigationBar)
+            .background(colors.sunken.ignoresSafeArea())
+            .tint(.secondary)
+            .toolbarBackground(colors.sunken, for: .navigationBar)
     }
 }
 
 extension View {
     func readingForm() -> some View { modifier(ReadingForm()) }
+
+    /// A form's rows as one raised card.
+    func card(_ colors: PageColors) -> some View { listRowBackground(colors.raised) }
+}
+
+/// The button that closes a sheet: the one confirming action on it.
+struct DoneButton: View {
+    let action: () -> Void
+    @Environment(\.pageColors) private var colors
+
+    var body: some View { Button("Done", action: action).fontWeight(.semibold).tint(colors.accent) }
+}
+
+/// An explanation kept off the page until it is asked for.
+struct InfoTip: View {
+    private let text: String
+    @State private var shown = false
+    @Environment(\.pageColors) private var colors
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Button { shown = true } label: {
+            Image(systemName: "info.circle").font(.footnote).foregroundStyle(colors.faint)
+                .frame(width: 32, height: 32).contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .textCase(nil)
+        .accessibilityLabel("More information")
+        .popover(isPresented: $shown) {
+            Text(text).font(.footnote).textCase(nil).tracking(0)
+                .foregroundStyle(colors.ink).multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(16).frame(width: 300)
+                .presentationCompactAdaptation(.popover)
+                .presentationBackground(colors.raised)
+        }
+    }
 }
 
 struct ReaderPreferences: View {
@@ -123,6 +186,7 @@ struct ReaderPreferences: View {
     @AppStorage("readerSpacing") private var spacing = "Normal"
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.pageColors) private var colors
 
     private var selected: Typeface { typeface ?? style.typeface }
 
@@ -170,11 +234,31 @@ struct ReaderPreferences: View {
         } current: {
             drawn(selected.rawValue, selected)
         }
-        Stepper("Text size · \(size)", value: $size, in: 15...28).tint(nil)
-        Picker("Line spacing", selection: $spacing) {
-            ForEach(["Tight", "Normal", "Loose"], id: \.self) { Text($0) }
+        HStack(spacing: 14) {
+            Text("Text size")
+            Spacer()
+            Text("\(size)").foregroundStyle(.secondary).monospacedDigit()
+            HStack(spacing: 0) {
+                Button { size -= 1 } label: { Image(systemName: "minus").frame(width: 46, height: 34).contentShape(Rectangle()) }
+                    .disabled(size <= 15)
+                colors.strongLine.frame(width: 1, height: 16)
+                Button { size += 1 } label: { Image(systemName: "plus").frame(width: 46, height: 34).contentShape(Rectangle()) }
+                    .disabled(size >= 28)
+            }
+            .font(.subheadline.weight(.medium)).buttonStyle(.borderless).tint(colors.ink)
+            .background(colors.sunken, in: RoundedRectangle(cornerRadius: max(style.radius - 4, 0)))
         }
-        Button("Reset typography") { size = 19; typeface = style.typeface; spacing = "Normal" }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Text size").accessibilityValue("\(size)")
+        .accessibilityAdjustableAction { direction in
+            size = min(28, max(15, size + (direction == .increment ? 1 : -1)))
+        }
+        MenuRow("Line spacing", selection: $spacing) {
+            ForEach(["Tight", "Normal", "Loose"], id: \.self) { Text($0) }
+        } current: {
+            Text(spacing)
+        }
+        Button("Reset typography") { size = 19; typeface = style.typeface; spacing = "Normal" }.tint(colors.ink)
             .disabled(size == 19 && selected == style.typeface && spacing == "Normal")
     }
 }
@@ -248,7 +332,7 @@ private struct PalettePicker: View {
                             .clipShape(outline)
                             .overlay(outline.strokeBorder(colors.ink.opacity(0.15)))
                             .overlay {
-                                if selected { outline.inset(by: -3).stroke(colors.accent, lineWidth: 2) }
+                                if selected { outline.inset(by: -3).stroke(colors.ink, lineWidth: 2) }
                             }
                             Text(palette.rawValue).font(.caption)
                                 .fontWeight(selected ? .semibold : .regular)
@@ -277,6 +361,7 @@ private struct PalettePicker: View {
 
 struct EditView: View {
     @Environment(\.pageColors) private var colors
+    @AppStorage("readingStyle") private var style = ReadingStyle.standard
     let library: Library
     let entry: Entry?
     var initialURL: URL? = nil
@@ -301,24 +386,24 @@ struct EditView: View {
     var body: some View {
         Form {
             if let entry {
-                Text(entry.bookmark.url.absoluteString).font(.footnote.monospaced()).foregroundStyle(.secondary).lineLimit(3)
-                    .listRowBackground(colors.panel)
+                Text(entry.bookmark.url.absoluteString).font(.footnote).foregroundStyle(colors.muted).lineLimit(3)
+                    .card(colors)
             } else {
-                Section("URL") {
+                Section {
                     TextField("https://example.com", text: $address)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .focused($focused)
-                }.listRowBackground(colors.panel)
+                        .focused($focused).tint(colors.accent)
+                } header: { Text("URL").groupLabel(style, colors) }.card(colors)
             }
-            Section(entry == nil ? "Title (optional)" : "Title") {
+            Section {
                 if entry != nil {
-                    TextField("Title", text: $title, axis: .vertical).focused($focused)
+                    TextField("Title", text: $title, axis: .vertical).focused($focused).tint(colors.accent)
                 } else {
-                    TextField("Use the page title", text: $title, axis: .vertical)
+                    TextField("Use the page title", text: $title, axis: .vertical).tint(colors.accent)
                 }
                 if clean.utf16.count > 300 { Text("Use 300 characters or fewer.").foregroundStyle(.red) }
-            }.listRowBackground(colors.panel)
-            if let problem { Text(problem).foregroundStyle(.red).listRowBackground(colors.panel) }
+            } header: { Text(entry == nil ? "Title (optional)" : "Title").groupLabel(style, colors) }.card(colors)
+            if let problem { Text(problem).foregroundStyle(.red).card(colors) }
         }
         .readingForm()
         .navigationTitle(entry == nil ? "Add link" : "Rename").navigationBarTitleDisplayMode(.inline)
@@ -328,9 +413,11 @@ struct EditView: View {
             focused = initialURL == nil
         }
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(saving) }
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") { dismiss() }.tint(colors.ink).disabled(saving)
+            }
             ToolbarItem(placement: .confirmationAction) {
-                Button("Save") { Task { await save() } }
+                Button("Save") { Task { await save() } }.fontWeight(.semibold).tint(colors.accent)
                     .disabled(saving || clean.utf16.count > 300 || (entry != nil ? clean.isEmpty : page == nil))
             }
         }

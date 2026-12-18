@@ -70,7 +70,7 @@ export function StandaloneControls({
     <span className="standalone-controls">
       <button
         aria-label="refresh"
-        className="icon-button icon-button-outline"
+        className="icon-button"
         data-haptic="light"
         onClick={reload}
         title="Refresh"
@@ -113,7 +113,8 @@ export function BrandLogo() {
   );
 }
 
-export function PageHeader({ back }: { back?: boolean }) {
+/** The app's header. A screen's own controls go in `actions`, ahead of the ones every screen has. */
+export function PageHeader({ back, actions }: { back?: boolean; actions?: ReactNode }) {
   const { online } = useOffline();
   const { search } = useLocation();
   return (
@@ -128,21 +129,19 @@ export function PageHeader({ back }: { back?: boolean }) {
           </Link>
         ) : (
           <>
+            {actions}
             <Link
-              className="button"
+              aria-label="add url"
+              className="icon-button"
               data-haptic="light"
               state={{ modal: true }}
+              title="Add URL"
               to={{ pathname: "/add", search }}
             >
-              <Plus aria-hidden="true" size={16} /> add url
+              <Plus aria-hidden="true" size={21} strokeWidth={1.75} />
             </Link>
-            <Link
-              aria-label="settings"
-              className="icon-button icon-button-outline"
-              title="Settings"
-              to="/settings"
-            >
-              <Settings aria-hidden="true" size={18} strokeWidth={1.7} />
+            <Link aria-label="settings" className="icon-button" title="Settings" to="/settings">
+              <Settings aria-hidden="true" size={20} strokeWidth={1.75} />
             </Link>
           </>
         )}
@@ -151,13 +150,42 @@ export function PageHeader({ back }: { back?: boolean }) {
   );
 }
 
+const shortDay = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
+const fullDay = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
+const monthName = new Intl.DateTimeFormat("en-US", { month: "long" });
+
 export function formatDate(value: string) {
   const date = new Date(value);
-  return date.toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: date.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
-  });
+  if (!Number.isFinite(date.getTime())) return "";
+  return (date.getFullYear() === new Date().getFullYear() ? shortDay : fullDay).format(date);
+}
+
+/**
+ * The heading a save falls under in the list: the day while it is recent, then the month, with
+ * the year once that is not this one. Days are counted on the reader's own calendar.
+ */
+export function dateGroup(value: string, now = new Date()) {
+  const date = new Date(value);
+  const day = (moment: Date) => new Date(moment.getFullYear(), moment.getMonth(), moment.getDate()).getTime();
+  const days = Math.round((day(now) - day(date)) / 86_400_000);
+  if (!(days > 0)) return "Today";
+  if (days === 1) return "Yesterday";
+  if (days <= 6) return "This week";
+  const month = monthName.format(date);
+  return date.getFullYear() === now.getFullYear() ? month : `${month} ${date.getFullYear()}`;
+}
+
+/** The playing mark: five bars, moving while there is sound. */
+export function Bars({ moving }: { moving: boolean }) {
+  return (
+    <span aria-hidden="true" className="bars" data-moving={moving || undefined}>
+      <i />
+      <i />
+      <i />
+      <i />
+      <i />
+    </span>
+  );
 }
 
 /** Closes a popover on Escape, or on a press or focus move outside its container. */

@@ -35,6 +35,7 @@ actor LibraryFiles {
     private let manager = FileManager.default
     private var closed = false
     private var allowed = Set<String>()
+    private var pictures = Set<String>()
     private var threadExpiry = [String: Double]()
     private var threadTasks = [String: Task<Data, Error>]()
     private var generation = 0
@@ -98,6 +99,7 @@ actor LibraryFiles {
     private func allow(_ snapshot: LibrarySnapshot) {
         allowed = Set(snapshot.entries.compactMap { $0.readable?.id })
         allowed.formUnion(snapshot.entries.compactMap { $0.narration?.id })
+        pictures = Set(snapshot.entries.compactMap { $0.picture.map(Self.pictureName) })
         threadExpiry = [:]
         if snapshot.capabilities.x_threads == true {
             for entry in snapshot.entries {
@@ -127,6 +129,9 @@ actor LibraryFiles {
             for name in names.subtracting(allowed) {
                 try manager.removeItem(at: directory.appending(path: name + "." + ext))
             }
+        }
+        for name in (files["picture"] ?? []).subtracting(pictures) {
+            try manager.removeItem(at: directory.appending(path: name + ".picture"))
         }
     }
 
@@ -214,6 +219,24 @@ actor LibraryFiles {
         return directory.appending(path: article + ".photos/" + name)
     }
 
+    // A list row's picture, already made small, named by the address it came from.
+    // It stays for as long as a saved item shows it, so a list looks the same offline.
+    func picture(_ url: URL) -> Data? {
+        let name = Self.pictureName(url)
+        guard !closed, pictures.contains(name) else { return nil }
+        return try? Data(contentsOf: directory.appending(path: name + ".picture"))
+    }
+
+    func savePicture(_ data: Data, url: URL) throws {
+        let name = Self.pictureName(url)
+        guard pictures.contains(name) else { throw CancellationError() }
+        try write(data, name + ".picture")
+    }
+
+    static func pictureName(_ url: URL) -> String {
+        SHA256.hash(data: Data(url.absoluteString.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
     func time(_ id: String) -> Double { read(Double.self, id + ".time") ?? 0 }
 
     func saveTime(_ seconds: Double, id: String) throws {
@@ -266,7 +289,7 @@ actor LibraryFiles {
         guard !closed else { return }
         stopThreads()
         for file in try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            where ["html", "mp3", "photos", "xread", "narrating"].contains(file.pathExtension) {
+            where ["html", "mp3", "photos", "xread", "narrating", "picture"].contains(file.pathExtension) {
             try manager.removeItem(at: file)
         }
     }

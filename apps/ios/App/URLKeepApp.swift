@@ -108,6 +108,7 @@ struct AccountView: View {
 
 private struct ConnectionView: View {
     @Environment(\.pageColors) private var colors
+    @AppStorage("readingStyle") private var style = ReadingStyle.standard
     @Binding var address: String
     @Binding var message: String?
     let signedIn: (Session) -> Void
@@ -124,8 +125,7 @@ private struct ConnectionView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                Brand(width: 144).padding(.top, 22)
-                Rectangle().frame(height: 1).padding(.vertical, 6)
+                Brand(width: 132).padding(.top, 22).padding(.bottom, 14)
                 if let server {
                     HStack {
                         Text(server.client.origin.absoluteString).lineLimit(1).truncationMode(.middle)
@@ -136,9 +136,8 @@ private struct ConnectionView: View {
                             password = ""
                             message = nil
                         }.underline()
-                    }.font(.footnote.monospaced())
-                    Text(server.info.setup_required ? "Set up your library" : redeeming ? "Set a password" : "Sign in")
-                        .font(.title2.monospaced().weight(.semibold))
+                    }.font(Keep.meta(style)).foregroundStyle(colors.muted).tint(colors.ink)
+                    heading(server.info.setup_required ? "Set up your library" : redeeming ? "Set a password" : "Sign in")
                     credentials
                     if !server.info.setup_required {
                         Button(redeeming ? "Back to sign in" : "Have a setup or recovery code?") {
@@ -146,22 +145,22 @@ private struct ConnectionView: View {
                             password = ""
                             code = ""
                             message = nil
-                        }.font(.footnote.monospaced()).frame(minHeight: 40)
+                        }.font(Keep.control(style, weight: .medium)).tint(colors.muted).frame(minHeight: 40)
                     }
                 } else {
-                    Text("Connect your library").font(.title2.monospaced().weight(.semibold))
+                    heading("Connect your library")
                     Text("Enter your URL Keep server address or scan the QR code in web settings.")
-                        .font(.callout).foregroundStyle(.secondary)
+                        .font(.callout).foregroundStyle(colors.muted)
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Server URL").font(.caption.monospaced())
+                        label("Server URL")
                         TextField("https://keep.example.com", text: $address)
                             .keyboardType(.URL).textContentType(.URL)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .padding(12).border(.secondary)
+                            .padding(.horizontal, 14).frame(minHeight: 50).background(colors.sunken, in: RoundedRectangle(cornerRadius: style.radius))
                             .focused($focus, equals: .address).submitLabel(.go)
                             .onSubmit { Task { await connect() } }
                     }
-                    action(busy ? "Connecting…" : "Connect", disabled: address.isEmpty) { await connect() }
+                    action("Connect", disabled: address.isEmpty) { await connect() }
                     if DataScannerViewController.isSupported {
                         Button("Scan server QR code", systemImage: "qrcode.viewfinder") {
                             Task {
@@ -169,7 +168,7 @@ private struct ConnectionView: View {
                                     scanning = true
                                 } else { message = "Camera unavailable. Enter the server URL above." }
                             }
-                        }.frame(maxWidth: .infinity, minHeight: 44)
+                        }.font(Keep.control(style, weight: .medium)).tint(colors.ink).frame(maxWidth: .infinity, minHeight: 44)
                     }
                 }
                 if let message { Text(message).font(.callout).foregroundStyle(.red) }
@@ -178,7 +177,7 @@ private struct ConnectionView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .foregroundStyle(colors.ink, colors.muted)
-        .font(.body.monospaced())
+        .font(.system(.body, design: Keep.chrome(style)))
         .sheet(isPresented: $scanning) {
             VStack {
                 Button("Cancel") { scanning = false }.padding()
@@ -195,26 +194,26 @@ private struct ConnectionView: View {
 
     private var credentials: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Email").font(.caption.monospaced())
+            label("Email")
             TextField("you@example.com", text: $email)
                 .textContentType(.username).keyboardType(.emailAddress)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
-                .padding(12).border(.secondary)
+                .padding(.horizontal, 14).frame(minHeight: 50).background(colors.sunken, in: RoundedRectangle(cornerRadius: style.radius))
                 .focused($focus, equals: .email).submitLabel(.next).onSubmit { focus = .password }
-            Text(redeeming ? "New password · 8+ characters" : "Password").font(.caption.monospaced())
+            label(redeeming ? "New password · 8+ characters" : "Password").padding(.top, 6)
             SecureField("Password", text: $password)
-                .textContentType(redeeming ? .newPassword : .password).padding(12).border(.secondary)
+                .textContentType(redeeming ? .newPassword : .password).padding(.horizontal, 14).frame(minHeight: 50).background(colors.sunken, in: RoundedRectangle(cornerRadius: style.radius))
                 .focused($focus, equals: .password).submitLabel(redeeming ? .next : .go)
                 .onSubmit { if redeeming { focus = .code } else { Task { await signIn() } } }
             if redeeming {
-                Text("One-time code").font(.caption.monospaced())
+                label("One-time code").padding(.top, 6)
                 TextField("Paste your code", text: $code)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .padding(12).border(.secondary).focused($focus, equals: .code)
+                    .padding(.horizontal, 14).frame(minHeight: 50).background(colors.sunken, in: RoundedRectangle(cornerRadius: style.radius)).focused($focus, equals: .code)
                     .submitLabel(.go).onSubmit { Task { await signIn() } }
             }
-            action(busy ? "Signing in…" : redeeming ? "Set password and sign in" : "Sign in",
-                   disabled: !canSignIn) { await signIn() }.padding(.top, 8)
+            action(redeeming ? "Set password and sign in" : "Sign in",
+                   disabled: !canSignIn) { await signIn() }.padding(.top, 10)
         }
     }
 
@@ -222,11 +221,36 @@ private struct ConnectionView: View {
         !email.isEmpty && !password.isEmpty && (!redeeming || (!code.isEmpty && password.utf16.count >= 8))
     }
 
+    private func heading(_ text: String) -> some View {
+        Text(text).font(.system(.title2, design: Keep.chrome(style), weight: .bold)).tracking(-0.4)
+    }
+
+    private func label(_ text: String) -> some View {
+        Text(text).font(Keep.meta(style)).foregroundStyle(colors.muted)
+    }
+
+    // The one filled button on the screen. While it works it shows a spinner in place of its words.
     private func action(_ label: String, disabled: Bool, run: @escaping () async -> Void) -> some View {
-        Button { Task { await run() } } label: {
-            Text(label).frame(maxWidth: .infinity, minHeight: 50)
-                .foregroundStyle(colors.page).background(colors.accent)
-        }.disabled(disabled).opacity(disabled ? 0.55 : 1)
+        // With nothing to send yet the button is quiet, and its word stays readable.
+        let quiet = disabled && !busy
+        return Button { Task { await run() } } label: {
+            ZStack {
+                Text(label).opacity(busy ? 0 : 1)
+                if busy { ProgressView().tint(colors.onAccent) }
+            }
+            .font(Keep.control(style)).frame(maxWidth: .infinity, minHeight: 50)
+            .foregroundStyle(quiet ? colors.faint : colors.onAccent)
+            .background(quiet ? colors.sunken : colors.accent, in: RoundedRectangle(cornerRadius: style.radius))
+        }
+        .buttonStyle(FilledButton()).disabled(disabled)
+        .accessibilityLabel(label).accessibilityValue(busy ? "Working" : "")
+    }
+
+    // Draws the label as given: the system would fade a disabled one, and this one sets its own colours.
+    private struct FilledButton: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.opacity(configuration.isPressed ? 0.8 : 1)
+        }
     }
 
     private func connect() async {

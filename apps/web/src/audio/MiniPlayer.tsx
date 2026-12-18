@@ -1,7 +1,8 @@
 import { X } from "lucide-react";
-import { useEffect, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { Link, type Location } from "react-router-dom";
 import { useAuth, useOffline } from "../session";
+import { Bars } from "../ui";
 import { formatPlaybackTime, PlayButton } from "./AudioPlayer";
 import {
   close,
@@ -15,20 +16,24 @@ import {
   useDocked,
 } from "./playback";
 
+function Remaining({ duration }: { duration: number }) {
+  const time = usePlaybackTime();
+  return (
+    <span aria-label="Time remaining" role="timer" className="article-audio-time mini-player-time">
+      <span aria-hidden="true">−</span>{formatPlaybackTime(Math.max(0, duration - time))}
+    </span>
+  );
+}
+
 function Progress({ duration }: { duration: number }) {
   const time = usePlaybackTime();
   const progress = duration > 0 ? Math.min(100, Math.max(0, (time / duration) * 100)) : 0;
   return (
-    <>
-      <span
-        aria-hidden="true"
-        className="mini-player-progress"
-        style={{ "--audio-progress": `${progress}%` } as CSSProperties}
-      />
-      <span aria-label="Time remaining" role="timer" className="article-audio-time mini-player-time">
-        <span aria-hidden="true">−</span>{formatPlaybackTime(Math.max(0, duration - time))}
-      </span>
-    </>
+    <span
+      aria-hidden="true"
+      className="mini-player-progress"
+      style={{ "--audio-progress": `${progress}%` } as CSSProperties}
+    />
   );
 }
 
@@ -44,6 +49,10 @@ export function MiniPlayer({ location }: { location: Location }) {
   const track = playback.track;
   const shown = Boolean(track) && !docked;
   const userId = auth.user?.id;
+  // The article's picture, once it is known and has loaded. Until then the tile holds its place.
+  const [picture, setPicture] = useState<{ of: string; url: string; loaded: boolean } | null>(null);
+  const bookmarkId = track?.bookmarkId;
+  const image = picture && picture.of === bookmarkId ? picture : null;
 
   // Another reader's library must never inherit this one's player.
   useEffect(() => {
@@ -65,8 +74,14 @@ export function MiniPlayer({ location }: { location: Location }) {
           !article ||
           article.id !== track.narration.article_id ||
           (narration && `${narration.id}:${narration.sha256}` !== trackIdentity(track))
-        )
+        ) {
           discard();
+          return;
+        }
+        const url = article.bookmark?.image_url;
+        setPicture((shown) =>
+          !url ? null : shown?.of === track.bookmarkId && shown.url === url ? shown : { of: track.bookmarkId, url, loaded: false },
+        );
       })
       .catch(() => {});
     return () => {
@@ -90,16 +105,34 @@ export function MiniPlayer({ location }: { location: Location }) {
   return (
     <div aria-label="Article audio" className="mini-player" role="group">
       <div className="mini-player-bar">
+        <span aria-hidden="true" className="mini-player-tile">
+          {image?.loaded ? null : <Bars moving={playback.playing} />}
+          {image ? (
+            <img
+              alt=""
+              data-loaded={image.loaded || undefined}
+              onError={() => setPicture(null)}
+              onLoad={() => setPicture({ ...image, loaded: true })}
+              referrerPolicy="no-referrer"
+              src={image.url}
+            />
+          ) : null}
+        </span>
+        <span className="mini-player-copy">
+          <Link
+            aria-label={`Open ${track.title}`}
+            className="mini-player-title"
+            state={{ from: location.pathname + location.search }}
+            to={`/read/${track.bookmarkId}`}
+          >
+            {track.title}
+          </Link>
+          <span className="mini-player-status">
+            {image?.loaded ? <Bars moving={playback.playing} /> : null}
+            <Remaining duration={playback.duration} />
+          </span>
+        </span>
         <PlayButton playback={playback} />
-        <Link
-          aria-label={`Open ${track.title}`}
-          className="mini-player-title"
-          state={{ from: location.pathname + location.search }}
-          to={`/read/${track.bookmarkId}`}
-        >
-          {track.title}
-        </Link>
-        <Progress duration={playback.duration} />
         <button
           aria-label="Close audio player"
           className="icon-button"
@@ -108,8 +141,9 @@ export function MiniPlayer({ location }: { location: Location }) {
           title="Close"
           type="button"
         >
-          <X aria-hidden="true" size={17} strokeWidth={1.8} />
+          <X aria-hidden="true" size={19} strokeWidth={1.75} />
         </button>
+        <Progress duration={playback.duration} />
       </div>
     </div>
   );

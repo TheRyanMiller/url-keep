@@ -7,34 +7,62 @@ import {
 
 // Oldest first. An article ID identifies one exact copy, even after a re-save.
 const LIMIT = 300;
+const FINISHED_LIMIT = 1000;
+// An article read to the end has no place to come back to, only the fact that it was read.
+const FINISHED = 1;
 
 function inProgress(ratio: unknown): ratio is number {
   return typeof ratio === "number" && ratio > 0.03 && ratio < 0.97;
 }
 
-export function readPositions(): Record<string, number> {
+function finished(ratio: unknown): ratio is number {
+  return typeof ratio === "number" && ratio >= 0.97 && ratio <= FINISHED;
+}
+
+function readAll(): [string, number][] {
   const scope = activeScope();
-  if (!scope) return {};
+  if (!scope) return [];
   try {
     const value = JSON.parse(localStorage.getItem("url_keep_reading:" + scope) ?? "{}");
-    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-    return Object.fromEntries(
-      Object.entries(value)
-        .filter(([, ratio]) => inProgress(ratio))
-        .slice(-LIMIT),
-    ) as Record<string, number>;
+    if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+    return Object.entries(value).filter(
+      (entry): entry is [string, number] => inProgress(entry[1]) || finished(entry[1]),
+    );
   } catch {
-    return {};
+    return [];
   }
+}
+
+export function readPositions(): Record<string, number> {
+  return Object.fromEntries(
+    readAll()
+      .filter(([, ratio]) => inProgress(ratio))
+      .slice(-LIMIT),
+  );
+}
+
+/** The articles read to the end on this device. */
+export function readFinished(): Set<string> {
+  return new Set(
+    readAll()
+      .filter(([, ratio]) => finished(ratio))
+      .map(([id]) => id),
+  );
 }
 
 function savePosition(id: string, ratio: number) {
   const scope = activeScope();
   if (!scope) return;
-  const positions = readPositions();
-  delete positions[id];
-  if (inProgress(ratio)) positions[id] = ratio;
-  const recent = Object.entries(positions).slice(-LIMIT);
+  const all = readAll();
+  const was = all.find(([key]) => key === id)?.[1];
+  const rest = all.filter(([key]) => key !== id);
+  // Going back to the top of a finished article leaves it finished.
+  if (inProgress(ratio)) rest.push([id, ratio]);
+  else if (ratio >= 0.97 || finished(was)) rest.push([id, FINISHED]);
+  const recent = [
+    ...rest.filter(([, kept]) => finished(kept)).slice(-FINISHED_LIMIT),
+    ...rest.filter(([, kept]) => inProgress(kept)).slice(-LIMIT),
+  ];
   try {
     localStorage.setItem("url_keep_reading:" + scope, JSON.stringify(Object.fromEntries(recent)));
   } catch {

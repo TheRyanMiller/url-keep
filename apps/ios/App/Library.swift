@@ -1,6 +1,7 @@
 import Foundation
 import ImageIO
 import Observation
+import UIKit
 import WebKit
 
 enum DownloadPolicy: String, CaseIterable {
@@ -156,7 +157,11 @@ final class Library {
             await checkOutbox()
             do {
                 let before = shareChanges
-                let next = try await api.sync(after: snapshot)
+                // A library kept before recordings carried their length is fetched whole once more.
+                let dated = snapshot?.format == nil && snapshot?.entries.contains {
+                    $0.narration != nil && $0.narration?.duration_ms == nil
+                } == true
+                let next = try await api.sync(after: dated ? nil : snapshot)
                 guard !closed else { return }
                 if let next {
                     guard before == shareChanges else { continue }
@@ -674,6 +679,64 @@ final class Library {
         }
         if articles.contains(article) { try? await files.savePhoto(data, url: url, article: article) }
         return data
+    }
+
+    // Row pictures that are decoded, so a row scrolled back into view shows its picture at once,
+    // and the addresses that turned out to hold no picture.
+    @ObservationIgnored private let pictures = NSCache<NSURL, UIImage>()
+    @ObservationIgnored private var picturesMissing = Set<URL>()
+
+    enum Picture { case ready(UIImage), waiting, none }
+
+    func cachedPicture(_ url: URL) -> Picture {
+        if let image = pictures.object(forKey: url as NSURL) { return .ready(image) }
+        return picturesMissing.contains(url) ? .none : .waiting
+    }
+
+    // A list row's picture: from memory, then the phone, then its publisher. It is made small once
+    // and kept beside the downloads. Low Data Mode waits; an address without a picture is not asked twice.
+    func picture(_ url: URL) async -> Picture {
+        if case .waiting = cachedPicture(url) {} else { return cachedPicture(url) }
+        var small = await files.picture(url)
+        if small == nil {
+            var request = URLRequest(url: url, timeoutInterval: 30)
+            request.allowsConstrainedNetworkAccess = false
+            request.setValue("image/*", forHTTPHeaderField: "Accept")
+            do {
+                let (bytes, response) = try await fetch(request)
+                let data = try await Self.read(bytes, response, limit: Self.photoLimit)
+                small = await Task.detached(priority: .utility) { Self.thumbnail(data) }.value
+                guard !Task.isCancelled, !closed else { return .waiting }
+                guard let small else {
+                    picturesMissing.insert(url)
+                    return .none
+                }
+                try? await files.savePicture(small, url: url)
+            } catch is URLError {
+                // Offline, or asked to wait: the slot stays, and the next showing tries again.
+                return .waiting
+            } catch {
+                guard !Task.isCancelled, !(error is CancellationError) else { return .waiting }
+                picturesMissing.insert(url)
+                return .none
+            }
+        }
+        guard let small, let image = UIImage(data: small) else {
+            picturesMissing.insert(url)
+            return .none
+        }
+        pictures.setObject(image, forKey: url as NSURL)
+        return .ready(image)
+    }
+
+    // Large enough to fill a row's square on any screen, small enough to keep hundreds.
+    nonisolated static func thumbnail(_ data: Data) -> Data? {
+        let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                       kCGImageSourceCreateThumbnailWithTransform: true,
+                       kCGImageSourceThumbnailMaxPixelSize: 400] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
+        return UIImage(cgImage: image).jpegData(compressionQuality: 0.8)
     }
 
     // Takes a photo as it arrives and stops the transfer once it is larger than the phone keeps,

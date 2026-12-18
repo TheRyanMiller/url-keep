@@ -2,7 +2,7 @@
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { bindPrivateStorage } from "./offline/db";
-import { readPositions, useReadingPosition } from "./reading-position";
+import { readFinished, readPositions, useReadingPosition } from "./reading-position";
 
 beforeEach(() => {
   localStorage.clear();
@@ -34,6 +34,20 @@ it("resumes the exact article, starts a replacement at the top and forgets finis
   scroll(995);
   reader.unmount();
   expect(readPositions()).toEqual({});
+});
+
+it("remembers which articles were read to the end, even after scrolling back up", () => {
+  const reader = renderHook((id) => useReadingPosition(id, ""), { initialProps: "one" });
+  scroll(400);
+  expect([...readFinished()]).toEqual([]);
+  scroll(995);
+  reader.rerender("two");
+  scroll(300);
+  reader.rerender("one");
+  scroll(0);
+  reader.unmount();
+  expect([...readFinished()]).toEqual(["one"]);
+  expect(readPositions()).toEqual({ two: 0.3 });
 });
 
 it("does not write pending progress after sign-out or an account change", () => {

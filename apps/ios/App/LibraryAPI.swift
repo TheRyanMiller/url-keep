@@ -39,6 +39,10 @@ struct Entry: Codable, Identifiable {
         let article_id: String
         let byte_size: Int
         let sha256: String
+        var duration_ms: Int? = nil
+
+        /// How long the recording runs, to the minute.
+        var minutes: Int? { duration_ms.map { max(1, Int((Double($0) / 60_000).rounded())) } }
     }
 
     var bookmark: Bookmark
@@ -60,6 +64,11 @@ struct Entry: Codable, Identifiable {
         return (try? format.parse(bookmark.created_at)) ?? (try? Date(bookmark.created_at, strategy: .iso8601))
     }
     var video: Bool { bookmark.bucket == "videos" }
+    /// The picture a list row shows beside the title.
+    var picture: URL? {
+        guard let raw = bookmark.image_url, let url = URL(string: raw), url.scheme == "https" else { return nil }
+        return url
+    }
     var pending: Bool { bookmark.extraction_status == "pending" || x?.status == "loading" }
     var failed: Bool { bookmark.extraction_status == "failed" && x == nil }
     var shared: Bool { bookmark.share_url != nil }
@@ -80,6 +89,8 @@ struct LibrarySnapshot: Codable {
     var revision: Int?
     var entries: [Entry]
     let capabilities: Instance.Capabilities
+    // Older indices predate recording durations. A server can still legitimately omit one.
+    var format: Int? = 1
 }
 
 struct LibraryAPI {
@@ -189,5 +200,21 @@ struct LibraryAPI {
 
     func revoke(_ entry: Entry) async throws {
         _ = try await client.request("bookmarks/\(entry.id)/share", method: "DELETE", token: session.token)
+    }
+}
+
+/// The heading a saved item falls under, by the day it was saved.
+enum SavedGroup {
+    static func title(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date),
+                                           to: calendar.startOfDay(for: now)).day ?? 0
+        if days <= 0 { return "Today" }
+        if days == 1 { return "Yesterday" }
+        if days < 7 { return "This week" }
+        let thisYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
+        var format = Date.FormatStyle.dateTime.month(.wide)
+        format.calendar = calendar
+        format.timeZone = calendar.timeZone
+        return date.formatted(thisYear ? format : format.year())
     }
 }

@@ -8,13 +8,16 @@
    the appearance chosen in the web app, so it follows the system's light or dark. */
 :root {
   color-scheme: light dark;
-  --bg: light-dark(#fafaf9, #24262b);
-  --fg: light-dark(#252930, #f1f2f4);
-  --muted: light-dark(#63666d, #b0b3bb);
-  --accent: light-dark(#363d47, #c2c8d2);
-  --border: color-mix(in srgb, var(--fg) 37%, var(--bg));
-  --subtle-border: color-mix(in srgb, var(--fg) 15%, var(--bg));
-  --control-border: color-mix(in srgb, var(--fg) 55%, var(--bg));
+  --bg: light-dark(#fcfcfb, #0e0f11);
+  --sunken: light-dark(#f1f1ef, #09090b);
+  --fg: light-dark(#111317, #f4f5f6);
+  --muted: light-dark(#50545b, #a3a7ae);
+  --faint: light-dark(#686c74, #7f838b);
+  --accent: light-dark(#0a5fd0, #5aa2ff);
+  --line: color-mix(in srgb, var(--fg) 11%, transparent);
+  --line-2: color-mix(in srgb, var(--fg) 18%, transparent);
+  --hairline: 0.5px;
+  --on-accent: light-dark(#ffffff, var(--bg));
   --hover: color-mix(in srgb, var(--fg) 5%, transparent);
   --pressed: color-mix(in srgb, var(--fg) 10%, transparent);
   --danger: light-dark(#a92d20, #ffafa5);
@@ -144,7 +147,7 @@ header {
   align-items: center;
   justify-content: space-between;
   padding-bottom: 10px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: var(--hairline) solid var(--line-2);
 }
 
 /* The mark is the way to the reading list. */
@@ -289,7 +292,7 @@ main {
   width: 100%;
   height: var(--control);
   background: var(--accent);
-  color: var(--bg);
+  color: var(--on-accent);
   font-weight: 500;
   user-select: none;
   transition:
@@ -322,7 +325,7 @@ main {
 /* Progress: a lighter band that advances quickly, then waits for the server. When the
    wait ends it holds its place and fades, instead of snapping back. */
 .bar-band {
-  background: var(--bg);
+  background: var(--on-accent);
   transform: scaleX(0);
   transition:
     opacity 160ms linear,
@@ -366,7 +369,7 @@ main {
 /* Nothing to press: an empty outline. */
 #page:is([data-state="checking"], [data-state="blocked"]) .bar {
   background: transparent;
-  box-shadow: inset 0 0 0 1px var(--subtle-border);
+  box-shadow: inset 0 0 0 var(--hairline) var(--line-2);
   color: var(--muted);
 }
 
@@ -434,9 +437,9 @@ input:not([type="checkbox"]) {
   min-height: var(--control);
   margin: 0;
   padding: 0 12px;
-  border: 1px solid var(--control-border);
+  border: var(--hairline) solid var(--line-2);
   border-radius: 0;
-  background-color: var(--bg);
+  background-color: var(--sunken);
   color: var(--fg);
   font-size: var(--text-sm);
   appearance: none;
@@ -444,7 +447,7 @@ input:not([type="checkbox"]) {
 }
 
 ::placeholder {
-  color: var(--muted);
+  color: var(--faint);
   opacity: 1;
 }
 
@@ -459,9 +462,9 @@ input:focus-visible {
   justify-content: center;
   min-height: var(--control);
   padding: 0 16px;
-  border: 1px solid var(--accent);
+  border: var(--hairline) solid var(--accent);
   background: var(--accent);
-  color: var(--bg);
+  color: var(--on-accent);
   font-weight: 500;
   white-space: nowrap;
   user-select: none;
@@ -481,8 +484,8 @@ input:focus-visible {
 }
 
 .button-secondary {
-  border-color: var(--control-border);
-  background: var(--bg);
+  border-color: var(--line-2);
+  background: transparent;
   color: var(--fg);
 }
 
@@ -559,7 +562,7 @@ input:focus-visible {
   overflow: auto;
   max-height: 132px;
   padding: 10px 0;
-  border-block: 1px solid var(--subtle-border);
+  border-block: var(--hairline) solid var(--line);
   font-size: var(--text-xs);
   line-height: 1.6;
   overflow-wrap: anywhere;
@@ -573,10 +576,10 @@ input:focus-visible {
   width: 40px;
   height: 22px;
   margin: 0;
-  border: 1px solid var(--control-border);
+  border: var(--hairline) solid var(--line-2);
   border-radius: 0;
   background: linear-gradient(var(--muted), var(--muted)) no-repeat 3px 50% / 14px 14px;
-  background-color: var(--bg);
+  background-color: var(--sunken);
   appearance: none;
   cursor: pointer;
   transition:
@@ -585,9 +588,10 @@ input:focus-visible {
     border-color var(--base);
 }
 
+/* On is a choice, not activity, so it takes the ink and leaves the accent alone. */
 .switch:checked {
-  border-color: var(--accent);
-  background-color: var(--accent);
+  border-color: var(--fg);
+  background-color: var(--fg);
   background-image: linear-gradient(var(--bg), var(--bg));
   background-position: calc(100% - 3px) 50%;
 }
@@ -598,7 +602,7 @@ input:focus-visible {
   align-items: center;
   column-gap: 12px;
   padding-top: 12px;
-  border-top: 1px solid var(--subtle-border);
+  border-top: var(--hairline) solid var(--line);
 }
 
 .account > div {

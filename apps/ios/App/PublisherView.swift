@@ -35,7 +35,7 @@ struct PublisherView: View {
                 .disabled(saving).accessibilityLabel("Reload original article")
             }
             .padding(.leading, 18).padding(.trailing, 6)
-            Divider()
+            Hairline(strong: true)
             if let capture {
                 PublisherPage(web: capture.web)
                     .onReceive(capture.web.publisher(for: \.url)) { next in
@@ -59,7 +59,7 @@ struct PublisherView: View {
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            Divider()
+            Hairline(strong: true)
             VStack(spacing: 12) {
                 // Nothing to read here while all is well: the article is saved by itself once it shows.
                 if let message {
@@ -73,7 +73,7 @@ struct PublisherView: View {
                     Button { Task { await save() } } label: {
                         Text(saving ? "Saving…" : "Save article").frame(maxWidth: .infinity, minHeight: 32)
                     }
-                    .buttonStyle(.borderedProminent).tint(colors.accent).foregroundStyle(colors.page)
+                    .buttonStyle(.borderedProminent).tint(colors.accent).foregroundStyle(colors.onAccent)
                     .disabled(loading || failed || saving || address == nil)
                 }
             }.padding(16)
@@ -166,7 +166,7 @@ private struct PageAddress: View {
     let loading: Bool
 
     var body: some View {
-        Text(host).font(.footnote.monospaced()).lineLimit(1).truncationMode(.head)
+        Text(host).font(.footnote.weight(.medium)).lineLimit(1).truncationMode(.head)
             .padding(.horizontal, 22)
             .overlay(alignment: .leading) {
                 ProgressView().controlSize(.mini).opacity(loading ? 1 : 0)
@@ -196,7 +196,7 @@ private struct OpenedWindow: View {
                 Text("Close").hidden().accessibilityHidden(true)
             }
             .frame(minHeight: 44).padding(.horizontal, 18)
-            Divider()
+            Hairline(strong: true)
             PublisherPage(web: window.web)
                 .onReceive(window.$shown) { host = $0?.host }
                 .onReceive(window.web.publisher(for: \.isLoading)) { loading = $0 }

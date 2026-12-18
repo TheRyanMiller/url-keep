@@ -107,6 +107,32 @@ describe("MiniPlayer", () => {
     expect(document.documentElement).not.toHaveClass("has-mini-player");
   });
 
+  it("shows the article's picture, and the bars alone when there is none or it fails", async () => {
+    const picture = "https://example.test/picture.jpg";
+    session.offline.manager.getArticle.mockResolvedValue({ ...article, bookmark: { image_url: picture } });
+    const { container } = renderMini();
+    await start();
+    const tile = container.querySelector(".mini-player-tile")!;
+    const status = container.querySelector(".mini-player-status")!;
+
+    // Until the picture arrives the tile holds its place with the bars.
+    const image = await waitFor(() => tile.querySelector("img")!);
+    expect(image).toHaveAttribute("src", picture);
+    expect(image).toHaveAttribute("alt", "");
+    expect(tile.querySelector(".bars")).toBeInTheDocument();
+    expect(status.querySelector(".bars")).not.toBeInTheDocument();
+
+    fireEvent.load(image);
+    expect(tile.querySelector("img")).toHaveAttribute("data-loaded");
+    expect(tile.querySelector(".bars")).not.toBeInTheDocument();
+    expect(status.querySelector(".bars")).toBeInTheDocument();
+
+    fireEvent.error(tile.querySelector("img")!);
+    expect(tile.querySelector("img")).not.toBeInTheDocument();
+    expect(tile.querySelector(".bars")).toBeInTheDocument();
+    expect(status.querySelector(".bars")).not.toBeInTheDocument();
+  });
+
   it("steps aside where the full player is on screen", async () => {
     renderMini("/read/bookmark-1", true);
     await start();

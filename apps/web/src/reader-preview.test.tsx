@@ -47,14 +47,14 @@ it("puts the publisher, photo and excerpt first while preserving the saved text"
   expect(screen.getByText("First paragraph.")).toBeVisible();
   expect(screen.getByRole("link", { name: "Read in The Harbor Post" })).toHaveAttribute("href", props.sourceUrl);
   expect(screen.getAllByRole("img", { name: "The harbor" })).toHaveLength(1);
-  expect(screen.queryByText(/checking your access|8:57|2 min read|Listen/)).toBeNull();
+  expect(screen.queryByText(/checking your access|8:57|2 min|Listen/)).toBeNull();
   fireEvent.click(screen.getByText("More from the saved copy"));
   expect(screen.getByText("Last paragraph.")).toBeVisible();
   view.rerender(<ReaderDocument {...props} sourceAvailable={false} />);
   expect(screen.queryByRole("link", { name: "Read in The Harbor Post" })).toBeNull();
   expect(screen.getByText("First paragraph.")).toBeVisible();
   view.rerender(<ReaderDocument {...props} preview={false} />);
-  expect(screen.getByText("2 min read")).toBeVisible();
+  expect(screen.getByText("2 min")).toBeVisible();
   expect(screen.getByText("Listen")).toBeVisible();
   expect(screen.getByText("Last paragraph.")).toBeVisible();
 });

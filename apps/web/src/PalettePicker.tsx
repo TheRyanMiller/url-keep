@@ -14,8 +14,9 @@ export function PalettePicker() {
           type="button"
         >
           <span className="palette-preview" aria-hidden="true">
-            <span data-palette={name}>Aa</span>
-            <span data-palette={name}>Aa</span>
+            <i data-palette={name} />
+            <i data-palette={name} />
+            <b data-palette={name} />
           </span>
           <span className="palette-caption">{name}</span>
         </button>
