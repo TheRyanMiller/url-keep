@@ -61,11 +61,13 @@ struct XReaderView<Actions: View>: View {
                 Menu {
                     if let thread {
                         Button("Start", systemImage: "arrow.up.to.line") { single = false; jump = "start" }
-                        if thread.posts.count > 1 {
-                            Button("Jump to saved post", systemImage: "bookmark") { single = false; jump = x?.post_id }
+                        if thread.posts.count > 1, thread.posts.contains(where: { $0.id == x?.post_id }) {
+                            if !single {
+                                Button("Jump to saved post", systemImage: "bookmark") { jump = x?.post_id }
+                            }
                             Button(single ? "Show thread" : "Saved post only", systemImage: single ? "text.append" : "text.alignleft") {
                                 single.toggle()
-                                jump = x?.post_id
+                                jump = single ? "start" : x?.post_id
                             }
                         }
                         Button(x?.article == true ? "Refresh Article" : "Check for more", systemImage: "arrow.clockwise") {
@@ -203,34 +205,38 @@ private struct XDocument: View {
     @State private var items = [XThread.SectionItem]()
 
     private var saved: [Entry] { entry.saves(in: library.entries) }
-    private var ids: Set<String> { Set(saved.compactMap { $0.x?.post_id }) }
 
-    private var showsSummary: Bool { copy.hasOutline || entry.x?.article == true }
+    private var isThread: Bool { copy.posts.count > 1 }
+    private var showsSummary: Bool { !isThread && (copy.hasOutline || entry.x?.article == true) }
     private var refreshFailed: Bool { ["error", "quota", "unavailable"].contains(entry.x?.status ?? "") }
-    private var hasHeader: Bool { showsSummary || entry.x?.partial == true || copy.earlier || refreshFailed }
-    private var startID: String { hasHeader ? "start" : copy.posts.first?.id ?? "start" }
+    private var hasHeader: Bool {
+        showsSummary || (!isThread && entry.x?.partial == true) || (!single && copy.earlier) || refreshFailed
+    }
+    private var startID: String {
+        if hasHeader { return "start" }
+        return (single ? entry.x?.post_id : copy.posts.first?.id) ?? "start"
+    }
 
     var body: some View {
-        let anchors = ids
         ScrollView {
             LazyVStack(alignment: .leading, spacing: typography.paragraphSpacing) {
                 if hasHeader { overview.id("start") }
                 ForEach(single ? items.filter { $0.post.id == entry.x?.post_id } : items) { item in
-                    section(item, saved: anchors.contains(item.post.id)).id(item.id)
+                    section(item).id(item.id)
                 }
                 if !single && (copy.later || !copy.branches.isEmpty) {
                     continuation.id("end")
                 }
             }
             .scrollTargetLayout()
-            .onGeometryChange(for: Double.self) { proxy in
+            .onGeometryChange(for: Double?.self) { proxy in
                 guard let viewport = proxy.bounds(of: .scrollView) else { return 0 }
                 let room = proxy.size.height - viewport.height
-                guard room > 0 else { return 1 }
+                guard room > 0 else { return nil }
                 return (Double(min(max(viewport.minY / room, 0), 1)) * 300).rounded() / 300
             } action: { value in
-                progress.fraction = value
-                atEnd = value == 1
+                progress.fraction = value ?? 0
+                atEnd = value == nil || value == 1
             }
             .font(typography.font)
             .lineSpacing(typography.lineSpacing)
@@ -279,23 +285,15 @@ private struct XDocument: View {
         VStack(alignment: .leading, spacing: 14) {
             if showsSummary {
                 HStack(spacing: 8) {
-                    Text(single ? "Saved post" : entry.x?.label ?? "X")
-                    if !single && entry.x?.partial == true { Text("· partial") }
-                    if library.threads.contains(copy.version) {
-                        Image(systemName: "checkmark.icloud").accessibilityLabel("Available offline")
-                    }
+                    Text(entry.x?.label ?? "X")
+                    copyDetails
+                    availability
                     Spacer()
-                    if single {
-                        Button("Show thread") { single = false; jump = entry.x?.post_id }
-                    } else if ids.count > 1 {
-                        Button("\(ids.count) saves", systemImage: "bookmark.fill") { outline = true }
-                    } else if copy.posts.count > 1, let i = copy.posts.firstIndex(where: { $0.id == entry.x?.post_id }) {
-                        Button("Saved at \(i + 1)", systemImage: "bookmark.fill") { jump = entry.x?.post_id }
-                    } else if copy.hasOutline {
+                    if copy.hasOutline {
                         Button("Contents", systemImage: "list.bullet") { outline = true }
                     }
                 }.font(Keep.meta)
-            } else if !copy.earlier, entry.x?.partial == true {
+            } else if !isThread, !copy.earlier, entry.x?.partial == true {
                 Text(copy.posts.first?.preview == true ? "Preview only" : "Partial thread")
             }
             if !single, copy.earlier { Text("Earlier posts could not be retrieved.") }
@@ -305,8 +303,48 @@ private struct XDocument: View {
         }.font(.callout).foregroundStyle(colors.muted)
     }
 
+    @ViewBuilder private var copyDetails: some View {
+        if isThread, let x = entry.x, x.article { Text(x.label) }
+        if entry.x?.partial == true { Text("· partial") }
+    }
+
+    @ViewBuilder private var availability: some View {
+        if library.threads.contains(copy.version) {
+            Image(systemName: "checkmark.icloud").accessibilityLabel("Available offline")
+        }
+    }
+
+    private func postPosition(_ index: Int) -> some View {
+        let number = Text("\(index + 1) of \(copy.posts.count)")
+            .monospacedDigit().layoutPriority(1)
+            .accessibilityLabel("Post \(index + 1) of \(copy.posts.count)")
+        let divider = Hairline(strong: true).layoutPriority(-1)
+        let showThread = Button("Show thread") { single = false; jump = entry.x?.post_id }
+            .font(Keep.meta).foregroundStyle(colors.accent).frame(minHeight: 44)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                number
+                if index == 0 && !single { copyDetails }
+                if index == 0 || single { availability }
+                divider
+                if single { showThread.fixedSize() }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    number
+                    if index == 0 || single { availability }
+                    divider
+                }
+                if single { showThread }
+                else if index == 0 { copyDetails }
+            }
+        }
+        .font(.caption.weight(.medium)).foregroundStyle(colors.muted).lineSpacing(1)
+        .padding(.top, index > 0 && !single ? 18 : 0)
+    }
+
     private var contents: some View {
-        let anchors = ids
+        let anchors = Set(saved.compactMap { $0.x?.post_id })
         var sections = [ReaderSection<String>]()
         var current = "start"
         for item in items {
@@ -331,20 +369,12 @@ private struct XDocument: View {
         }
     }
 
-    @ViewBuilder private func section(_ item: XThread.SectionItem, saved: Bool) -> some View {
+    @ViewBuilder private func section(_ item: XThread.SectionItem) -> some View {
         let post = item.post
         switch item.kind {
         case let .opening(headline):
             VStack(alignment: .leading, spacing: 16) {
-                if copy.posts.count > 1 {
-                    HStack(spacing: 10) {
-                        Text(String(format: "%02d", item.index + 1)).monospaced()
-                        Rectangle().fill(colors.muted.opacity(0.3)).frame(height: 1)
-                        if saved { Label("Saved here", systemImage: "bookmark.fill").fixedSize() }
-                    }
-                    .font(.caption.weight(.medium)).foregroundStyle(colors.muted)
-                    .padding(.top, item.index > 0 && !single ? 18 : 0)
-                }
+                if isThread { postPosition(item.index) }
                 if let headline {
                     Text(headline)
                         .font(typography.heading(item.index == 0 ? 1 : 2))
@@ -434,15 +464,19 @@ private struct XByline: View {
     let copy: XThread
     let post: XThread.Post
     @Environment(\.pageColors) private var colors
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var avatar: UIImage?
 
     var body: some View {
+        let stacked = typeSize.isAccessibilitySize
+        let byline = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 10))
+        let source = stacked ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(alignment: .trailing, spacing: 3))
         VStack(alignment: .leading, spacing: 9) {
             if let by = post.reposted_by {
                 Link("Reposted by @\(by)", destination: URL(string: "https://x.com")!.appending(path: by))
                     .font(.caption)
             }
-            HStack(spacing: 10) {
+            byline {
                 Link(destination: post.profile) {
                     HStack(spacing: 10) {
                         if let avatar {
@@ -457,16 +491,16 @@ private struct XByline: View {
                             Text(post.name).font(.subheadline.weight(.semibold)).foregroundStyle(colors.ink).lineLimit(2)
                             Text("@" + post.handle).font(.caption).lineLimit(1)
                         }
-                    }
+                    }.multilineTextAlignment(.leading).frame(minHeight: 44)
                 }
-                Spacer(minLength: 0)
+                if !stacked { Spacer(minLength: 0) }
                 Link(destination: post.url) {
-                    VStack(alignment: .trailing, spacing: 3) {
+                    source {
                         if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(post.published) {
                             Text(date, format: .dateTime.month(.abbreviated).day().year())
                         }
                         XOutbound()
-                    }.font(.caption).fixedSize(horizontal: true, vertical: true)
+                    }.font(.caption).fixedSize(horizontal: !stacked, vertical: true)
                     .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                     .contentShape(Rectangle())
                 }

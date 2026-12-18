@@ -467,7 +467,7 @@ struct ReaderContents<ID: Hashable>: View {
                                     .foregroundStyle(colors.faint).accessibilityHidden(true)
                             }
                             Text(section.title).lineLimit(3).padding(.leading, section.level > firstLevel ? 14 : 0)
-                            if section.saved { Image(systemName: "bookmark.fill").accessibilityLabel("Saved here") }
+                            if section.saved { Image(systemName: "bookmark.fill").accessibilityLabel("Saved post") }
                         }
                     }
                 }
