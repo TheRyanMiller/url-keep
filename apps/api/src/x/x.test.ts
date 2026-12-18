@@ -13,7 +13,7 @@ import { api } from "../app";
 import { saveBookmark } from "../save";
 import { articleBlocks } from "./article";
 import { normalizePost } from "./content";
-import { chain, lookupThread, LookupFailure, RETENTION } from "./thread";
+import { chain, DAY, lookupThread, LookupFailure, RETENTION } from "./thread";
 import { runOneX, joinWindows, maintainX } from "./worker";
 import { xSummary, threadBody, queueX } from "./storage";
 
@@ -389,4 +389,38 @@ it("drops a withdrawn quote from the same response and from previously saved cop
   await process(async () => Response.json({ code: 200, status: original, thread: [tombstone] }));
   expect(copy(saveOne.id).posts[0].quote).toBeUndefined();
   expect(copy(saveOne.id).posts[0].quote_missing).toBe(true);
+});
+
+it("rechecks a saved thread the next day after exhausting the short retry budget", async () => {
+  const { db, user, save, process, summary } = setup();
+  const saved = save("a/status/1");
+  await process();
+  const now = Date.now();
+  const expires = summary(saved.id).expires_at;
+  db.run(
+    "INSERT INTO access_tokens(id,user_id,token_hash,kind,name,expires_at,created_at,last_used_at) VALUES(?,?,?,?,?,?,?,?)",
+    makeId(), user, makeOpaqueToken(), "device", "test", "2099-01-01", "2026-01-01", new Date(now).toISOString(),
+  );
+  db.run("UPDATE x_threads SET last_attempt=0");
+  maintainX(db, true);
+  expect(summary(saved.id).status).toBe("loading");
+  for (let attempt = 0; attempt < 3; attempt++) {
+    db.run("UPDATE x_saves SET next_at=0 WHERE next_at IS NOT NULL");
+    expect(await process(async () => new Response(null, { status: 503 }))).toBe(true);
+  }
+  expect(summary(saved.id).version).not.toBeNull();
+  expect(summary(saved.id).expires_at).toBe(expires);
+  maintainX(db, true);
+  expect(summary(saved.id).status).toBe("error");
+  expect(await process()).toBe(false);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(now + DAY + 1000);
+    db.run("UPDATE access_tokens SET last_used_at=?", new Date().toISOString());
+    maintainX(db, true);
+    expect(await process()).toBe(true);
+    expect(summary(saved.id).status).toBe("ready");
+  } finally {
+    vi.useRealTimers();
+  }
 });

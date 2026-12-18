@@ -208,6 +208,15 @@ function finishFailure(db: Database, job: Job, error: unknown) {
     ? Date.now() +
       Math.max(error.delay, 30_000 * 2 ** (job.attempts - 1) + Math.floor(Math.random() * 5000))
     : null;
+  // A failed daily check must wait another day without extending the copy's lifetime.
+  if (state === "error" && next === null) {
+    db.run(
+      "UPDATE x_threads SET last_attempt=? WHERE id=(SELECT thread_id FROM x_saves WHERE bookmark_id=? AND lease=?)",
+      Date.now(),
+      job.bookmark_id,
+      job.lease,
+    );
+  }
   db.run(
     `UPDATE x_saves SET state=?,lease=NULL,next_at=? WHERE bookmark_id=? AND lease=?`,
     state,
@@ -240,7 +249,7 @@ export async function runOneX(
     if (result.withdrawn.size) db.transaction(() => removeWithdrawn(db, job.user_id, result.withdrawn));
     if (result.thread && hasLease(db, job)) db.transaction(() => publish(db, job, result.thread!));
   } catch (error) {
-    if (hasLease(db, job)) finishFailure(db, job, error);
+    if (hasLease(db, job)) db.transaction(() => finishFailure(db, job, error));
   }
   return true;
 }
@@ -265,7 +274,7 @@ export function maintainX(db: Database, enabled: boolean) {
        WHERE t.last_attempt<?
        AND EXISTS(SELECT 1 FROM access_tokens a WHERE a.user_id=s.user_id
          AND a.revoked_at IS NULL AND a.last_used_at>?)
-       GROUP BY t.id HAVING min(s.state='ready' AND s.next_at IS NULL)=1 LIMIT 5)`,
+       GROUP BY t.id HAVING min(s.state IN ('ready','error') AND s.next_at IS NULL)=1 LIMIT 5)`,
     now,
     now - DAY,
     new Date(now - DAY).toISOString(),
