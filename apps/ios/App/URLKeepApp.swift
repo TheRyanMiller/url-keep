@@ -92,7 +92,7 @@ struct AccountView: View {
         library = nil
         address = session.origin.absoluteString
         message = expired ? "Your session ended. Sign in again." : nil
-        do { try await current.close() }
+        do { try await current.close(keepEdits: expired) }
         catch { message = "Couldn’t remove all downloads. Restart the app to finish cleanup." }
         let sites = WKWebsiteDataStore(forIdentifier: session.libraryID)
         await sites.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)

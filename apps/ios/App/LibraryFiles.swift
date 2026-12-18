@@ -52,6 +52,7 @@ struct ReadingPlace: Codable, Equatable {
 // Serializing writes here also prevents a late request from recreating a signed-out library.
 actor LibraryFiles {
     static let root = URL.applicationSupportDirectory.appending(path: "Library", directoryHint: .isDirectory)
+    private static let pending = "Pending"
 
     // A sign-in that has ended must not leave its library on disk. A Keychain that can't be read,
     // as when the app starts behind the lock screen, says nothing about the sign-in: keep everything.
@@ -61,7 +62,7 @@ actor LibraryFiles {
         let manager = FileManager.default
         if manager.fileExists(atPath: root.path) {
             for folder in try manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
-                where folder.lastPathComponent != keep {
+                where folder.lastPathComponent != keep && folder.lastPathComponent != pending {
                 try manager.removeItem(at: folder)
             }
         }
@@ -69,6 +70,7 @@ actor LibraryFiles {
     }
 
     private let directory: URL
+    let editFile: URL
     private let manager = FileManager.default
     private var closed = false
     private var allowed = Set<String>()
@@ -82,8 +84,18 @@ actor LibraryFiles {
     typealias AudioTransport = (URLRequest) async throws -> (URL, URLResponse)
     private let fetchAudio: AudioTransport
 
-    init(id: UUID, root: URL = LibraryFiles.root, audio: AudioTransport? = nil) {
+    // A fresh login gets a new download directory. Only pending edits follow the same
+    // account across logins, and never across a server restore.
+    init(session: Session, root: URL = LibraryFiles.root, audio: AudioTransport? = nil) {
+        let scope = [session.origin.absoluteString, session.instance.id, session.instance.epoch, session.user.id]
+        let key = SHA256.hash(data: Data(scope.joined(separator: "\0").utf8)).map { String(format: "%02x", $0) }.joined()
+        self.init(id: session.libraryID, root: root, audio: audio,
+                  editFile: root.appending(path: Self.pending).appending(path: key))
+    }
+
+    init(id: UUID, root: URL = LibraryFiles.root, audio: AudioTransport? = nil, editFile: URL? = nil) {
         directory = root.appending(path: id.uuidString, directoryHint: .isDirectory)
+        self.editFile = editFile ?? directory.appending(path: "edits")
         fetchAudio = audio ?? { try await KeepClient.session.download(for: $0) }
     }
 
@@ -111,18 +123,28 @@ actor LibraryFiles {
         let previousArticles: [String: Entry.Article]?
     }
 
-    func open(showRecent: (@MainActor (Local) -> Void)? = nil) async throws -> Local {
-        guard !closed else { throw CancellationError() }
-        var folder = directory
+    private func prepareDirectory(_ url: URL) throws {
+        var folder = url
         try manager.createDirectory(at: folder, withIntermediateDirectories: true,
                                     attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
         var options = URLResourceValues()
         options.isExcludedFromBackup = true
         try folder.setResourceValues(options)
-        let data = try? Data(contentsOf: folder.appending(path: "index"), options: .mappedIfSafe)
+    }
+
+    func open(showRecent: (@MainActor (Local) -> Void)? = nil) async throws -> Local {
+        guard !closed else { throw CancellationError() }
+        try prepareDirectory(directory)
+        let data = try? Data(contentsOf: directory.appending(path: "index"), options: .mappedIfSafe)
+        // Move the previous per-login queue once, without decoding or replacing its contents.
+        let legacy = directory.appending(path: "edits")
+        if editFile != legacy && manager.fileExists(atPath: legacy.path) {
+            try prepareDirectory(editFile.deletingLastPathComponent())
+            try manager.moveItem(at: legacy, to: editFile)
+        }
         // A damaged queue must neither block access to downloaded articles nor get overwritten.
-        let pending = read([LibraryEdit].self, "edits")
-        editsUnreadable = pending == nil && manager.fileExists(atPath: directory.appending(path: "edits").path)
+        let pending = (try? Data(contentsOf: editFile)).flatMap { try? JSONDecoder().decode([LibraryEdit].self, from: $0) }
+        editsUnreadable = pending == nil && manager.fileExists(atPath: editFile.path)
         edits = pending ?? []
         let places = read([String: ReadingPlace].self, "places") ?? [:]
         let files = try contents()
@@ -226,9 +248,16 @@ actor LibraryFiles {
 
     // Serialize an edit with any acknowledgments already on their way back from the server.
     func changeEdits(adding: [LibraryEdit] = [], removing: Set<UUID> = []) throws -> [LibraryEdit] {
+        guard !closed else { throw CancellationError() }
         guard !editsUnreadable else { throw KeepError.storage }
         let next = edits.filter { !removing.contains($0.id) } + adding
-        try write(JSONEncoder().encode(next), "edits")
+        if next.isEmpty {
+            if manager.fileExists(atPath: editFile.path) { try manager.removeItem(at: editFile) }
+        } else {
+            try prepareDirectory(editFile.deletingLastPathComponent())
+            try JSONEncoder().encode(next).write(to: editFile,
+                                                 options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
         edits = next
         return next
     }
@@ -439,9 +468,10 @@ actor LibraryFiles {
         }
     }
 
-    func close() throws {
+    func close(keepEdits: Bool = false) throws {
         closed = true
         stopThreads()
         if manager.fileExists(atPath: directory.path) { try manager.removeItem(at: directory) }
+        if !keepEdits && manager.fileExists(atPath: editFile.path) { try manager.removeItem(at: editFile) }
     }
 }

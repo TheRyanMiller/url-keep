@@ -1474,10 +1474,79 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(requests.first?.url?.path, "/api/instance")
         XCTAssertEqual(online.waiting, 0)
         XCTAssertEqual(online.entries.map(\.title), ["The local title"])
-        let stored = try await files.open()
+        let stored = try await online.files.open()
         XCTAssertTrue(stored.edits.isEmpty)
         XCTAssertEqual(stored.snapshot?.revision, 4)
         try await online.close()
+    }
+
+    @MainActor
+    func testSameAccountCanRecoverAnUnsentRenameAfterExpiry() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let account = session, outbox = newOutbox()
+        let initial = Entry(bookmark: entry.bookmark, article: nil, narration: nil)
+        let files = LibraryFiles(id: account.libraryID, root: root)
+        _ = try await files.open()
+        try await files.install(.init(revision: 1, entries: [initial], capabilities: info.capabilities))
+        _ = try await files.changeEdits(adding: [LibraryEdit(initial, title: "My local title")])
+        let server = try json(info)
+        let expired = Library(account, client: api([server, "expired"]).client, root: root, outbox: outbox)
+        await expired.refresh()
+        XCTAssertTrue(expired.expired)
+        XCTAssertEqual(expired.waiting, 1)
+        // AccountView closes this library on expiry. The next login gets a fresh library ID.
+        try await expired.close(keepEdits: true)
+        _ = try await LibraryFiles.restoreSession(root: root) { nil }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appending(path: account.libraryID.uuidString).path))
+        let next = session
+        XCTAssertNotEqual(next.libraryID, account.libraryID)
+        XCTAssertEqual(Outbox.owner(next), Outbox.owner(account))
+        var renamed = initial
+        renamed.bookmark.title = "My local title"
+        renamed.bookmark.title_source = "user"
+        let rev1 = #"{"revision":1}"#, rev2 = #"{"revision":2}"#
+        var writes = [URLRequest]()
+        let connection = api([
+            server, rev1, #"{"items":[\#(try json(initial))],"next_cursor":null}"#, rev1,
+            #"{"item":\#(try json(renamed))}"#,
+            server, rev2, #"{"items":[\#(try json(renamed))],"next_cursor":null}"#, rev2
+        ]) { if $0.httpMethod != "GET" { writes.append($0) } }
+        let signedIn = Library(next, client: connection.client, root: root, outbox: outbox)
+        await signedIn.refresh()
+        XCTAssertEqual(writes.map(\.httpMethod), ["PATCH"])
+        XCTAssertEqual(signedIn.waiting, 0)
+        XCTAssertEqual(signedIn.entries.first?.title, "My local title")
+        try await signedIn.close()
+    }
+
+    func testPendingEditsArePrivateAndExplicitSignOutRemovesThem() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let account = session
+        let files = LibraryFiles(session: account, root: root)
+        _ = try await files.open()
+        let deletion = LibraryEdit(entry, title: nil)
+        _ = try await files.changeEdits(adding: [deletion])
+        try await files.close(keepEdits: true)
+        let restored = Instance(capabilities: info.capabilities, id: info.id, epoch: "new",
+                                protocol: 1, setup_required: false, limits: info.limits)
+        for different in [
+            Session(origin: origin, instance: info, libraryID: UUID(), token: "other",
+                    user: .init(id: "someone else", email: "other@example.test")),
+            Session(origin: origin, instance: restored, libraryID: UUID(), token: "other", user: account.user)
+        ] {
+            let other = LibraryFiles(session: different, root: root)
+            let local = try await other.open()
+            XCTAssertTrue(local.edits.isEmpty)
+            try await other.close()
+        }
+        let again = LibraryFiles(session: session, root: root)
+        let recovered = try await again.open()
+        XCTAssertEqual(recovered.edits, [deletion])
+        try await again.close()
+        let fresh = try await LibraryFiles(session: session, root: root).open()
+        XCTAssertTrue(fresh.edits.isEmpty)
     }
 
     @MainActor
@@ -1788,7 +1857,7 @@ final class LibraryTests: XCTestCase {
             try await library.edit([entry], title: "New")
             XCTFail("Should not overwrite a queue we cannot read")
         } catch KeepError.storage {}
-        XCTAssertEqual(try Data(contentsOf: path), malformed)
+        XCTAssertEqual(try Data(contentsOf: library.files.editFile), malformed)
         try await library.close()
     }
 

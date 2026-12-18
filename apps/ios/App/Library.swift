@@ -107,7 +107,7 @@ final class Library {
     init(_ session: Session, client: KeepClient? = nil, root: URL = LibraryFiles.root, outbox: Outbox? = .shared,
          photos: PhotoTransport? = nil, audio: LibraryFiles.AudioTransport? = nil) {
         api = LibraryAPI(session, client: client)
-        files = LibraryFiles(id: session.libraryID, root: root, audio: audio)
+        files = LibraryFiles(session: session, root: root, audio: audio)
         videos = VideoLibrary(api: api, root: root)
         self.outbox = outbox ?? Outbox(folder: root.appending(path: session.libraryID.uuidString + "/outbox"))
         fetch = photos ?? { try await Library.photoSession.bytes(for: $0) }
@@ -1334,7 +1334,7 @@ final class Library {
         } catch { report(error) }
     }
 
-    func close() async throws {
+    func close(keepEdits: Bool = false) async throws {
         closed = true
         opening?.cancel()
         videos.close()
@@ -1346,6 +1346,6 @@ final class Library {
         outbox?.timings(for: api.session).clear()
         outbox?.keep(trail: nil, for: api.session)
         stopDownloads()
-        try await files.close()
+        try await files.close(keepEdits: keepEdits)
     }
 }
