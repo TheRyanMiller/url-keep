@@ -293,7 +293,6 @@ p {
 .segmented,
 .toast,
 .info-tip-text,
-.bookmark-image,
 .reader-lead-image img,
 .reader-content img,
 .reader-content pre,
@@ -1769,13 +1768,21 @@ button.bookmark-link:disabled {
   color: var(--accent);
 }
 
-.bookmark-image {
+/* Keep the headline steady while the picture loads. Its border follows the image. */
+.bookmark-picture {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
   flex: none;
-  width: 102px;
-  height: 72px;
-  border-radius: var(--radius);
+  width: 124px;
+  height: 86px;
+}
+
+.bookmark-image {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: min(var(--radius), 8px);
   background: var(--sunken);
-  object-fit: cover;
   outline: var(--hairline) solid var(--line-2);
   outline-offset: calc(-1 * var(--hairline));
 }
@@ -2919,13 +2926,13 @@ html:has(.settings-page),
     grid-template-columns: minmax(0, 1fr) auto;
     width: 100%;
     min-height: 76px;
-    gap: 8px 14px;
+    gap: 8px 12px;
     padding-block: 16px;
   }
   .bookmark-copy { display: contents; }
   .bookmark-title { grid-column: 1 / -1; overflow-wrap: anywhere; }
-  .bookmark-link:has(.bookmark-image) .bookmark-title { grid-column-end: 2; }
-  .bookmark-image { grid-area: 1 / 2; width: 72px; height: 48px; }
+  .bookmark-link:has(.bookmark-picture) .bookmark-title { grid-column-end: 2; }
+  .bookmark-picture { grid-area: 1 / 2; width: 96px; height: 68px; }
   .bookmark-meta { grid-column: 1 / -1; margin: 0 36px 0 0; }
   .row-menu { position: absolute; right: 0; bottom: 8px; }
   .row-menu > .icon-button { position: relative; height: 32px; }
@@ -2941,7 +2948,7 @@ html:has(.settings-page),
 
 @media (max-width: 375px) {
   :root { --gutter: 16px; }
-  .bookmark-image { width: 64px; }
+  .bookmark-picture { width: 84px; height: 60px; }
   .bookmark-link { column-gap: 10px; }
 }
 

@@ -910,7 +910,7 @@ struct LibraryRow: View {
         let finished = facts.done && !facts.live
         HStack(spacing: 20) {
             VStack(alignment: .leading, spacing: compact ? 3 : narrow ? 8 : 6) {
-                HStack(spacing: 14) {
+                HStack(spacing: 12) {
                     Text(entry.title).font(Keep.title(style, typeface)).fontWeight(finished ? .medium : nil)
                         .tracking(-0.2).foregroundStyle(finished ? colors.muted : colors.ink)
                         .lineLimit(typeSize.isAccessibilitySize ? nil : (entry.x == nil ? 3 : 2) - (compact ? 1 : 0))
@@ -993,17 +993,19 @@ private struct RowPicture: View {
     @AppStorage("readingStyle") private var style = ReadingStyle.standard
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: style.radius)
-        let size = narrow ? CGSize(width: 72, height: 48) : CGSize(width: 102, height: 72)
+        let shape = RoundedRectangle(cornerRadius: min(style.radius, 8))
+        let size = narrow ? CGSize(width: 96, height: 68) : CGSize(width: 124, height: 86)
         Group {
             switch loaded ?? library.cachedPicture(url) {
             case .none: EmptyView()
             case .waiting: colors.sunken.frame(width: size.width, height: size.height).clipShape(shape)
             case .ready(let image):
-                colors.sunken.frame(width: size.width, height: size.height)
-                    .overlay { Image(uiImage: image).resizable().scaledToFill() }
+                // Fit the whole picture and draw the rule around its edges inside the reserved space.
+                Image(uiImage: image).resizable().scaledToFit()
+                    .background(colors.sunken)
                     .clipShape(shape)
                     .overlay(shape.strokeBorder(colors.strongLine, lineWidth: 0.5))
+                    .frame(width: size.width, height: size.height, alignment: .trailing)
             }
         }
         .accessibilityHidden(true)

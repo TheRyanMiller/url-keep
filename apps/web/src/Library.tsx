@@ -501,14 +501,16 @@ function BookmarkRow({
         </time>
       </span>
       {!compact && bookmark.image_url && bookmark.image_url !== failedImage && (
-        <img
-          className="bookmark-image"
-          alt=""
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          src={bookmark.image_url}
-          onError={() => setFailedImage(bookmark.image_url!)}
-        />
+        <span className="bookmark-picture">
+          <img
+            className="bookmark-image"
+            alt=""
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            src={bookmark.image_url}
+            onError={() => setFailedImage(bookmark.image_url!)}
+          />
+        </span>
       )}
     </>
   );
