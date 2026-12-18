@@ -220,6 +220,31 @@ async function test(engine) {
       await story("Story 25").waitFor();
       await story("Story 26").waitFor();
       assert.equal(manifests, 0);
+
+      // If storage fills between the response and the write, keep the live text
+      // readable without marking it as downloaded or requesting it again.
+      await page.goto(origin + "/", { waitUntil: "commit" });
+      await story("Story 27").waitFor();
+      const bodyId = "2" + id(27).slice(1);
+      let attempts = 0;
+      page.on("request", request => {
+        if (new URL(request.url()).pathname === "/api/articles/" + bodyId + "/body") attempts++;
+      });
+      await page.evaluate(article => {
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function (...args) {
+          if (this.name === "article_bodies" && args[0]?.article_id === article)
+            throw new DOMException("Storage full", "QuotaExceededError");
+          return put.apply(this, args);
+        };
+      }, bodyId);
+      await story("Story 27").click();
+      await page.locator(".reader-content").waitFor();
+      await page.getByText("Storage full.").waitFor();
+      await page.getByRole("link", { name: "Back to reading list" }).click();
+      await button("options for Story 27").click();
+      await page.getByRole("menuitem", { name: "download", exact: true }).waitFor();
+      assert.equal(attempts, 1);
     }
     assert.equal(db.prepare("SELECT title FROM bookmarks WHERE id=?").get(id(1)).title, "Renamed offline");
     assert.equal(db.prepare("SELECT id FROM bookmarks WHERE id=?").get(id(2)), undefined);

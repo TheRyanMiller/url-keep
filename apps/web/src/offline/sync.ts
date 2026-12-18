@@ -25,13 +25,15 @@ function quotaExceeded(caught: unknown): boolean {
   return caught instanceof DOMException && caught.name === "QuotaExceededError";
 }
 
+type Download<T> = { data: T; stored: boolean };
+
 export class SyncManager {
   private activeSyncPromise: Promise<void> | null = null;
   private hydrationPromise: Promise<void> | null = null;
   private readonly generation = getPrivateStorageGeneration();
-  private readonly downloads = new Map<string, Promise<void>>();
+  private readonly downloads = new Map<string, Promise<Download<string> | undefined>>();
   private hydrateAgain = false;
-  private threadDownloads = new Map<string, Promise<XThread>>();
+  private threadDownloads = new Map<string, Promise<Download<XThread>>>();
   private library?: Promise<LocalLibrary>;
   private snapshot?: LocalLibrary;
   private channel?: BroadcastChannel;
@@ -293,9 +295,11 @@ export class SyncManager {
         ) {
           const meta = missing[index++];
           try {
-            if (meta.thread) await this.hydrateThread(meta.bookmark_id, meta.id);
-            else await this.hydrateArticle(meta.id);
-            if (!isPrivateStorageGenerationCurrent(this.generation)) return;
+            const copy = meta.thread
+              ? await this.hydrateThread(meta.bookmark_id, meta.id)
+              : await this.hydrateArticle(meta.id);
+            if (!copy || !isPrivateStorageGenerationCurrent(this.generation)) return;
+            if (!copy.stored) { stop = true; return; }
             serverFailures = 0;
             if (!meta.updating) count++;
             if (Date.now() - lastUpdate >= 250) {
@@ -337,22 +341,35 @@ export class SyncManager {
     if (isPrivateStorageGenerationCurrent(this.generation)) return getOfflineX(bookmarkId);
   }
 
-  async hydrateThread(bookmarkId: string, version: string): Promise<XThread> {
+  // Reading the response can succeed even when saving it fails. Keep the current
+  // reader usable, but never advertise that copy as downloaded or keep prefetching.
+  private async storeCopy<T>(id: string, data: T, save: () => Promise<boolean>): Promise<Download<T>> {
+    try {
+      if (!await save()) throw new Error("Copy changed");
+    } catch (error) {
+      if (!quotaExceeded(error) || !isPrivateStorageGenerationCurrent(this.generation)) throw error;
+      this.onPartialCoverage(true);
+      return { data, stored: false };
+    }
+    await this.downloaded(id);
+    if (!isPrivateStorageGenerationCurrent(this.generation)) throw new Error("Library changed");
+    return { data, stored: true };
+  }
+
+  async hydrateThread(bookmarkId: string, version: string): Promise<Download<XThread>> {
     if (!isPrivateStorageGenerationCurrent(this.generation)) throw new Error("Library changed");
     const active = this.threadDownloads.get(version);
     if (active) return active;
     const download = this.client.getXThread(bookmarkId, version).then(async thread => {
-      if (thread.version !== version || !isPrivateStorageGenerationCurrent(this.generation) ||
-          !await putOfflineX(bookmarkId, thread, this.generation))
+      if (thread.version !== version || !isPrivateStorageGenerationCurrent(this.generation))
         throw new Error("Thread changed");
-      await this.downloaded(version);
-      return thread;
+      return this.storeCopy(version, thread, () => putOfflineX(bookmarkId, thread, this.generation));
     }).finally(() => this.threadDownloads.delete(version));
     this.threadDownloads.set(version, download);
     return download;
   }
 
-  async hydrateArticle(articleId: string): Promise<void> {
+  async hydrateArticle(articleId: string): Promise<Download<string> | undefined> {
     if (!isPrivateStorageGenerationCurrent(this.generation)) return;
     const active = this.downloads.get(articleId);
     if (active) return active;
@@ -360,7 +377,7 @@ export class SyncManager {
       .getArticleBody(articleId)
       .then(async (html) => {
         if (!isPrivateStorageGenerationCurrent(this.generation)) return;
-        if (await putOfflineArticleBody(articleId, html, this.generation)) await this.downloaded(articleId);
+        return this.storeCopy(articleId, html, () => putOfflineArticleBody(articleId, html, this.generation));
       })
       .finally(() => this.downloads.delete(articleId));
     this.downloads.set(articleId, download);

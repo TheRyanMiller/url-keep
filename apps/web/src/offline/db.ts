@@ -539,7 +539,7 @@ export async function putOfflineArticleBody(
   generation = privateStorageGeneration,
 ) {
   const db = await getOfflineDb();
-  if (!isPrivateStorageGenerationCurrent(generation)) return;
+  if (!isPrivateStorageGenerationCurrent(generation)) return false;
   const tx = db.transaction(["article_meta", "article_bodies"], "readwrite");
   const articles = tx.objectStore("article_meta");
   const current = await articles.index("by-article").get(articleId);
@@ -570,8 +570,8 @@ export async function putOfflineX(bookmarkId: string, thread: XThread, generatio
   const bookmark = await tx.objectStore("bookmarks").get(bookmarkId);
   const valid = bookmark?.x?.version === thread.version && xHasCopy(bookmark.x) &&
     thread.posts.some(p => p.id === bookmark.x!.post_id);
-  if (valid) await tx.objectStore("x_threads").put(thread);
-  await tx.done;
+  if (valid) await Promise.all([tx.objectStore("x_threads").put(thread), tx.done]);
+  else await tx.done;
   return valid;
 }
 

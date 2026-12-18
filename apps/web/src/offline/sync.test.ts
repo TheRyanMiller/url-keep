@@ -680,6 +680,34 @@ it("wakes an interrupted reader when its copy arrives, even on an unchanged revi
   expect((await manager.getArticle(bookmark))?.content_html).toContain(story.article!.id);
 });
 
+it("keeps fetched text readable at quota, stops prefetching and later downloads the missing copies", async () => {
+  const items = Array.from({ length: 30 }, (_, i) => item("Story", i + 1));
+  await replaceOfflineManifest(items, 1);
+  const remote = client({ revisions: [1, 1], pages: [] });
+  const partial = vi.fn();
+  const coverage = vi.fn();
+  const manager = new SyncManager(remote.api, partial, true, coverage);
+  const put = vi.spyOn(await import("./db"), "putOfflineArticleBody")
+    .mockRejectedValue(new DOMException("No room", "QuotaExceededError"));
+  try {
+    await manager.syncOnce();
+    await manager.waitForHydrationForTests();
+    expect(remote.getArticleBody).toHaveBeenCalledTimes(2);
+    expect(partial).toHaveBeenLastCalledWith(true);
+    expect(coverage).toHaveBeenLastCalledWith({ stored: 0, total: 30 });
+    const id = items[0].article!.id;
+    const live = await manager.readCopy(items[0].bookmark.id, true, () => manager.hydrateArticle(id));
+    expect(live).toEqual({ data: "<p>" + id + "</p>", stored: false });
+    expect((await manager.getLibrary()).ids.size).toBe(0);
+  } finally {
+    put.mockRestore();
+  }
+  await manager.syncOnce();
+  await manager.waitForHydrationForTests();
+  expect(partial).toHaveBeenLastCalledWith(false);
+  expect(coverage).toHaveBeenLastCalledWith({ stored: 30, total: 30 });
+});
+
 it("pauses a large download during a server outage and resumes only the missing copies", async () => {
   const items = Array.from({ length: 100 }, (_, i) => item("Story", i + 1));
   await replaceOfflineManifest(items, 5);

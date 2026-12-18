@@ -41,7 +41,8 @@ function Reader({ id }: { id: string }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [row, setRow] = useState<LibraryRow>();
-  const [thread, setThread] = useState<XThread>();
+  const [thread, setThread] = useState<XThread & { temporary?: boolean }>();
+  const temporary = useRef<XThread | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -88,13 +89,19 @@ function Reader({ id }: { id: string }) {
       }
       let copy = await manager.getThread(id);
       if (!active) return;
-      if (!copy) {
+      if (copy) temporary.current = null;
+      else if (temporary.current?.version === summary.version) copy = temporary.current;
+      else {
         const version = summary.version;
-        copy = await manager.readCopy(id, online, () => manager.hydrateThread(id, version));
+        const result = await manager.readCopy(id, online, () => manager.hydrateThread(id, version));
+        if (!active) return;
+        copy = result.data;
+        temporary.current = result.stored ? null : copy;
         void manager.reportCoverage();
       }
       if (!active) return;
-      setThread(copy?.version === summary.version ? copy : undefined);
+      setThread(copy?.version !== summary.version ? undefined :
+        copy === temporary.current ? { ...copy, temporary: true } : copy);
       setLoading(false);
     }
     void read().catch((e) => {
@@ -197,6 +204,7 @@ function Reader({ id }: { id: string }) {
             </>
           }
           title={row.title}
+          temporary={show?.temporary}
           sourceUrl={row.url}
           sourceAvailable={online}
           extractionStatus={show ? "complete" : "skipped"}
@@ -281,13 +289,13 @@ function Reader({ id }: { id: string }) {
                     <div className="reader-meta">
                       <span>{single ? "Saved post" : xLabel(x)}</span>
                       {!single && x.partial && <span>partial</span>}
-                      <span
+                      {!show.temporary && <span
                         className="x-available"
                         title={"Downloaded " + new Date(show.checked_at).toLocaleString()}
                       >
                         {online ? <CloudCheck size={14} /> : <WifiOff size={14} />}
                         {online ? "available offline" : "offline"}
-                      </span>
+                      </span>}
                     </div>
                     {single ? (
                       <button

@@ -189,6 +189,7 @@ export function ReaderDocument({
   publishedDate,
   wordCount,
   preview,
+  temporary,
   contentHtml,
   extractionStatus,
   extractionError,
@@ -209,6 +210,7 @@ export function ReaderDocument({
   publishedDate?: string | null;
   wordCount?: number | null;
   preview?: boolean;
+  temporary?: boolean;
   contentHtml?: string | null;
   extractionStatus: ExtractionStatus;
   extractionError?: ArticleFailureCode | null;
@@ -345,6 +347,9 @@ export function ReaderDocument({
         <div className="reader-dock" ref={setDock} />
         {readable && !preview ? <span aria-hidden="true" className="reader-progress" /> : null}
       </header>
+      {temporary && (
+        <p className="muted" role="status">Storage full. You can read this now, but it won’t be available offline.</p>
+      )}
       {renderBody ? renderBody(textSize) : <article
         className="reader-shell"
         data-long-read={html && html.length > 50_000 ? true : undefined}
@@ -530,7 +535,8 @@ function Reader({ id }: { id: string }) {
   const location = useLocation();
   const navigate = useNavigate();
   const state = (location.state as ReaderLocationState | null) ?? null;
-  const [article, setArticle] = useState<OfflineArticle | null>(null);
+  const [article, setArticle] = useState<(OfflineArticle & { temporary?: boolean }) | null>(null);
+  const temporary = useRef<{ id: string; html: string } | null>(null);
   const [opening, setOpening] = useState<OfflineArticle["bookmark"] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -550,16 +556,28 @@ function Reader({ id }: { id: string }) {
           throw new Error("article not found");
         }
         if (content.status === "complete" && !content.content_html) {
-          setOpening(content.bookmark);
-          setLoading(true);
           const copyId = content.id;
-          await offline.manager.readCopy(id, offline.online, () => offline.manager.hydrateArticle(copyId));
-          content = await offline.manager.getArticle(id);
-          if (!content?.content_html) throw new Error("article content is not available");
-          void offline.manager.reportCoverage();
+          if (temporary.current?.id !== copyId) {
+            setOpening(content.bookmark);
+            setLoading(true);
+            const copy = await offline.manager.readCopy(id, offline.online, () => offline.manager.hydrateArticle(copyId));
+            if (!active) return;
+            if (copy && !copy.stored) temporary.current = { id: copyId, html: copy.data };
+            content = await offline.manager.getArticle(id);
+            if (!active) return;
+            void offline.manager.reportCoverage();
+          }
+          if (!content?.content_html) {
+            if (content?.id !== copyId || temporary.current?.id !== copyId) throw new Error("article content is not available");
+            setOpening(null);
+            setLoading(false);
+            setArticle({ ...content, content_html: temporary.current.html, temporary: true });
+            return;
+          }
         }
         if (active) {
           setOpening(null);
+          temporary.current = null;
           setArticle(content);
           setLoading(false);
           if (content.updating && offline.online) {
@@ -671,11 +689,12 @@ function Reader({ id }: { id: string }) {
             <>
               {back}
               {article.updating ? <span className="badge">previous download</span>
-                : !offline.online ? <span className="badge">offline</span> : null}
+                : !offline.online && !article.temporary ? <span className="badge">offline</span> : null}
             </>
           }
           imageUrl={bookmark.image_url}
           preview={article.preview}
+          temporary={article.temporary}
           publishedDate={article.published_date}
           moreActions={
             shareable ? (
