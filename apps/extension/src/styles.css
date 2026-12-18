@@ -166,6 +166,7 @@ header {
 }
 
 .logo {
+  margin: 0;
   width: 130px;
   aspect-ratio: 5;
   background: var(--fg);
