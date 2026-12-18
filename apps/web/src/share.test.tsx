@@ -73,7 +73,7 @@ describe("one-tap sharing", () => {
   it("copies the original link on a computer and opens the share sheet on a phone", async () => {
     render(<Actions item={story} />);
     fireEvent.click(screen.getByRole("button", { name: "share original link" }));
-    await waitFor(() => expect(toasts).toEqual(["link copied"]));
+    await waitFor(() => expect(toasts).toEqual(["Link copied"]));
     expect(writeText).toHaveBeenCalledWith(story.url);
 
     const share = vi.fn().mockResolvedValue(undefined);
@@ -81,7 +81,7 @@ describe("one-tap sharing", () => {
     vi.stubGlobal("matchMedia", () => ({ matches: true }));
     fireEvent.click(screen.getByRole("button", { name: "share original link" }));
     await waitFor(() => expect(share).toHaveBeenCalledWith({ title: story.title, url: story.url }));
-    expect(toasts).toEqual(["link copied"]);
+    expect(toasts).toEqual(["Link copied"]);
   });
 
   it("asks before every new reader link, then publishes it, copies it and adds it to the library", async () => {
@@ -89,19 +89,19 @@ describe("one-tap sharing", () => {
     const view = render(<Actions item={story} />);
     fireEvent.click(screen.getByRole("button", { name: "share reader view" }));
     expect(screen.getByText(/including subscriber-only text/)).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(client.enableBookmarkShare).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "share reader view" }));
-    fireEvent.click(screen.getByRole("button", { name: "publish reader copy" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create link" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(readerUrl));
     expect(client.enableBookmarkShare).toHaveBeenCalledWith(story.id, "copy-1");
-    expect(toasts).toEqual(["reader link copied"]);
+    expect(toasts).toEqual(["Reader link copied"]);
     expect(setShareUrl).toHaveBeenCalledWith(story.id, story.articleId, readerUrl);
 
     view.rerender(<Actions item={{ ...story, id: "story-2" }} />);
     fireEvent.click(screen.getByRole("button", { name: "share reader view" }));
-    expect(screen.getByRole("dialog", { name: "publish reader copy?" })).toBeVisible();
+    expect(screen.getByRole("dialog", { name: "Create public link?" })).toBeVisible();
     expect(client.enableBookmarkShare).toHaveBeenCalledTimes(1);
   });
 
@@ -112,7 +112,7 @@ describe("one-tap sharing", () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(readerUrl));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(client.enableBookmarkShare).not.toHaveBeenCalled();
-    expect(toasts).toEqual(["link copied"]);
+    expect(toasts).toEqual(["Link copied"]);
   });
 
   it("offers the reader view only for a complete copy on a server that publishes", () => {
@@ -137,15 +137,15 @@ describe("one-tap sharing", () => {
     client.disableBookmarkShare.mockResolvedValue(undefined);
     render(<Actions item={story} />);
     fireEvent.click(screen.getByRole("button", { name: "share reader view" }));
-    fireEvent.click(screen.getByRole("button", { name: "publish reader copy" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create link" }));
     await waitFor(() =>
-      expect(toasts).toEqual(["the saved copy changed, open it and try again"]),
+      expect(toasts).toEqual(["The saved copy changed. Reopen it and try again."]),
     );
     expect(writeText).not.toHaveBeenCalled();
     expect(setShareUrl).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "stop sharing" }));
-    await waitFor(() => expect(toasts).toContain("reader link turned off"));
+    await waitFor(() => expect(toasts).toContain("Reader link turned off"));
     expect(client.disableBookmarkShare).toHaveBeenCalledWith(story.id);
     expect(setShareUrl).toHaveBeenCalledWith(story.id, story.articleId, null);
   });

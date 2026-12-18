@@ -40,22 +40,22 @@ async function deliver(title: string, link: Promise<string>) {
   return "copied" as const;
 }
 
-function announce(result: "shared" | "copied" | "aborted", copied = "link copied") {
+function announce(result: "shared" | "copied" | "aborted", copied = "Link copied") {
   if (result === "copied") toast(copied);
 }
 
 function describe(caught: unknown) {
   // A refused clipboard or share sheet says nothing useful to a reader.
-  if (!(caught instanceof ApiError)) return "couldn’t share link";
-  if (caught.code === "article_changed") return "the saved copy changed, open it and try again";
-  return formatError(caught, "couldn’t share link");
+  if (!(caught instanceof ApiError)) return "Couldn’t share the link";
+  if (caught.code === "article_changed") return "The saved copy changed. Reopen it and try again.";
+  return formatError(caught, "Couldn’t share the link");
 }
 
 // Any link, one tap: the share sheet on a phone, the clipboard on a computer.
 export function sendLink(title: string, url: string) {
   return deliver(title, Promise.resolve(url))
     .then((result) => announce(result))
-    .catch(() => toast.error("couldn’t share link"));
+    .catch(() => toast.error("Couldn’t share the link"));
 }
 
 export function useSharing() {
@@ -86,7 +86,7 @@ export function useSharing() {
   function publish(item: Shareable) {
     let created = false;
     const link = client.enableBookmarkShare(item.id, item.articleId!).then(({ item: share }) => {
-      if (!share.share_url) throw new Error("couldn’t create the reader link");
+      if (!share.share_url) throw new Error("Couldn’t create a reader link");
       created = true;
       // The library has the link from here on, whatever becomes of the share sheet.
       void offline.setShareUrl(item.id, item.articleId, share.share_url);
@@ -94,10 +94,10 @@ export function useSharing() {
     });
     setBusy(true);
     deliver(item.title, link)
-      .then((result) => announce(result, "reader link copied"))
+      .then((result) => announce(result, "Reader link copied"))
       .catch((caught) => {
         // Created, but the browser would not hand it on this late. The next tap is instant.
-        if (created) toast("reader link ready, share again to send it");
+        if (created) toast("Link created. Tap Share again to send it.");
         else toast.error(describe(caught));
       })
       .finally(() => setBusy(false));
@@ -107,25 +107,24 @@ export function useSharing() {
     setBusy(true);
     try {
       await client.disableBookmarkShare(item.id);
-      toast("reader link turned off");
+      toast("Reader link turned off");
       await offline.setShareUrl(item.id, item.articleId, null);
     } catch (caught) {
-      toast.error(formatError(caught, "couldn’t turn off the reader link"));
+      toast.error(formatError(caught, "Couldn’t turn off the reader link"));
     } finally {
       setBusy(false);
     }
   }
 
   const confirmation = asking ? (
-    <Dialog onClose={() => setAsking(null)} title="publish reader copy?">
+    <Dialog dismissable={false} onClose={() => setAsking(null)} title="Create public link?">
       <p>Anyone with the link can read your saved copy, including subscriber-only text.</p>
       <div className="dialog-actions">
-        <button className="button button-secondary" onClick={() => setAsking(null)} type="button">
-          cancel
+        <button className="button button-secondary" data-autofocus onClick={() => setAsking(null)} type="button">
+          Cancel
         </button>
         <button
           className="button"
-          data-autofocus
           data-haptic="light"
           onClick={() => {
             setAsking(null);
@@ -133,7 +132,7 @@ export function useSharing() {
           }}
           type="button"
         >
-          publish reader copy
+          Create link
         </button>
       </div>
     </Dialog>

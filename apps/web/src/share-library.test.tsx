@@ -100,7 +100,7 @@ async function publish() {
     </OfflineProvider>,
   );
   fireEvent.click(await screen.findByRole("button", { name: "share reader view" }));
-  fireEvent.click(screen.getByRole("button", { name: "publish reader copy" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create link" }));
   await waitFor(() => expect(share).toHaveBeenCalledWith(expect.objectContaining({ url: readerUrl })));
 }
 
@@ -159,6 +159,6 @@ it("stops handing out a reader link once a sync shows another device turned it o
   await waitFor(() => expect(screen.queryByRole("button", { name: "stop sharing" })).toBeNull());
 
   fireEvent.click(screen.getByRole("button", { name: "share reader view" }));
-  expect(screen.getByRole("dialog", { name: "publish reader copy?" })).toBeVisible();
+  expect(screen.getByRole("dialog", { name: "Create public link?" })).toBeVisible();
   expect(share).toHaveBeenCalledTimes(1);
 });
