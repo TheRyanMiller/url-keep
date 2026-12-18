@@ -44,6 +44,10 @@ Article cleanup rules must hold for any site. Use structure, shared class names 
 
 For a repeatable body-text check, use a local copy of the [Scrapinghub benchmark](https://github.com/scrapinghub/article-extraction-benchmark/tree/4a3bc979f76c0df73cb95fe272e2fc1b96f9f010) containing `ground-truth.json` and `html/`. Run `npm run --silent benchmark -- "$DATA" > before.json` before editing and `npm run --silent benchmark -- "$DATA" before.json > after.json` afterwards, keeping reports outside the checkout. Review the changed pages printed to stderr. Phrase overlap misses things like broken note links and preview status, so keep focused cases in the test suite.
 
+For a multilingual check, use the `tests/` directory from [Trafilatura’s evaluation data](https://github.com/adbar/trafilatura/tree/a127766501e450eafaccfffdd8561ba577428d0c/tests), with `evaldata.json` and `cache/` together. Run `npm run --silent benchmark:passages -- "$TESTS" development > development.json`. Once the rules are settled, repeat with `validation` for the other half. Omit the split to check all pages. Keep these reports outside the checkout too.
+
+The passage check runs offline. It counts expected passages found and unwanted passages retained across all pages, folding whitespace and preserving case. An unreadable page misses all its expected passages. The report includes the indices of missed and extra passages for review against the original annotations. Check the actual output when a score changes. A useful caption or an intentionally omitted navigation link can disagree with an annotation.
+
 ## Native clients and release checks
 
 For iPhone, open [URLKeep.xcodeproj](apps/ios/URLKeep.xcodeproj) in Xcode. Choose your signing team for URLKeep and Share. Both targets share a Keychain group and the App Group named by the `URL_KEEP_APP_GROUP` build setting. Change it if you use your own bundle identifiers. Run the URLKeep scheme on iOS 17 or later.
