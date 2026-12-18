@@ -62,9 +62,6 @@ const snapshot = {
 const bearer = (token: string) => ({ Authorization: "Bearer " + token });
 const cookie = (res: Response) => ({ Cookie: res.headers.get("Set-Cookie")!.split(";")[0] });
 
-// Multiple password hashes or a 32 MB export can exceed five seconds on shared Intel runners.
-const integrationTimeout = 15_000;
-
 it("accepts eight characters without composition rules for new and changed passwords", async () => {
   const { setup, call } = server();
   const account = { ...owner, password: "abcdefgh" };
@@ -82,7 +79,7 @@ it("accepts eight characters without composition rules for new and changed passw
   expect((await change("12345678")).status).toBe(204);
   const updated = { ...account, password: "12345678" };
   expect((await call("/auth/session", "POST", {}, updated)).status).toBe(200);
-}, integrationTimeout);
+});
 
 it("claims an owner once, validates web requests and revokes all credentials on recovery", async () => {
   const { setup, call, store } = server();
@@ -135,7 +132,7 @@ it("claims an owner once, validates web requests and revokes all credentials on 
   for (const h of [headers, device, save]) expect((await call("/auth/me", "GET", h)).status).toBe(401);
   expect((await call("/auth/login", "POST", {}, owner)).status).toBe(401);
   expect((await call("/auth/login", "POST", {}, input)).status).toBe(200);
-}, integrationTimeout);
+});
 
 it("isolates private resources, bounds storage, gates sharing and queues recording deletion", async () => {
   const { setup, env, call, store } = server();
@@ -386,4 +383,4 @@ it("streams large libraries a record at a time and releases readers on cancellat
   expect((await resumed.read()).done).toBe(false);
   await resumed.cancel();
   expect(store.db.get("PRAGMA wal_checkpoint(TRUNCATE)")).toMatchObject({ busy: 0 });
-}, integrationTimeout);
+});
