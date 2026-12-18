@@ -98,8 +98,9 @@ actor LibraryFiles {
     }
 
     init(id: UUID, root: URL = LibraryFiles.root, audio: AudioTransport? = nil, editFile: URL? = nil) {
-        directory = root.appending(path: id.uuidString, directoryHint: .isDirectory)
-        self.editFile = editFile ?? directory.appending(path: "edits")
+        let folder = root.appending(path: id.uuidString, directoryHint: .isDirectory)
+        directory = folder
+        self.editFile = editFile ?? folder.appending(path: "edits")
         fetchAudio = audio ?? { try await KeepClient.session.download(for: $0) }
     }
 
