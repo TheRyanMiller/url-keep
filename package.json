@@ -11,7 +11,7 @@
     "dev:setup": "node scripts/dev.mjs setup",
     "build": "npm run build:server && npm run build:extension",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "vitest run",
+    "test": "vitest run --pool=threads",
     "test:iphone": "bash scripts/test-iphone.sh",
     "build:server": "npm run build:web && node apps/api/build.mjs --node",
     "build:native": "npm run build:web && node apps/api/build.mjs",

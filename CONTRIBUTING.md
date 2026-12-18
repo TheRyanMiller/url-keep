@@ -20,6 +20,8 @@ npm run typecheck
 npm test
 ```
 
+For a shorter feedback loop, pass a file or directory after `--`. For example, `npm test -- apps/web/src/offline/sync.test.ts` runs the sync tests. Add `-t "limits automatic downloads"` to run just that case.
+
 To exercise both startup paths in a real browser, install Chromium with `npx playwright install chromium` and run `npm run test:setup`. Use `-- --webkit` with WebKit installed for the same checks there. The tests use disposable libraries and check the setup link, manual fallback and first sign-in.
 
 On a Mac with Xcode and an iPhone simulator, run `npm run test:iphone`. Use `npm run test:iphone -- --fast` to skip the WebKit cases or `npm run test:iphone -- --webkit` to run just those cases.
