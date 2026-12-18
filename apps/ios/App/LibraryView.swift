@@ -64,6 +64,10 @@ struct LibraryView: View {
                         }
                     } else {
                         ContentUnavailableView("No longer saved", systemImage: "bookmark.slash")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(colors.page.ignoresSafeArea())
+                            .toolbar(.hidden, for: .navigationBar)
+                            .safeAreaInset(edge: .top, spacing: 0) { ReaderBar {} }
                     }
                 }
         }
@@ -277,10 +281,7 @@ struct LibraryView: View {
         }
     }
 
-    private func icon(_ name: String) -> some View {
-        Image(systemName: name).font(.system(size: 20, weight: .medium)).frame(width: 42, height: 44)
-            .contentShape(Rectangle())
-    }
+    private func icon(_ name: String) -> some View { BarIcon(name) }
 
     // A filter is chosen by turning it over: ink behind, the page's colour on top.
     private func chip(_ tab: Shelf, _ count: Int) -> some View {

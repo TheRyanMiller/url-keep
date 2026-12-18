@@ -143,11 +143,27 @@ extension View {
 }
 
 /// The button that closes a sheet: the one confirming action on it.
-struct DoneButton: View {
+struct DoneButton: ToolbarContent {
     let action: () -> Void
-    @Environment(\.pageColors) private var colors
 
-    var body: some View { Button("Done", action: action).fontWeight(.semibold).tint(colors.accent) }
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) { Words(action: action) }.flat()
+    }
+
+    private struct Words: View {
+        let action: () -> Void
+        @Environment(\.pageColors) private var colors
+
+        var body: some View { Button("Done", action: action).fontWeight(.semibold).tint(colors.accent) }
+    }
+}
+
+extension ToolbarContent {
+    /// The system sets a bar's buttons on glass. This app draws its own flat on the page.
+    @ToolbarContentBuilder
+    func flat() -> some ToolbarContent {
+        if #available(iOS 26.0, *) { sharedBackgroundVisibility(.hidden) } else { self }
+    }
 }
 
 /// An explanation kept off the page until it is asked for.
@@ -413,13 +429,13 @@ struct EditView: View {
             focused = initialURL == nil
         }
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
+            ToolbarItem(placement: .topBarLeading) {
                 Button("Cancel") { dismiss() }.tint(colors.ink).disabled(saving)
-            }
-            ToolbarItem(placement: .confirmationAction) {
+            }.flat()
+            ToolbarItem(placement: .topBarTrailing) {
                 Button("Save") { Task { await save() } }.fontWeight(.semibold).tint(colors.accent)
                     .disabled(saving || clean.utf16.count > 300 || (entry != nil ? clean.isEmpty : page == nil))
-            }
+            }.flat()
         }
         .interactiveDismissDisabled(saving)
     }

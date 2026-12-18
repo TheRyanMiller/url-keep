@@ -42,18 +42,18 @@ struct VideoView: View {
         .tint(colors.accent)
         .background(colors.page.ignoresSafeArea())
         .foregroundStyle(colors.ink)
-        .toolbarBackground(colors.page, for: .navigationBar)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
+        .toolbar(.hidden, for: .navigationBar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            ReaderBar {
                 Button {
                     pausedByUser = true
                     pause += 1
                     videos.toggle(entry.id)
-                } label: { Image(systemName: point.watched ? "checkmark.circle.fill" : "circle") }
+                } label: { BarIcon(point.watched ? "checkmark.circle.fill" : "circle") }
                 .accessibilityLabel(point.watched ? "Mark unwatched" : "Mark watched")
-                ShareLink(item: entry.bookmark.url)
-                Link(destination: entry.bookmark.url) { Image(systemName: "arrow.up.right") }
+                ShareLink(item: entry.bookmark.url) { BarIcon("square.and.arrow.up") }
+                    .accessibilityLabel("Share")
+                Link(destination: entry.bookmark.url) { BarIcon("arrow.up.right") }
                     .accessibilityLabel("Open original")
             }
         }

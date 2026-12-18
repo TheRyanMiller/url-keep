@@ -47,21 +47,20 @@ struct XReaderView<Actions: View>: View {
         .tint(colors.accent)
         .background(colors.page.ignoresSafeArea())
         .foregroundStyle(colors.readerInk, colors.muted)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(colors.page, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
+        .toolbar(.hidden, for: .navigationBar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            ReaderBar {
                 HStack(spacing: 6) {
                     XMark().frame(width: 16, height: 16).accessibilityLabel("X")
                     if busy { ProgressView().controlSize(.small) }
                 }.foregroundStyle(colors.ink)
-            }
-            ToolbarItemGroup(placement: .topBarTrailing) {
+            } actions: {
                 if let thread, thread.hasOutline {
-                    Button("Jump to post or section", systemImage: "list.bullet") { outline = true }
+                    Button { outline = true } label: { BarIcon("list.bullet") }
+                        .accessibilityLabel("Jump to post or section")
                 }
-                Button("Reading style", systemImage: "textformat.size") { preferences = true }
+                Button { preferences = true } label: { BarIcon("textformat.size") }
+                    .accessibilityLabel("Reading style")
                 Menu {
                     if let thread {
                         Button("Start", systemImage: "arrow.up.to.line") { single = false; jump = "start" }
@@ -78,7 +77,7 @@ struct XReaderView<Actions: View>: View {
                         Divider()
                     }
                     actions()
-                } label: { Image(systemName: "ellipsis") }.accessibilityLabel("X reader actions")
+                } label: { BarIcon("ellipsis") }.accessibilityLabel("X reader actions")
             }
         }
         .sheet(isPresented: $preferences) {

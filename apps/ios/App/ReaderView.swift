@@ -111,15 +111,11 @@ struct ReaderView<Actions: View>: View {
         .tint(colors.accent)
         .scrollPosition(id: $position, anchor: .top)
         .background(colors.page.ignoresSafeArea())
-        .overlay(alignment: .top) {
-            if loaded && !entry.preview { ProgressLine(progress: progress, color: colors.accent) }
-        }
-        .toolbarBackground(colors.page, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button("Reading style", systemImage: "textformat.size") { preferences = true }
+        .toolbar(.hidden, for: .navigationBar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            ReaderBar {
+                Button { preferences = true } label: { BarIcon("textformat.size") }
+                    .accessibilityLabel("Reading style")
                 Menu {
                     // Only while there is more to get: a copy taken for a preview, or none at all.
                     if canSignIn, entry.preview || entry.failed {
@@ -127,7 +123,10 @@ struct ReaderView<Actions: View>: View {
                         Divider()
                     }
                     actions()
-                } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Article actions")
+                } label: { BarIcon("ellipsis") }.accessibilityLabel("Article actions")
+            }
+            .overlay(alignment: .bottom) {
+                if loaded && !entry.preview { ProgressLine(progress: progress, color: colors.accent) }
             }
         }
         .environment(\.openURL, OpenURLAction { url in
@@ -365,6 +364,75 @@ struct ReaderView<Actions: View>: View {
 
 @Observable final class ReadingProgress {
     var fraction = 0.0
+}
+
+/// A control in a bar across the top of a screen, drawn flat on the page.
+struct BarIcon: View {
+    private let name: String
+
+    init(_ name: String) { self.name = name }
+
+    var body: some View {
+        Image(systemName: name).font(.system(size: 20, weight: .medium)).frame(width: 42, height: 44)
+            .contentShape(Rectangle())
+    }
+}
+
+/// The bar over a reader. It is the app's own in place of the system's, so the way back and the
+/// reader's controls look like the library's.
+struct ReaderBar<Middle: View, Actions: View>: View {
+    private let middle: Middle
+    private let actions: Actions
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.pageColors) private var colors
+
+    init(@ViewBuilder middle: () -> Middle, @ViewBuilder actions: () -> Actions) {
+        self.middle = middle()
+        self.actions = actions()
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button { dismiss() } label: { BarIcon("chevron.left") }.accessibilityLabel("Back")
+            Spacer(minLength: 0)
+            actions
+        }
+        .overlay { middle }
+        .tint(colors.ink)
+        .padding(.horizontal, 9).frame(height: 50)
+        .background(colors.page.ignoresSafeArea(edges: .top))
+        .background { SwipeBack().frame(width: 0, height: 0).accessibilityHidden(true) }
+    }
+}
+
+extension ReaderBar where Middle == EmptyView {
+    init(@ViewBuilder actions: () -> Actions) { self.init(middle: { EmptyView() }, actions: actions) }
+}
+
+/// UIKit refuses the swipe back while the system's bar is hidden. Under a reader's own bar the
+/// stack is told to allow it whenever there is a screen to go back to.
+private struct SwipeBack: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+
+    final class Controller: UIViewController {
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            navigationController?.interactivePopGestureRecognizer?.delegate = Allow.shared
+            if #available(iOS 26.0, *) {
+                navigationController?.interactiveContentPopGestureRecognizer?.delegate = Allow.shared
+            }
+        }
+    }
+
+    // One for the whole app, because a recognizer holds its delegate weakly.
+    @MainActor final class Allow: NSObject, UIGestureRecognizerDelegate {
+        static let shared = Allow()
+
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            ((recognizer.view?.next as? UINavigationController)?.viewControllers.count ?? 0) > 1
+        }
+    }
 }
 
 // How far through the article the reader is. Only this line redraws while scrolling.
@@ -638,18 +706,10 @@ private struct PlaybackView: View {
     let player: Narration
     @Environment(\.pageColors) private var colors
     @AppStorage("readingStyle") private var style = ReadingStyle.standard
-    @State private var dragging: Double?
 
     var body: some View {
         VStack(spacing: 2) {
-            HStack(spacing: 10) {
-                Text(time(dragging ?? player.elapsed))
-                Slider(value: Binding(get: { dragging ?? player.elapsed }, set: { dragging = $0 }),
-                       in: 0...max(1, player.duration)) { editing in
-                    if !editing, let dragging { player.seek(dragging); self.dragging = nil }
-                }.tint(colors.accent).accessibilityLabel("Playback position")
-                Text(time(player.duration))
-            }.font(Keep.meta(style)).foregroundStyle(colors.muted)
+            Scrubber(player: player)
             // Equal space on either side keeps play centered at every speed.
             HStack(spacing: 0) {
                 Menu {
@@ -688,8 +748,83 @@ private struct PlaybackView: View {
             .background(colors.raised.ignoresSafeArea(edges: .bottom))
             .overlay(alignment: .top) { Hairline(strong: true) }
     }
+}
+
+// The place in a recording and the way to move it: a thin line with a dot on it, as on the web.
+// A drag anywhere along the line moves the dot from where it is, so a touch never makes it jump.
+private struct Scrubber: View {
+    let player: Narration
+    @Environment(\.pageColors) private var colors
+    @AppStorage("readingStyle") private var style = ReadingStyle.standard
+    // Where the drag began and where it has reached, in seconds.
+    @State private var from: Double?
+    @State private var to: Double?
+    // Goes back to false by itself when the system takes a drag away, which reports no end.
+    @GestureState private var held = false
+
+    private static let dot: CGFloat = 14
+
+    var body: some View {
+        let length = max(1, player.duration)
+        let shown = min(length, max(0, to ?? player.elapsed))
+        HStack(spacing: 10) {
+            // As wide as the full length, so the line keeps its place as the minutes grow.
+            Text(time(player.duration)).hidden().overlay(alignment: .leading) {
+                Text(time(shown)).foregroundStyle(to == nil ? colors.muted : colors.ink)
+            }
+            GeometryReader { proxy in
+                let travel = max(1, proxy.size.width - Self.dot)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(colors.strongLine).frame(height: 2)
+                    Capsule().fill(colors.accent).frame(width: Self.dot / 2 + travel * shown / length, height: 2)
+                    // The ring is the player's own colour, so the line stops short of the dot.
+                    Circle().fill(colors.accent).overlay(Circle().strokeBorder(colors.raised, lineWidth: 2))
+                        .frame(width: Self.dot, height: Self.dot).offset(x: travel * shown / length)
+                }
+                .frame(maxHeight: .infinity).contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .updating($held) { _, held, _ in held = true }
+                        .onChanged { drag in
+                            let start = from ?? player.elapsed
+                            from = start
+                            to = min(length, max(0, start + drag.translation.width / travel * length))
+                        }
+                        .onEnded { _ in settle() }
+                )
+            }
+            // As tall as a finger needs, without making the player any taller.
+            .frame(height: 44).padding(.vertical, -7)
+            Text(time(player.duration)).foregroundStyle(colors.muted)
+        }
+        .font(Keep.meta(style))
+        .onChange(of: held) {
+            if !held { settle() }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Playback position")
+        .accessibilityValue("\(spoken(shown)) of \(spoken(player.duration))")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: player.seek(player.elapsed + Narration.skip)
+            case .decrement: player.seek(player.elapsed - Narration.skip)
+            @unknown default: break
+            }
+        }
+    }
+
+    // The end of a drag, whether the finger lifted or the system took it: the recording goes there.
+    private func settle() {
+        if let to { player.seek(to) }
+        from = nil
+        to = nil
+    }
 
     private func time(_ seconds: Double) -> String {
         String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60)
+    }
+
+    private func spoken(_ seconds: Double) -> String {
+        Duration.seconds(seconds.rounded()).formatted(.units(allowed: [.minutes, .seconds], width: .wide))
     }
 }
