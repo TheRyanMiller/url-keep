@@ -254,14 +254,35 @@ export class Store {
     return mapBookmark(row);
   }
 
-  listManifest(userId: string, options: ManifestListOptions): ManifestResult {
+  // Missing revisions can represent a group-wide change or a library predating the log.
+  // In either case the caller falls back to a complete snapshot.
+  manifestChanges(userId: string, since: number, revision: number, limit: number) {
+    if (since < 0 || since >= revision || revision - since > 512) return;
+    const rows = this.db.all<{ bookmark_id: string }>(
+      "SELECT bookmark_id FROM offline_changes WHERE user_id=? AND revision>? AND revision<=?",
+      userId, since, revision,
+    );
+    if (rows.length !== revision - since) return;
+    const ids = new Set(rows.map(row => row.bookmark_id));
+    if (ids.size > limit) return;
+    const { items } = this.listManifest(userId, { limit }, [...ids]);
+    for (const item of items) ids.delete(item.bookmark.id);
+    return { items, removed: [...ids] };
+  }
+
+  listManifest(userId: string, options: ManifestListOptions, only?: string[]): ManifestResult {
     const cursor = decodeCursor(options.cursor);
     if (options.cursor && !cursor) throw new InvalidCursorError();
     const clauses = ["b.user_id = ?"];
     const bindings: Array<string | number> = [userId];
+    if (only) {
+      clauses.push("b.id IN (" + only.map(() => "?").join(",") + ")");
+      bindings.push(...only);
+    }
     if (cursor) {
-      clauses.push("(b.created_at < ? OR (b.created_at = ? AND b.id < ?))");
-      bindings.push(cursor.createdAt, cursor.createdAt, cursor.id);
+      // Seek directly into idx_bookmarks_user_created, including when many saves share a time.
+      clauses.push("(b.created_at, b.id) < (?, ?)");
+      bindings.push(cursor.createdAt, cursor.id);
     }
     bindings.push(options.limit + 1);
 
@@ -369,14 +390,12 @@ export class Store {
     return result.changes > 0;
   }
 
-  rename(userId: string, id: string, title: string, now: string) {
-    this.db.run(
-      "UPDATE bookmarks SET title = ?, title_source = 'user', updated_at = ? WHERE id = ? AND user_id = ?",
-      title,
-      now,
-      id,
-      userId,
-    );
+  rename(userId: string, id: string, title: string, now: string, updated?: string) {
+    return this.db.run(
+      `UPDATE bookmarks SET title = ?, title_source = 'user', updated_at = ?
+       WHERE id = ? AND user_id = ? AND (? IS NULL OR updated_at = ?)`,
+      title, now, id, userId, updated ?? null, updated ?? null,
+    ).changes > 0;
   }
 
   mergeBookmark(bookmark: BookmarkRecord): void {
@@ -702,7 +721,13 @@ export class Store {
     return this.putArticleContent(content, undefined, true, expectedArticleId);
   }
 
-  deleteBookmark(userId: string, id: string): boolean {
-    return this.db.run("DELETE FROM bookmarks WHERE user_id = ? AND id = ?", userId, id).changes > 0;
+  deleteBookmark(userId: string, id: string, updated?: string, base?: string): boolean {
+    // Test both versions in the write itself. A capture can replace an article without a rename.
+    return this.db.run(
+      `DELETE FROM bookmarks WHERE user_id = ? AND id = ? AND (? IS NULL OR updated_at = ?)
+       AND (? IS NULL OR COALESCE((SELECT id FROM article_content
+         WHERE bookmark_id = bookmarks.id AND user_id = bookmarks.user_id), 'none') = ?)`,
+      userId, id, updated ?? null, updated ?? null, base ?? null, base ?? null,
+    ).changes > 0;
   }
 }

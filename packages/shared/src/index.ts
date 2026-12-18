@@ -13,6 +13,8 @@ export const ARTICLE_SITE_NAME_MAX_CHARS = 120;
 export const ARTICLE_AUTHOR_MAX_CHARS = 300;
 export const ARTICLE_PUBLISHED_DATE_MAX_CHARS = 100;
 export const MANIFEST_MAX_LIMIT = 100;
+// Keep the first screen small. Compatible clients can fetch more per subsequent trip.
+export const MANIFEST_BATCH_LIMIT = 500;
 
 import { bookmarkBucketSchema } from "./url";
 export * from "./url";
@@ -167,17 +169,27 @@ export const captureResponseSchema = z.discriminatedUnion("outcome", [
 export type CaptureResponse = z.infer<typeof captureResponseSchema>;
 export type CaptureReview = Extract<CaptureResponse, { outcome: "review" }>["review"];
 
-export const syncRevisionResponseSchema = z.object({
-  revision: z.number().int().nonnegative(),
-});
-
 export const manifestItemSchema = bookmarkMutationItemSchema.extend({
   narration: readyNarrationSummarySchema.nullable(),
+});
+
+export const syncRevisionResponseSchema = z.object({
+  revision: z.number().int().nonnegative(),
+  changes: z.object({
+    since: z.number().int().nonnegative(),
+    items: z.array(manifestItemSchema).max(MANIFEST_MAX_LIMIT),
+    removed: z.array(z.string().uuid()).max(MANIFEST_MAX_LIMIT),
+  }).optional(),
 });
 
 export const manifestResponseSchema = z.object({
   items: z.array(manifestItemSchema).max(MANIFEST_MAX_LIMIT),
   next_cursor: z.string().nullable(),
+  revision: z.number().int().nonnegative().optional(),
+});
+
+export const manifestBatchResponseSchema = manifestResponseSchema.extend({
+  items: z.array(manifestItemSchema).max(MANIFEST_BATCH_LIMIT),
 });
 
 export const bookmarkShareSchema = z.object({

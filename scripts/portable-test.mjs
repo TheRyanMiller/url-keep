@@ -88,10 +88,15 @@ async function info() {
   return instance.json();
 }
 async function read(cookie) {
-  const manifest = await (await fetch(url + "/sync/manifest", { headers: cookie })).json();
+  const response = await fetch(url + "/sync/manifest", { headers: cookie });
+  assert.equal(response.headers.get("content-encoding"), "gzip");
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  const manifest = await response.json();
   assert.equal(manifest.items.length, 2);
   const article = manifest.items.find((row) => row.bookmark.url.includes("news.example"));
   const copy = await fetch(url + "/articles/" + article.article.id + "/body", { headers: cookie });
+  assert.equal(copy.headers.get("content-encoding"), "gzip");
+  assert.equal(copy.headers.get("cache-control"), "private, no-store");
   assert.match(await copy.text(), /Subscriber article/);
   const id = manifest.items.find((row) => row !== article).article.id;
   const body = await (await fetch(url + "/articles/" + id + "/body", { headers: cookie })).text();
@@ -128,10 +133,14 @@ try {
   assert.match(html, /<!doctype html>/i);
   for (const suffix of ["css", "js"]) {
     const name = html.match(new RegExp('"/assets/[^"]+\\.' + suffix + '"'))[0].slice(1, -1);
-    assert.match(
-      (await fetch(origin + name)).headers.get("content-type"),
-      suffix === "css" ? /css/ : /javascript/,
-    );
+    const asset = await fetch(origin + name);
+    assert.match(asset.headers.get("content-type"), suffix === "css" ? /css/ : /javascript/);
+    assert.match(asset.headers.get("cache-control"), /immutable/);
+    assert.match(asset.headers.get("vary"), /Accept-Encoding/i);
+    assert.equal(asset.headers.get("content-encoding"), "gzip");
+    const plain = await fetch(origin + name, { headers: { "Accept-Encoding": "gzip;q=0, identity" } });
+    assert.equal(plain.headers.get("content-encoding"), null);
+    assert.ok((await asset.text()) === (await plain.text()));
   }
   const player = await fetch(origin + "/player.html");
   assert.match(player.headers.get("content-security-policy"), /frame-ancestors 'self'/);

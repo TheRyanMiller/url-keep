@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { compress } from "hono/compress";
 import { errorResponse, type AppEnv } from "../http";
 import { queueX, threadBody } from "../x/storage";
 
@@ -16,7 +17,7 @@ xRoutes.post("/bookmarks/:id/x/refresh", (c) => {
   return c.json({ queued: true }, 202);
 });
 
-xRoutes.get("/bookmarks/:id/x", (c) => {
+xRoutes.get("/bookmarks/:id/x", compress(), (c) => {
   if (c.env.X_THREADS !== "true") return disabled();
   const thread = threadBody(c.env.DB, c.get("auth").user.id, c.req.param("id"));
   if (!thread) return missing();

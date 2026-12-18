@@ -2,6 +2,7 @@ import { serve } from "@hono/node-server";
 import { getMimeType } from "hono/utils/mime";
 import { readerAssets } from "./assets";
 import { Hono } from "hono";
+import { compress } from "hono/compress";
 import { api } from "../app";
 import { startJobs } from "../jobs";
 import { issueSetup } from "../accounts";
@@ -27,12 +28,15 @@ export function start(interactive: boolean) {
     );
     await next();
   });
+  reader.use("/assets/*", compress());
   reader.get("*", (c) => {
     if (!asset) return c.notFound();
     const name = c.req.path.slice(1) || "index.html";
     const content = asset(name);
     if (!content && (name.startsWith("assets/") || name.startsWith("icons/"))) return c.notFound();
     if (!content || name === "index.html" || name === "sw.js") c.header("Cache-Control", "no-cache");
+    // Only Vite's content-addressed assets have a permanent URL for these exact bytes.
+    if (content && name.startsWith("assets/")) c.header("Cache-Control", "public, max-age=31536000, immutable");
     c.header("Content-Type", getMimeType(content ? name : "index.html") || "application/octet-stream");
     const preview = content ? null : findSharePreview(env, c.req.path);
     if (preview) return c.body(withSharePreview(new TextDecoder().decode(asset("index.html")!), preview));

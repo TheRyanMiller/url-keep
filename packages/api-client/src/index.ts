@@ -23,6 +23,8 @@ import {
   loginRequestSchema,
   loginResponseSchema,
   manifestResponseSchema,
+  manifestBatchResponseSchema,
+  MANIFEST_BATCH_LIMIT,
   meResponseSchema,
   narrationResponseSchema,
   syncRevisionResponseSchema,
@@ -112,6 +114,14 @@ type RequestOptions<T = unknown> = {
   cache?: RequestCache;
   schema?: { parse: (value: unknown) => T };
 };
+
+async function readResponseText(response: Response) {
+  try {
+    return await response.text();
+  } catch {
+    throw new ApiError(0, "network_error", "Lost connection while reading the response");
+  }
+}
 
 export class UrlKeepClient {
   private readonly baseUrl: string;
@@ -224,10 +234,12 @@ export class UrlKeepClient {
   async updateBookmarkTitle(
     id: string,
     input: UpdateBookmarkTitleRequest,
+    updated?: string,
   ): Promise<BookmarkMutationResponse> {
     const body = updateBookmarkTitleRequestSchema.parse(input);
     return this.request(`/bookmarks/${encodeURIComponent(id)}`, {
       method: "PATCH",
+      headers: updated ? { "X-URL-Keep-Updated": updated } : undefined,
       body,
       schema: bookmarkMutationResponseSchema,
     });
@@ -283,8 +295,8 @@ export class UrlKeepClient {
     });
   }
 
-  async getSyncRevision(): Promise<SyncRevisionResponse> {
-    return this.request("/sync/revision", {
+  async getSyncRevision(since?: number): Promise<SyncRevisionResponse> {
+    return this.request("/sync/revision" + (since == null ? "" : "?since=" + since), {
       cache: "no-store",
       schema: syncRevisionResponseSchema,
     });
@@ -293,11 +305,13 @@ export class UrlKeepClient {
   async getManifest(cursor?: string, limit?: number): Promise<ManifestResponse> {
     const search = new URLSearchParams();
     if (cursor) search.set("cursor", cursor);
-    if (limit) search.set("limit", String(limit));
+    const batch = cursor && limit === MANIFEST_BATCH_LIMIT;
+    if (batch) search.set("batch", "1");
+    else if (limit) search.set("limit", String(limit));
     const suffix = search.size > 0 ? `?${search.toString()}` : "";
     return this.request(`/sync/manifest${suffix}`, {
       cache: "no-store",
-      schema: manifestResponseSchema,
+      schema: batch ? manifestBatchResponseSchema : manifestResponseSchema,
     });
   }
 
@@ -316,7 +330,7 @@ export class UrlKeepClient {
       signal,
     });
     if (!response.ok) await this.throwResponseError(response, true);
-    return response.text();
+    return readResponseText(response);
   }
 
   async getPublicShareBody(token: string, signal?: AbortSignal): Promise<string> {
@@ -326,7 +340,7 @@ export class UrlKeepClient {
       token: null,
     });
     if (!response.ok) await this.throwResponseError(response, false);
-    return response.text();
+    return readResponseText(response);
   }
 
   async captureBookmark(
@@ -388,8 +402,14 @@ export class UrlKeepClient {
     });
   }
 
-  async deleteBookmark(id: string): Promise<void> {
-    await this.request(`/bookmarks/${encodeURIComponent(id)}`, { method: "DELETE" });
+  async deleteBookmark(id: string, expected?: { updated: string; article: string | null }): Promise<void> {
+    await this.request(`/bookmarks/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      headers: expected ? {
+        "X-URL-Keep-Updated": expected.updated,
+        "X-URL-Keep-Base": expected.article ?? "none",
+      } : undefined,
+    });
   }
 
   private async request<T>(
@@ -404,7 +424,7 @@ export class UrlKeepClient {
       return undefined as T;
     }
 
-    const rawBody = await response.text();
+    const rawBody = await readResponseText(response);
     let data: unknown;
     try {
       data = rawBody ? JSON.parse(rawBody) : null;
@@ -458,6 +478,12 @@ export class UrlKeepClient {
       const signals = [this.options.signal, options.signal ?? signal].filter(
         (s): s is AbortSignal => !!s,
       );
+      // A captive portal or a stalled radio can leave a foreground sync pending for minutes.
+      // Bound these small requests without cutting off uploads, long recordings or exports.
+      if (this.options.browser && typeof AbortSignal.any === "function" &&
+          /^\/(?:instance$|auth\/me$|sync\/|videos\/progress\?|articles\/[^/]+\/body$|bookmarks(?:$|\/[^/]+(?:$|\/x\?|\/progress$)))/.test(path)) {
+        signals.push(AbortSignal.timeout(15000));
+      }
       if (token) headers.set("Authorization", `Bearer ${token}`);
       response = await fetch(`${this.baseUrl}${path}`, {
         method: options.method ?? "GET",

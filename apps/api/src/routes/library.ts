@@ -1,18 +1,20 @@
 import { xSummary } from "../x/storage";
 import { saveBookmark } from "../save";
 import { Hono, type Context } from "hono";
+import { compress } from "hono/compress";
 import { errorResponse, parseJsonBody, readTextBodyWithLimit, type AppEnv } from "../http";
 import { configuration, narrationEnabled } from "../instance";
 import {
   CAPTURE_REQUEST_MAX_BYTES,
+  MANIFEST_BATCH_LIMIT,
   MANIFEST_MAX_LIMIT,
   classifyBookmarkUrl,
   createBookmarkRequestSchema,
   updateBookmarkTitleRequestSchema,
 } from "@url-keep/shared";
-import type { BookmarkRecord, ArticleContentRecord } from "../types";
+import type { BookmarkRecord, ArticleContentRecord, ManifestResult } from "../types";
 import { InvalidCursorError } from "../store";
-import { bookmarkToApi, normalizeUrl, nowIso } from "../utils";
+import { bookmarkToApi, normalizeUrl } from "../utils";
 import { runCapturedPageExtraction } from "../extraction";
 function parseManifestQuery(c: Context<AppEnv>) {
   const cursor = c.req.query("cursor")?.trim() || undefined;
@@ -25,7 +27,8 @@ function parseManifestQuery(c: Context<AppEnv>) {
       400,
     );
   }
-  return { cursor, limit };
+  const batch = cursor && !rawLimit && c.req.query("batch") === "1";
+  return { cursor, limit: batch ? MANIFEST_BATCH_LIMIT : limit };
 }
 
 function shareOrigin(c: Context<AppEnv>) {
@@ -84,25 +87,50 @@ function bookmarkMutationItem(
   };
 }
 
+function manifestItems(c: Context<AppEnv>, items: ManifestResult["items"]) {
+  const audio = narrationEnabled(c.env);
+  return items.map(item => ({
+    ...bookmarkMutationItem(c, item.bookmark, item.content),
+    narration: audio ? item.narration : null,
+  }));
+}
+
 export const library = new Hono<AppEnv>();
-library.get("/sync/revision", (c) => {
-  const revision = c.get("store").getSyncRevision(c.get("auth").user.id);
+library.get("/sync/revision", compress(), (c) => {
+  const store = c.get("store");
+  const user = c.get("auth").user.id;
+  const revision = store.getSyncRevision(user);
   c.header("Cache-Control", "no-store");
-  return c.json({ revision });
+  const raw = c.req.query("since");
+  if (raw && /^\d+$/.test(raw)) {
+    const since = Number(raw);
+    const changes = store.manifestChanges(user, since, revision, MANIFEST_MAX_LIMIT);
+    if (changes) {
+      const items = manifestItems(c, changes.items);
+      if (store.getSyncRevision(user) === revision)
+        return c.json({ revision, changes: { since, items, removed: changes.removed } });
+    }
+  }
+  // Most polls return a few ASCII bytes. Let the compression threshold skip these.
+  const body = JSON.stringify({ revision });
+  return c.body(body, 200, { "Content-Type": "application/json", "Content-Length": String(body.length) });
 });
 
-library.get("/sync/manifest", (c) => {
+library.get("/sync/manifest", compress(), (c) => {
   const parsed = parseManifestQuery(c);
   if (parsed instanceof Response) return parsed;
   try {
-    const result = c.get("store").listManifest(c.get("auth").user.id, parsed);
+    const store = c.get("store");
+    const user = c.get("auth").user.id;
+    const revision = store.getSyncRevision(user);
+    const result = store.listManifest(user, parsed);
+    const items = manifestItems(c, result.items);
     c.header("Cache-Control", "no-store");
     return c.json({
-      items: result.items.map((item) => ({
-        ...bookmarkMutationItem(c, item.bookmark, item.content),
-        narration: narrationEnabled(c.env) ? item.narration : null,
-      })),
+      items,
       next_cursor: result.nextCursor,
+      // Clients may keep this page during a first sync only if it belongs to the same revision.
+      revision: store.getSyncRevision(user) === revision ? revision : undefined,
     });
   } catch (caught) {
     if (caught instanceof InvalidCursorError) {
@@ -112,7 +140,7 @@ library.get("/sync/manifest", (c) => {
   }
 });
 
-library.get("/articles/:articleId/body", (c) => {
+library.get("/articles/:articleId/body", compress(), (c) => {
   const body = c.get("store").getArticleBodyById(c.get("auth").user.id, c.req.param("articleId"));
   if (!body) return errorResponse("not_found", "Article body not found", 404);
   c.header("Content-Type", "text/html; charset=utf-8");
@@ -158,6 +186,10 @@ library.post("/bookmarks", async (c) => {
   return bookmarkSaveResponse(c, result.bookmark, result.content, result.created ? 201 : 200);
 });
 
+function changedBookmark() {
+  return errorResponse("bookmark_changed", "Changed on another device. Kept the newer save.", 409);
+}
+
 library.patch("/bookmarks/:id", async (c) => {
   const parsed = await parseJsonBody(c, updateBookmarkTitleRequestSchema);
   if (parsed instanceof Response) {
@@ -172,8 +204,10 @@ library.patch("/bookmarks/:id", async (c) => {
 
   bookmark.title = parsed.title.trim();
   bookmark.titleSource = "user";
-  bookmark.updatedAt = nowIso();
-  c.get("store").rename(bookmark.userId, bookmark.id, bookmark.title, bookmark.updatedAt);
+  // Two edits in the same millisecond must still have different versions.
+  bookmark.updatedAt = new Date(Math.max(Date.now(), Date.parse(bookmark.updatedAt) + 1 || 0)).toISOString();
+  if (!c.get("store").rename(bookmark.userId, bookmark.id, bookmark.title, bookmark.updatedAt,
+    c.req.header("X-URL-Keep-Updated"))) return changedBookmark();
   const content = c.get("store").getArticleContentByBookmarkId(c.get("auth").user.id, bookmark.id);
   return c.json({ item: bookmarkMutationItem(c, bookmark, content) });
 });
@@ -254,7 +288,12 @@ library.post("/bookmarks/:id/extract", (c) => {
 });
 
 library.delete("/bookmarks/:id", (c) => {
-  if (!c.get("store").deleteBookmark(c.get("auth").user.id, c.req.param("id")))
+  const store = c.get("store");
+  const user = c.get("auth").user.id;
+  const id = c.req.param("id");
+  if (!store.deleteBookmark(user, id, c.req.header("X-URL-Keep-Updated"), c.req.header("X-URL-Keep-Base"))) {
+    if (store.getBookmarkById(user, id)) return changedBookmark();
     return errorResponse("not_found", "Bookmark not found", 404);
+  }
   return c.body(null, 204);
 });

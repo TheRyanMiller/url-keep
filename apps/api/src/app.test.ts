@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   captureResponseSchema,
+  syncRevisionResponseSchema,
   type BookmarkMutationResponse,
   type ManifestResponse,
 } from "@url-keep/shared";
@@ -494,6 +495,132 @@ describe("api", () => {
     expect((await json<{ error: { code: string } }>(unavailable)).error.code).toBe(
       "extraction_unavailable",
     );
+  });
+
+  it("conditionally replays edits without overwriting a newer title or deleting a replacement copy", async () => {
+    const { token } = await login();
+    const { item } = await createBookmark(token, "https://example.com/started-offline");
+    const id = item.bookmark.id;
+    const address = "http://localhost/bookmarks/" + id;
+    const headers = {
+      Authorization: "Bearer " + token, "Content-Type": "application/json",
+      "X-URL-Keep-Updated": item.bookmark.updated_at,
+    };
+    const rename = (title: string) => request(address, {
+      method: "PATCH", headers, body: JSON.stringify({ title }),
+    });
+    const renamed = await json<BookmarkMutationResponse>(await rename("Newer title"));
+    expect(renamed.item.bookmark.updated_at).not.toBe(headers["X-URL-Keep-Updated"]);
+    expect((await rename("Stale title")).status).toBe(409);
+    expect(store.getBookmarkById(user.id, id)?.title).toBe("Newer title");
+    expect((await request(address, { method: "DELETE", headers })).status).toBe(409);
+    await processNextArticle();
+    const current = store.getBookmarkById(user.id, id)!;
+    const article = store.getArticleContentByBookmarkId(user.id, id)!;
+    const remove = (base: string) => request(address, {
+      method: "DELETE",
+      headers: { ...headers, "X-URL-Keep-Updated": current.updatedAt, "X-URL-Keep-Base": base },
+    });
+    const conflict = await remove("none");
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toMatchObject({ error: { code: "bookmark_changed" } });
+    expect((await remove(makeId())).status).toBe(409);
+    expect((await remove(article.id)).status).toBe(204);
+    expect((await remove(article.id)).status).toBe(404);
+  });
+
+  it("returns the same current saves as a full list after concurrent changes, without unchanged rows", async () => {
+    const { token } = await login();
+    const headers = { Authorization: "Bearer " + token, "Content-Type": "application/json" };
+    const revision = async (since: number) => {
+      const response = await request("http://localhost/sync/revision?since=" + since, { headers });
+      return syncRevisionResponseSchema.parse(await response.json());
+    };
+    const saved = await createBookmark(token, "https://example.com/first");
+    await processNextArticle();
+    const removed = await createBookmark(token, "https://example.com/remove");
+    const waiting = await createBookmark(token, "https://example.com/waiting");
+    const start = store.getSyncRevision(user.id);
+    expect(await revision(start)).toEqual({ revision: start });
+    const address = (id: string) => "http://localhost/bookmarks/" + id;
+    await request(address(removed.item.bookmark.id), { method: "DELETE", headers });
+    const added = await createBookmark(token, "https://example.com/added");
+    await processNextArticle();
+    for (const title of ["New name", "Final name"]) {
+      const response = await request(address(added.item.bookmark.id), {
+        method: "PATCH", headers, body: JSON.stringify({ title }),
+      });
+      expect(response.ok).toBe(true);
+    }
+    const result = await revision(start);
+    const full = await json<ManifestResponse>(await request("http://localhost/sync/manifest", { headers }));
+    expect(result.changes?.items).toEqual(full.items.filter(row => row.bookmark.id !== saved.item.bookmark.id));
+    expect(result.changes?.items.map(item => item.bookmark.id).sort())
+      .toEqual([added.item.bookmark.id, waiting.item.bookmark.id].sort());
+    expect(result.changes?.removed).toEqual([removed.item.bookmark.id]);
+    expect(result.changes?.since).toBe(start);
+    expect(result.revision).toBe(store.getSyncRevision(user.id));
+    expect(await revision(result.revision)).toEqual({ revision: result.revision });
+    // No partial result if even one revision in the requested range is unknown.
+    store.db.run("UPDATE offline_sync_state SET revision = revision + 1 WHERE user_id = ?", user.id);
+    expect(await revision(start)).toEqual({ revision: result.revision + 1 });
+  });
+
+  it("bounds change history and isolates equal revisions on different accounts", async () => {
+    const { token } = await login();
+    const { item } = await createBookmark(token, "https://example.com/bounded");
+    const first = store.getSyncRevision(user.id);
+    store.db.transaction(() => {
+      for (let n = 0; n < 520; n++)
+        store.db.run("UPDATE bookmarks SET title = ? WHERE id = ?", "Title " + n, item.bookmark.id);
+    });
+    const last = store.getSyncRevision(user.id);
+    expect(last - first).toBe(520);
+    expect(store.db.get("SELECT count(*) AS n FROM offline_changes WHERE user_id=?", user.id)).toMatchObject({ n: 512 });
+    expect(store.manifestChanges(user.id, first, last, 100)).toBeUndefined();
+    expect(store.manifestChanges(user.id, last - 512, last, 100)?.items).toHaveLength(1);
+    expect(store.manifestChanges("another user", last - 1, last, 100)).toBeUndefined();
+    const original = store.getSyncRevision(user.id);
+    const other = makeId();
+    store.accounts.insertUser({ ...user, id: other, email: "different@example.com" });
+    store.db.run("INSERT INTO offline_sync_state VALUES (?,?)", other, original);
+    store.db.run("INSERT INTO offline_changes VALUES (?,?,?)", other, original, makeId());
+    const change = store.manifestChanges(other, original - 1, original, 1);
+    expect(change?.items).toEqual([]);
+    expect(change?.removed).toHaveLength(1);
+    store.db.run("DELETE FROM users WHERE id=?", other);
+    expect(store.db.get("SELECT 1 FROM offline_changes WHERE user_id=?", other)).toBeNull();
+  });
+
+  it("keeps the first page small and batches later pages without losing timestamp ties", async () => {
+    const { token } = await login();
+    const headers = { Authorization: "Bearer " + token };
+    const ids = Array.from({ length: 605 }, () => makeId()).sort().reverse();
+    const time = nowIso();
+    store.db.transaction(() => {
+      for (const id of ids) {
+        const url = "https://example.com/" + id;
+        store.db.run(
+          "INSERT INTO bookmarks(id,user_id,url,normalized_url,bucket,title,title_source,created_at,updated_at,saved_via) VALUES(?,?,?,?,'reading','Story','user',?,?,'web')",
+          id, user.id, url, url, time, time,
+        );
+      }
+    });
+    const page = async (cursor: string | null, batch = true) => {
+      const params = new URLSearchParams();
+      if (cursor) params.set("cursor", cursor);
+      if (batch) params.set("batch", "1");
+      return json<ManifestResponse>(await request("http://localhost/sync/manifest?" + params, { headers }));
+    };
+    const first = await page(null);
+    expect(first.revision).toBe(store.getSyncRevision(user.id));
+    expect(first.items).toHaveLength(100);
+    expect((await page(first.next_cursor, false)).items).toHaveLength(100);
+    const next = await page(first.next_cursor);
+    expect(next.items).toHaveLength(500);
+    const last = await page(next.next_cursor);
+    expect(last.next_cursor).toBeNull();
+    expect([...first.items, ...next.items, ...last.items].map(row => row.bookmark.id)).toEqual(ids);
   });
 
   it("serves a paginated metadata manifest with a separate monotonic revision", async () => {
