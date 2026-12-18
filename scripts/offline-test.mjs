@@ -173,6 +173,18 @@ async function test(engine) {
     // No server at all. Cover installed navigation, lazy routes and a false online signal.
     await page.reload({ waitUntil: "commit" });
     await page.locator(".reader-content").waitFor();
+    // Also cover a radio that explicitly reports being offline in one engine.
+    if (engine === chromium) await page.context().setOffline(true);
+    await page.evaluate(() => {
+      window.scrollTo(0, (document.documentElement.scrollHeight - innerHeight) / 2);
+      return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+    });
+    await page.reload({ waitUntil: "commit" });
+    await page.locator(".reader-content").waitFor();
+    await page.waitForFunction(() => {
+      const progress = scrollY / (document.documentElement.scrollHeight - innerHeight);
+      return progress > 0.4 && progress < 0.6;
+    });
     await page.goto(origin + "/settings");
     await story("offline reading").waitFor();
     await story("20 of " + count + " items on this device").waitFor();
@@ -180,6 +192,13 @@ async function test(engine) {
     await page.goto(origin + "/", { waitUntil: "commit" });
     await story("From elsewhere").waitFor();
     record("offline_list_ms");
+    // Search beyond the recently opened rows while the server is unreachable.
+    await button("open search").click();
+    startTime = performance.now();
+    await page.getByRole("textbox", { name: "search" }).fill("Story " + count);
+    await story("Story " + count).waitFor();
+    record("offline_search_ms");
+    await button("clear search").click();
     await button("Download queued for Story 26").waitFor();
     await button("Download Story 25 when online").click();
     await button("Download queued for Story 25").waitFor();
@@ -205,6 +224,7 @@ async function test(engine) {
         .run(new Date(Date.now() - 60000).toISOString());
     }
     await start();
+    if (engine === chromium) await page.context().setOffline(false);
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     if (expire) {
       await button("sign in").waitFor();
