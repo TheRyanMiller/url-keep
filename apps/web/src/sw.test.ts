@@ -9,16 +9,18 @@ function worker() {
   const fetch = vi.fn().mockRejectedValue(new TypeError("offline"));
   const addAll = vi.fn().mockResolvedValue(undefined);
   const skipWaiting = vi.fn();
+  const matchAll = vi.fn().mockResolvedValue([]);
   const caches = {
-    open: vi.fn(async () => ({ match, addAll })),
-    keys: async () => ["url-keep-shell-old", "url-keep-shell-new", "url-keep-audio"],
+    open: vi.fn(async () => ({ addAll })),
+    match,
+    keys: vi.fn().mockResolvedValue(["url-keep-shell-old", "url-keep-shell-new", "url-keep-audio"]),
     delete: vi.fn(),
   };
   const origin = "https://app.example";
   runInNewContext(readFileSync(resolve(import.meta.dirname, "sw.js"), "utf8"), {
     self: {
       location: { origin },
-      clients: { claim: vi.fn() },
+      clients: { claim: vi.fn(), matchAll },
       skipWaiting,
       addEventListener: handlers.set.bind(handlers),
     },
@@ -45,7 +47,7 @@ function worker() {
     });
     return respondWith.mock.calls[0]?.[0];
   }
-  return { request, handlers, match, caches, fetch, addAll, skipWaiting };
+  return { request, handlers, match, matchAll, caches, fetch, addAll, skipWaiting };
 }
 
 describe("offline app shell", () => {
@@ -68,7 +70,7 @@ describe("offline app shell", () => {
     const updated = new Response("updated", { headers: { "Content-Type": "text/html; charset=utf-8" } });
     fetch.mockResolvedValueOnce(updated);
     expect(await request("/login", "navigate")).toBe("cached");
-    expect(match).toHaveBeenCalledWith("/index.html");
+    expect(match).toHaveBeenCalledWith("/index.html", { cacheName: "url-keep-shell-new" });
     expect(await request("/app.js")).toBe("cached");
     expect(fetch).not.toHaveBeenCalled();
     match.mockResolvedValueOnce(undefined);
@@ -84,7 +86,7 @@ describe("offline app shell", () => {
   it("serves deep links and build assets without caching API data", async () => {
     const { request, match } = worker();
     expect(await request("/read/id", "navigate")).toBe("cached");
-    expect(match).toHaveBeenCalledWith("/index.html");
+    expect(match).toHaveBeenCalledWith("/index.html", { cacheName: "url-keep-shell-new" });
     expect(await request("/app.js")).toBe("cached");
     expect(request("/api/sync/manifest")).toBeUndefined();
     expect(request("/api/instance", "navigate")).toBeUndefined();
@@ -98,5 +100,27 @@ describe("offline app shell", () => {
     const { handlers, caches } = worker();
     await new Promise((resolve) => handlers.get("activate")!({ waitUntil: resolve }));
     expect(caches.delete).toHaveBeenCalledExactlyOnceWith("url-keep-shell-old");
+  });
+
+  it("lets an open tab import its previous reader after an update and an outage", async () => {
+    const { handlers, matchAll, match, caches, request, fetch } = worker();
+    matchAll.mockResolvedValue([{}]);
+    caches.keys.mockResolvedValueOnce([
+      "url-keep-shell-older", "url-keep-shell-old", "url-keep-shell-incomplete",
+      "url-keep-shell-new", "url-keep-audio",
+    ]);
+    match.mockResolvedValueOnce(undefined); // interrupted install
+    await new Promise(resolve => handlers.get("activate")!({ waitUntil: resolve }));
+    expect(caches.delete.mock.calls).toEqual([["url-keep-shell-incomplete"], ["url-keep-shell-older"]]);
+    for (const path of ["/assets/Reader-abc123.js", "/assets/XReader-abc123.css"]) {
+      expect(await request(path)).toBe("cached");
+      expect(match).toHaveBeenLastCalledWith(path, { cacheName: "url-keep-shell-old" });
+    }
+    expect(await request("/settings", "navigate")).toBe("cached");
+    expect(match).toHaveBeenLastCalledWith("/index.html", { cacheName: "url-keep-shell-new" });
+    expect(request("/assets/private.json")).toBeUndefined();
+    expect(request("/assets/old.js")).toBeUndefined();
+    expect(request("/assets/Reader-abc123.js", "cors", true)).toBeUndefined();
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

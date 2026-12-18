@@ -3,6 +3,10 @@ const prefix = "url-keep-shell-";
 const cacheName = prefix + VERSION;
 const assets = new Set(FILES);
 
+async function otherShells() {
+  return (await caches.keys()).filter(key => key.startsWith(prefix) && key !== cacheName).reverse();
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
     (async () => {
@@ -18,8 +22,16 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
-      for (const key of await caches.keys()) {
-        if (key.startsWith(prefix) && key !== cacheName) await caches.delete(key);
+      // skipWaiting can take over an open reader before its first visit to another
+      // screen. Retain one complete previous build for those content-hashed imports.
+      const tabs = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      let keepPrevious = tabs.length > 0;
+      for (const key of await otherShells()) {
+        if (keepPrevious && await caches.match("/index.html", { cacheName: key })) {
+          keepPrevious = false;
+          continue;
+        }
+        await caches.delete(key);
       }
       await self.clients.claim();
     })(),
@@ -41,14 +53,16 @@ self.addEventListener("fetch", (event) => {
 
   const navigation = request.mode === "navigate";
   const path = navigation ? "/index.html" : url.pathname;
-  if (!assets.has(path)) return;
+  const previous = !assets.has(path);
+  if (previous && !/^\/assets\/[\w.-]+-[\w-]+\.(js|css)$/.test(path)) return;
   event.respondWith(
     (async () => {
       // Navigation uses the installed build. Registration checks for a new worker independently.
       try {
-        const cache = await caches.open(cacheName);
-        const cached = await cache.match(path);
-        if (cached) return cached;
+        for (const key of previous ? await otherShells() : [cacheName]) {
+          const cached = await caches.match(path, { cacheName: key });
+          if (cached) return cached;
+        }
       } catch {
         // A browser under storage pressure can evict or disable Cache Storage.
       }
