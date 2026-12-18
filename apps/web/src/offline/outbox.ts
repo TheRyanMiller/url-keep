@@ -16,8 +16,11 @@ export async function queueChanges(changes: Change[], generation: number) {
   check(generation);
   const tx = db.transaction("outbox", "readwrite");
   const queued = new Date().toISOString();
-  const keys = await Promise.all(changes.map(change => tx.store.add({ ...change, queued })));
-  await tx.done;
+  // Observe both the requests and the commit. A quota failure can reject either or both.
+  const [keys] = await Promise.all([
+    Promise.all(changes.map(change => tx.store.add({ ...change, queued }))),
+    tx.done,
+  ]);
   return changes.map((change, index) => ({ ...change, queued, key: keys[index] }));
 }
 

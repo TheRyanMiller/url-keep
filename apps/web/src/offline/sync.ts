@@ -262,6 +262,7 @@ export class SyncManager {
     this.onPartialCoverage(false);
     let index = 0;
     let stop = false;
+    let serverFailures = 0;
     let lastUpdate = 0;
     await Promise.all(
       Array.from({ length: Math.min(2, missing.length) }, async () => {
@@ -277,6 +278,7 @@ export class SyncManager {
             if (meta.thread) await this.hydrateThread(meta.bookmark_id, meta.id);
             else await this.hydrateArticle(meta.id);
             if (!isPrivateStorageGenerationCurrent(this.generation)) return;
+            serverFailures = 0;
             if (!meta.updating) count++;
             if (Date.now() - lastUpdate >= 250) {
               this.onCoverage({ stored: count, total });
@@ -284,11 +286,13 @@ export class SyncManager {
             }
           } catch (caught) {
             this.onPartialCoverage(true);
-            if (
-              quotaExceeded(caught) ||
-              (caught instanceof ApiError && [0, 401, 429].includes(caught.status))
-            )
-              stop = true;
+            if (quotaExceeded(caught)) stop = true;
+            if (caught instanceof ApiError) {
+              // Skip an isolated broken copy. A failing origin should only get a handful
+              // of requests, even when all downloads are enabled on a large library.
+              if ([0, 401, 408, 429].includes(caught.status)) stop = true;
+              if (caught.status >= 500 && ++serverFailures >= 3) stop = true;
+            }
           }
         }
       }),

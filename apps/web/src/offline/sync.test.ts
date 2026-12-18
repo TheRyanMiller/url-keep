@@ -657,6 +657,26 @@ it("stops the download queue when the network drops and retries on the next sync
   expect(coverage).toHaveBeenLastCalledWith({ stored: 8, total: 8 });
 });
 
+it("pauses a large download during a server outage and resumes only the missing copies", async () => {
+  const items = Array.from({ length: 100 }, (_, i) => item("Story", i + 1));
+  await replaceOfflineManifest(items, 5);
+  const remote = client({ revisions: [5, 5], pages: [] });
+  const manager = new SyncManager(remote.api, vi.fn(), true);
+  await manager.hydrateArticle(items[0].article!.id);
+  remote.getArticleBody.mockClear().mockRejectedValue(new ApiError(503, "down", "Unavailable"));
+  await manager.syncOnce();
+  await manager.waitForHydrationForTests();
+  expect(remote.getArticleBody.mock.calls.length).toBeGreaterThanOrEqual(3);
+  expect(remote.getArticleBody.mock.calls.length).toBeLessThanOrEqual(4);
+  expect((await manager.getLibrary()).ids.size).toBe(1);
+  remote.getArticleBody.mockClear().mockResolvedValue("<p>Recovered</p>");
+  await manager.syncOnce();
+  await manager.waitForHydrationForTests();
+  expect(remote.getArticleBody).toHaveBeenCalledTimes(99);
+  expect(remote.getArticleBody).not.toHaveBeenCalledWith(items[0].article!.id);
+  expect((await manager.getLibrary()).ids.size).toBe(100);
+});
+
 it("counts cached articles without contacting the server or downloading the rest", async () => {
   const remote = client({ revisions: [], pages: [] });
   const items = [item("One"), item("Two", 2)];

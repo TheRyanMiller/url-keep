@@ -1093,6 +1093,61 @@ final class LibraryTests: XCTestCase {
     }
 
     @MainActor
+    func testRepeatedServerFailuresPauseDownloadsUntilTheNextSuccessfulSync() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let previous = UserDefaults.standard.string(forKey: "downloads")
+        defer { UserDefaults.standard.set(previous, forKey: "downloads") }
+        let account = session
+        let first = try json(entry)
+        let items = try (0..<25).map { _ in
+            try JSONDecoder().decode(Entry.self, from: Data(first.replacingOccurrences(of: id, with: UUID().uuidString)
+                .replacingOccurrences(of: article, with: UUID().uuidString).utf8))
+        }
+        let files = LibraryFiles(id: account.libraryID, root: root)
+        _ = try await files.open()
+        try await files.install(.init(revision: 1, entries: [entry] + items, capabilities: info.capabilities))
+        try await files.saveArticle(Data("<p>Already here</p>".utf8), id: article)
+        let server = try json(info)
+        var requests = [URL]()
+        var down = true
+        let client = KeepClient(origin: origin) { request in
+            let url = request.url!
+            var status = 200
+            let text: String
+            switch url.lastPathComponent {
+            case "instance": text = server
+            case "revision": text = #"{"revision":1}"#
+            case "body":
+                let failing = await MainActor.run {
+                    requests.append(url)
+                    return down
+                }
+                if failing { status = 503 }
+                text = "<p>Story</p>"
+            default: throw KeepError.invalidRequest
+            }
+            return (Data(text.utf8), HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        }
+        let library = Library(account, client: client, root: root, outbox: nil)
+        library.policy = .all
+        await library.refresh()
+        await library.downloads?.value
+        XCTAssertTrue((3...5).contains(requests.count))
+        XCTAssertEqual(library.articles, [article])
+        XCTAssertNotNil(library.syncProblem)
+        down = false
+        requests = []
+        await library.refresh()
+        await library.downloads?.value
+        XCTAssertNil(library.syncProblem)
+        XCTAssertNil(library.downloadError)
+        XCTAssertEqual(requests.count, items.count)
+        XCTAssertEqual(library.articles.count, items.count + 1)
+        try await library.close()
+    }
+
+    @MainActor
     func testSyncOutagesKeepLibraryAndRecoverWithoutAlerts() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

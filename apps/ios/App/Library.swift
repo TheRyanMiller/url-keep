@@ -45,6 +45,7 @@ final class Library {
     private(set) var places = [String: ReadingPlace]()
     var downloading: Bool { downloads != nil }
     private var failedDownloads = Set<String>()
+    @ObservationIgnored private var serverFailures = 0
     private var downloadProblem: String?
     var downloadError: String? {
         downloadProblem ?? (failedDownloads.isEmpty ? nil : "Some items didn’t download.")
@@ -841,6 +842,7 @@ final class Library {
             downloadProblem = nil
         }
         guard syncProblem == nil, !disconnected, downloadProblem == nil, !closed else { return }
+        serverFailures = 0
         let limit = policy == .opened ? 0 : policy == .recent ? 20 : Int.max
         var unique = Set<String>()
         var priority = [Entry]()
@@ -878,6 +880,7 @@ final class Library {
         do {
             if entry.x != nil { _ = try await thread(entry) }
             else { _ = try await body(id, prefetch: true) }
+            if !Task.isCancelled { serverFailures = 0 }
         } catch KeepError.signIn {
             expired = true
         } catch KeepError.limited {
@@ -889,8 +892,17 @@ final class Library {
                 syncProblem = "Offline"
                 return
             }
-            failedDownloads.insert(id)
+            downloadFailed(error, id: id)
         }
+    }
+
+    // One broken item can wait for a manual retry. A series of failed requests usually
+    // means the server is down. Pause the queue until a successful sync in that case.
+    private func downloadFailed(_ error: Error, id: String) {
+        failedDownloads.insert(id)
+        guard (error as? KeepError) == .server || error is URLError else { return }
+        serverFailures += 1
+        if serverFailures >= 3 { syncProblem = "Sync unavailable" }
     }
 
     private func needsPhotos(_ entry: Entry) -> Bool {
@@ -914,13 +926,16 @@ final class Library {
     private func downloadAudio() async {
         for entry in entries where needsRecording(entry) {
             guard canDownload, let audio = entry.narration else { return }
-            do { _ = try await recording(entry, prefetch: true) }
+            do {
+                _ = try await recording(entry, prefetch: true)
+                if !Task.isCancelled { serverFailures = 0 }
+            }
             catch KeepError.signIn { expired = true; return }
             catch KeepError.limited { downloadProblem = KeepError.limited.localizedDescription; return }
             catch let error as URLError where error.networkUnavailableReason != nil { return }
             catch {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
-                failedDownloads.insert(audio.id)
+                downloadFailed(error, id: audio.id)
             }
         }
     }
