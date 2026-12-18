@@ -594,6 +594,27 @@ describe("SyncManager", () => {
     expect(remote.getManifest).not.toHaveBeenCalled();
   });
 
+  it("shows the saved list after a failed database open even if the server revision is unchanged", async () => {
+    await replaceOfflineManifest([item("Still here")], 3);
+    await closeOfflineDb();
+    const remote = client({ revisions: [3], pages: [] });
+    const changed = vi.fn();
+    const manager = new SyncManager(remote.api, undefined, false, undefined, false, changed);
+    // One rejected IDBOpenDBRequest, without deleting or altering the installed library.
+    const open = indexedDB.open.bind(indexedDB);
+    const first = vi.spyOn(indexedDB, "open").mockImplementationOnce(name => open(name, 1));
+    try {
+      await expect(manager.getLibrary()).rejects.toMatchObject({ name: "VersionError" });
+    } finally {
+      first.mockRestore();
+    }
+    await manager.syncOnce();
+    await manager.waitForHydrationForTests();
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect((await manager.getBookmarks())[0].title).toBe("Still here");
+    expect(remote.getManifest).not.toHaveBeenCalled();
+  });
+
   it("accepts more than fifty bookmarks across bounded manifest pages", async () => {
     const first = Array.from({ length: 100 }, (_, index) => item(`Item ${index}`, index + 1));
     const second = [item("Item 100", 101)];

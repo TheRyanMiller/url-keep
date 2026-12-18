@@ -1,6 +1,9 @@
 import "fake-indexeddb/auto";
+import { openDB } from "idb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { bindPrivateStorage, clearOfflineData, closeOfflineDb, getOfflineDb } from "./db";
+import {
+  bindPrivateStorage, clearOfflineData, closeOfflineDb, getOfflineArticle, getOfflineDb, getOfflineLibrary,
+} from "./db";
 
 async function deleteDatabase() {
   bindPrivateStorage("test");
@@ -33,6 +36,40 @@ describe("offline account storage", () => {
       "sync_meta",
       "x_threads",
     ]);
+  });
+
+  it.each([1, 2])("opens a version %i library offline and adds the edit queue in place", async version => {
+    const old = await openDB("url-keep:test", version, {
+      upgrade(db) {
+        db.createObjectStore("bookmarks", { keyPath: "id" });
+        db.createObjectStore("sync_meta", { keyPath: "key" });
+        db.createObjectStore("audio_settings", { keyPath: "key" });
+        db.createObjectStore("offline_audio", { keyPath: "narration_id" })
+          .createIndex("by-accessed", "last_accessed_at");
+        db.createObjectStore("article_meta", { keyPath: "bookmark_id" })
+          .createIndex("by-article", "id", { unique: true });
+        db.createObjectStore("article_bodies", { keyPath: "article_id" });
+        if (version === 2) db.createObjectStore("x_threads", { keyPath: "version" });
+      },
+    });
+    await old.put("bookmarks", { id: "save", title: "Saved title" });
+    await old.put("article_meta", { bookmark_id: "save", id: "copy", status: "complete" });
+    await old.put("article_bodies", { article_id: "copy", content_html: "<p>Downloaded</p>" });
+    await old.put("sync_meta", { key: "state", accepted_revision: 12 });
+    if (version === 2) await old.put("x_threads", { version: "thread" });
+    old.close();
+
+    const library = await getOfflineLibrary();
+    expect(library.items.map(item => item.title)).toEqual(["Saved title"]);
+    expect(library.ids.has("save")).toBe(true);
+    expect((await getOfflineArticle("save"))?.content_html).toBe("<p>Downloaded</p>");
+    expect(library.state?.accepted_revision).toBe(version === 1 ? undefined : 12);
+    expect(library.pending).toEqual([]);
+    const db = await getOfflineDb();
+    expect(await db.getAllKeys("x_threads")).toEqual(version === 1 ? [] : ["thread"]);
+    await db.add("outbox", { kind: "rename", id: "save", original: "Saved title", title: "Edited", queued: "2026-01-01" });
+    await closeOfflineDb();
+    expect((await getOfflineLibrary()).items[0].title).toBe("Edited");
   });
 
   it("clears private read-model rows and media caches but preserves audio settings", async () => {

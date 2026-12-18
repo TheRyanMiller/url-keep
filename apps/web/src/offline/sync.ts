@@ -36,6 +36,7 @@ export class SyncManager {
   private threadDownloads = new Map<string, Promise<Download<XThread>>>();
   private library?: Promise<LocalLibrary>;
   private snapshot?: LocalLibrary;
+  private libraryReadFailed = false;
   private channel?: BroadcastChannel;
 
   constructor(
@@ -68,7 +69,10 @@ export class SyncManager {
     this.library = updated && Promise.resolve(updated);
     this.snapshot = updated;
     if (!isPrivateStorageGenerationCurrent(this.generation)) return;
-    if (refreshView) this.onChange();
+    if (refreshView) {
+      this.libraryReadFailed = false;
+      this.onChange();
+    }
     if (notify) this.channel?.postMessage("changed");
   }
 
@@ -387,9 +391,17 @@ export class SyncManager {
       }));
       this.library = read;
       void read.then(snapshot => {
-        if (this.library === read) this.snapshot = snapshot;
+        if (this.library !== read) return;
+        this.snapshot = snapshot;
+        // A retry can recover the local list without installing a new server revision.
+        if (this.libraryReadFailed && isPrivateStorageGenerationCurrent(this.generation)) {
+          this.libraryReadFailed = false;
+          this.onChange();
+        }
       }, () => {
-        if (this.library === read) this.library = undefined;
+        if (this.library !== read) return;
+        this.library = undefined;
+        this.libraryReadFailed = true;
       });
     }
     return this.library;

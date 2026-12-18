@@ -195,22 +195,34 @@ export function isPrivateStorageGenerationCurrent(generation: number): boolean {
 
 export function getOfflineDb() {
   if (!scope) throw new Error("No active library");
-  return dbPromise ??= openPrivateDb(scope);
+  if (dbPromise) return dbPromise;
+  const opening = dbPromise = openPrivateDb(scope);
+  // A failed open must not make every retry reuse the same rejection.
+  void opening.catch(() => {
+    if (dbPromise === opening) dbPromise = null;
+  });
+  return opening;
 }
 
 function openPrivateDb(identity: string) {
   return openDB<OfflineDBSchema>("url-keep:" + identity, 3, {
-    upgrade(db) {
-      db.createObjectStore("outbox", { keyPath: "key", autoIncrement: true });
-      db.createObjectStore("x_threads", { keyPath: "version" });
-      db.createObjectStore("bookmarks", { keyPath: "id" });
-      db.createObjectStore("sync_meta", { keyPath: "key" });
-      db.createObjectStore("audio_settings", { keyPath: "key" });
-      const audio = db.createObjectStore("offline_audio", { keyPath: "narration_id" });
-      audio.createIndex("by-accessed", "last_accessed_at");
-      const meta = db.createObjectStore("article_meta", { keyPath: "bookmark_id" });
-      meta.createIndex("by-article", "id", { unique: true });
-      db.createObjectStore("article_bodies", { keyPath: "article_id" });
+    upgrade(db, previous, _next, tx) {
+      if (previous < 1) {
+        db.createObjectStore("bookmarks", { keyPath: "id" });
+        db.createObjectStore("sync_meta", { keyPath: "key" });
+        db.createObjectStore("audio_settings", { keyPath: "key" });
+        const audio = db.createObjectStore("offline_audio", { keyPath: "narration_id" });
+        audio.createIndex("by-accessed", "last_accessed_at");
+        const meta = db.createObjectStore("article_meta", { keyPath: "bookmark_id" });
+        meta.createIndex("by-article", "id", { unique: true });
+        db.createObjectStore("article_bodies", { keyPath: "article_id" });
+      }
+      if (previous < 2) {
+        db.createObjectStore("x_threads", { keyPath: "version" });
+        // Version 1 could omit X metadata even at the current server revision.
+        if (previous === 1) void tx.objectStore("sync_meta").delete("state");
+      }
+      if (previous < 3) db.createObjectStore("outbox", { keyPath: "key", autoIncrement: true });
     },
     blocking(_currentVersion, _blockedVersion, event) {
       (event.target as IDBDatabase | null)?.close();
