@@ -302,7 +302,7 @@ struct KeepClient {
     func request(_ path: String, method: String = "GET", token: String? = nil,
                  query: [URLQueryItem] = [],
                  json: [String: String]? = nil, jsonData: Data? = nil, html: String? = nil,
-                 base: String? = nil, approval: String? = nil,
+                 base: String? = nil, approval: String? = nil, updated: String? = nil,
                  allowMissing: Bool = false) async throws -> Data {
         try Task.checkCancellation()
         var url = origin.appending(path: "api").appending(path: path)
@@ -321,9 +321,10 @@ struct KeepClient {
             request.setValue(origin.absoluteString, forHTTPHeaderField: "Origin")
         }
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        request.setValue(updated, forHTTPHeaderField: "X-URL-Keep-Updated")
+        request.setValue(base, forHTTPHeaderField: "X-URL-Keep-Base")
         if let html {
             request.setValue("text/html; charset=utf-8", forHTTPHeaderField: "Content-Type")
-            request.setValue(base, forHTTPHeaderField: "X-URL-Keep-Base")
             request.setValue(approval, forHTTPHeaderField: "X-URL-Keep-Replace")
             request.httpBody = Data(html.utf8)
         } else if let body = try jsonData ?? json.map({ try JSONEncoder().encode($0) }) {

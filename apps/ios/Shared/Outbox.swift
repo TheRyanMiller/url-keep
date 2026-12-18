@@ -170,8 +170,11 @@ struct QueuedSave: Codable, Equatable, Identifiable {
     // The share sheet may still be sending it until then, so the app leaves it alone. Past that,
     // iOS has stopped the sheet and the app finishes what it left.
     var claimed: Date?
+    // The server accepted it. Keep the local page available until a fresh library arrives.
+    var sent: Bool?
 
     var page: SharedPage? { SharedPage(url, title: title, html: html) }
+    var ready: Bool { held == nil && sent != true && (claimed ?? .distantPast) <= .now }
 }
 
 // Saves wait here, in the folder the app and the Share extension share, until the app sends them.
@@ -269,13 +272,14 @@ struct Outbox {
     // Finishes this account's saves in order, each as it stood when it was shared. A page that
     // needs the user is held and skipped from then on, so it never blocks the ones behind it, and
     // one the share sheet is still sending is left to it. Returns how many arrived.
-    func deliver(as session: Session, client: KeepClient) async -> Int {
+    func deliver(as session: Session, client: KeepClient, before: Date = .distantFuture,
+                 keepUntilSync: Bool = false) async -> Int {
         var sent = 0
-        for var item in await items(for: session) where item.held == nil && (item.claimed ?? .distantPast) <= .now {
+        for var item in await items(for: session) where item.queued < before && item.ready {
             let known = item.bookmark
             do {
                 let result = try await client.retry(&item, token: session.token)
-                if settle(item, result) == nil { sent += 1 }
+                if settle(item, result, keepUntilSync: keepUntilSync) == nil { sent += 1 }
             } catch where Self.undecided(error) {
                 // Nothing was decided. Keep the bookmark this try found and stop until the next run.
                 if item.bookmark != known { update(item) }
@@ -293,6 +297,7 @@ struct Outbox {
             item.epoch = session.instance.epoch
             item.bookmark = nil
             item.base = nil
+            item.sent = nil
         }
         item.held = nil
         item.claimed = nil
@@ -319,7 +324,7 @@ struct Outbox {
     // Records the server's answer: an item that arrived is gone, one that needs the person is held.
     // Returns the item as it now stands, or nil once it arrived.
     @discardableResult
-    func settle(_ item: QueuedSave, _ result: SaveResult) -> QueuedSave? {
+    func settle(_ item: QueuedSave, _ result: SaveResult, keepUntilSync: Bool = false) -> QueuedSave? {
         // A page nobody looked at is not something to ask the person about. The saved copy
         // stands, and the app opens the page again itself where there may be more to it.
         if item.unseen == true {
@@ -332,7 +337,11 @@ struct Outbox {
         }
         switch result {
         case .captured, .unchanged, .link, .video, .queued, .preserved:
-            discard(item)
+            if keepUntilSync {
+                var receipt = item
+                receipt.sent = true
+                update(receipt)
+            } else { discard(item) }
             return nil
         case .stale, .review: return hold(item, .conflict)
         case .failedPending, .failedPreserved: return hold(item, .rejected)

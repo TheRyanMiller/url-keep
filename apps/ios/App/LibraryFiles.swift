@@ -1,6 +1,43 @@
 import Foundation
 import CryptoKit
 
+// Keep the server index intact until it confirms these changes. A missing title means delete.
+struct LibraryEdit: Codable, Identifiable, Equatable {
+    let id: UUID
+    let bookmark: String
+    let original: String
+    let article: String?
+    let title: String?
+    let date: Date
+
+    init(_ entry: Entry, title: String?) {
+        id = UUID()
+        bookmark = entry.id
+        original = entry.bookmark.title
+        article = entry.article?.id
+        self.title = title
+        date = .now
+    }
+
+    func apply(to entry: Entry) -> Entry? {
+        guard let title else { return nil }
+        var renamed = entry
+        renamed.bookmark.title = title
+        renamed.bookmark.title_source = "user"
+        renamed.bookmark.updated_at = date.ISO8601Format(.init(includingFractionalSeconds: true))
+        return renamed
+    }
+
+    static func applying(_ edits: [LibraryEdit], to saved: [Entry]) -> [Entry] {
+        guard !edits.isEmpty else { return saved }
+        let latest = Dictionary(edits.map { ($0.bookmark, $0) }, uniquingKeysWith: { _, last in last })
+        return saved.compactMap { entry in
+            guard let edit = latest[entry.id] else { return entry }
+            return edit.apply(to: entry)
+        }
+    }
+}
+
 struct ReadingPlace: Codable, Equatable {
     let block: Int
     let fraction: Double
@@ -35,10 +72,13 @@ actor LibraryFiles {
     private let manager = FileManager.default
     private var closed = false
     private var allowed = Set<String>()
+    private var previousArticles = [String: String]()
     private var pictures = Set<String>()
     private var threadExpiry = [String: Double]()
     private var threadTasks = [String: Task<Data, Error>]()
     private var generation = 0
+    private var edits = [LibraryEdit]()
+    private var editsUnreadable = false
     typealias AudioTransport = (URLRequest) async throws -> (URL, URLResponse)
     private let fetchAudio: AudioTransport
 
@@ -49,6 +89,9 @@ actor LibraryFiles {
 
     struct Local {
         let snapshot: LibrarySnapshot?
+        let edits: [LibraryEdit]
+        let editsUnreadable: Bool
+        let requested: Set<String>
         let articles: Set<String>
         let threads: Set<String>
         let xPlaces: [String: String]
@@ -67,16 +110,29 @@ actor LibraryFiles {
         var options = URLResourceValues()
         options.isExcludedFromBackup = true
         try folder.setResourceValues(options)
-        let snapshot = read(LibrarySnapshot.self, "index")
+        var snapshot = read(LibrarySnapshot.self, "index")
+        // A damaged queue must neither block access to downloaded articles nor get overwritten.
+        let pending = read([LibraryEdit].self, "edits")
+        editsUnreadable = pending == nil && manager.fileExists(atPath: directory.appending(path: "edits").path)
+        edits = pending ?? []
         let places = read([String: ReadingPlace].self, "places") ?? [:]
         let files = try contents()
+        if let previous = snapshot?.previousArticles {
+            let bodies = files["html"] ?? []
+            snapshot?.previousArticles = previous.filter { !bodies.contains($0.key) && bodies.contains($0.value.id) }
+        }
         if let snapshot { allow(snapshot) }
         try pruneThreads(files)
         let xPlaces = read([String: String].self, "x-places") ?? [:]
-        let photographed = (files["photos"] ?? []).filter {
-            manager.fileExists(atPath: directory.appending(path: $0 + ".photos/complete").path)
+        // New completion markers live beside the HTML. Only old photo directories need a stat.
+        var photographed = files["pictured"] ?? []
+        for id in (files["photos"] ?? []).subtracting(photographed) {
+            if manager.fileExists(atPath: directory.appending(path: id + ".photos/complete").path) {
+                photographed.insert(id)
+            }
         }
-        return Local(snapshot: snapshot, articles: files["html"] ?? [],
+        return Local(snapshot: snapshot, edits: edits, editsUnreadable: editsUnreadable, requested: files["request"] ?? [],
+                     articles: files["html"] ?? [],
                      threads: (files["xread"] ?? []).intersection(threadExpiry.keys), xPlaces: xPlaces,
                      recordings: files["mp3"] ?? [],
                      pendingAudio: files["narrating"] ?? [],
@@ -90,14 +146,17 @@ actor LibraryFiles {
 
     private func contents() throws -> [String: Set<String>] {
         var files = [String: Set<String>]()
-        for file in try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
-            files[file.pathExtension, default: []].insert(file.deletingPathExtension().lastPathComponent)
+        for name in try manager.contentsOfDirectory(atPath: directory.path) {
+            guard let dot = name.lastIndex(of: ".") else { continue }
+            files[String(name[name.index(after: dot)...]), default: []].insert(String(name[..<dot]))
         }
         return files
     }
 
     private func allow(_ snapshot: LibrarySnapshot) {
         allowed = Set(snapshot.entries.compactMap { $0.readable?.id })
+        previousArticles = snapshot.previousArticles?.mapValues(\.id) ?? [:]
+        allowed.formUnion(previousArticles.values)
         allowed.formUnion(snapshot.entries.compactMap { $0.narration?.id })
         pictures = Set(snapshot.entries.compactMap { $0.picture.map(Self.pictureName) })
         threadExpiry = [:]
@@ -120,12 +179,35 @@ actor LibraryFiles {
         try write(JSONEncoder().encode(snapshot), "index")
     }
 
+    // Serialize an edit with any acknowledgments already on their way back from the server.
+    func changeEdits(adding: [LibraryEdit] = [], removing: Set<UUID> = []) throws -> [LibraryEdit] {
+        guard !editsUnreadable else { throw KeepError.storage }
+        let next = edits.filter { !removing.contains($0.id) } + adding
+        try write(JSONEncoder().encode(next), "edits")
+        edits = next
+        return next
+    }
+
+    // One small marker per chosen save. A request survives a change of article or thread version.
+    func requestDownload(_ bookmark: String) throws {
+        guard UUID(uuidString: bookmark) != nil else { throw KeepError.changed }
+        try write(Data(), bookmark + ".request")
+    }
+
+    func downloaded(_ bookmark: String) {
+        guard !closed, UUID(uuidString: bookmark) != nil else { return }
+        try? manager.removeItem(at: directory.appending(path: bookmark + ".request"))
+    }
+
     func install(_ snapshot: LibrarySnapshot) throws {
         try saveIndex(snapshot)
         allow(snapshot)
         let files = try contents()
         try pruneThreads(files)
-        for (ext, names) in files where ["html", "mp3", "time", "photos", "narrating"].contains(ext) {
+        if let requests = files["request"] {
+            for id in requests.subtracting(snapshot.entries.map(\.id)) { downloaded(id) }
+        }
+        for (ext, names) in files where ["html", "mp3", "time", "photos", "pictured", "narrating"].contains(ext) {
             for name in names.subtracting(allowed) {
                 try manager.removeItem(at: directory.appending(path: name + "." + ext))
             }
@@ -191,6 +273,13 @@ actor LibraryFiles {
     func saveArticle(_ data: Data, id: String) throws {
         guard allowed.contains(id), UUID(uuidString: id) != nil else { throw CancellationError() }
         try write(data, id + ".html")
+        // A crash or failed write before this point must leave the last copy readable.
+        if let old = previousArticles.removeValue(forKey: id), UUID(uuidString: old) != nil, old != id {
+            allowed.remove(old)
+            for ext in ["html", "photos", "pictured"] {
+                try? manager.removeItem(at: directory.appending(path: old + "." + ext))
+            }
+        }
     }
 
     func photo(_ url: URL, article: String) -> Data? {
@@ -208,14 +297,12 @@ actor LibraryFiles {
 
     func finishPhotos(_ article: String) throws {
         guard !closed, allowed.contains(article), UUID(uuidString: article) != nil else { throw CancellationError() }
-        let folder = directory.appending(path: article + ".photos", directoryHint: .isDirectory)
-        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
-        try Data().write(to: folder.appending(path: "complete"))
+        try write(Data(), article + ".pictured")
     }
 
     // Photos are named by their address, inside the folder of the article that shows them.
     private func photoFile(_ url: URL, article: String) -> URL {
-        let name = SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+        let name = Self.digest(url, bytes: 32)
         return directory.appending(path: article + ".photos/" + name)
     }
 
@@ -234,7 +321,18 @@ actor LibraryFiles {
     }
 
     static func pictureName(_ url: URL) -> String {
-        SHA256.hash(data: Data(url.absoluteString.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+        digest(url, bytes: 16)
+    }
+
+    private static let hex = Array("0123456789abcdef".utf8)
+    private static func digest(_ url: URL, bytes: Int) -> String {
+        var result = [UInt8]()
+        result.reserveCapacity(bytes * 2)
+        for byte in SHA256.hash(data: Data(url.absoluteString.utf8)).prefix(bytes) {
+            result.append(hex[Int(byte >> 4)])
+            result.append(hex[Int(byte & 15)])
+        }
+        return String(decoding: result, as: UTF8.self)
     }
 
     func time(_ id: String) -> Double { read(Double.self, id + ".time") ?? 0 }
@@ -288,8 +386,10 @@ actor LibraryFiles {
     func clearDownloads() throws {
         guard !closed else { return }
         stopThreads()
+        allowed.subtract(previousArticles.values)
+        previousArticles.removeAll()
         for file in try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            where ["html", "mp3", "photos", "xread", "narrating", "picture"].contains(file.pathExtension) {
+            where ["html", "mp3", "photos", "pictured", "xread", "narrating", "picture", "request"].contains(file.pathExtension) {
             try manager.removeItem(at: file)
         }
     }

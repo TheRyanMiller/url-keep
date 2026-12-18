@@ -86,11 +86,22 @@ struct Entry: Codable, Identifiable {
 }
 
 struct LibrarySnapshot: Codable {
+    struct FirstPage: Codable {
+        let revision: Int
+        let cursor: String
+    }
     var revision: Int?
     var entries: [Entry]
     let capabilities: Instance.Capabilities
     // Older indices predate recording durations. A server can still legitimately omit one.
     var format: Int? = 1
+    // Keep refreshing previously downloaded saves even outside the automatic download window.
+    var replacements: Set<String>?
+    // Current article ID to the last readable version of this same bookmark.
+    var previousArticles: [String: Entry.Article]?
+    // The last verified snapshot, when a local edit has been acknowledged since then.
+    var baseRevision: Int?
+    var firstPage: FirstPage?
 }
 
 struct LibraryAPI {
@@ -102,22 +113,67 @@ struct LibraryAPI {
         self.client = client ?? KeepClient(origin: session.origin, captureBytes: session.instance.limits.capture_bytes)
     }
 
-    private func revision() async throws -> Int {
-        struct Response: Decodable { let revision: Int }
-        let data = try await client.request("sync/revision", token: session.token)
-        return try JSONDecoder().decode(Response.self, from: data).revision
+    private struct Revision: Decodable {
+        struct Changes: Decodable {
+            let since: Int
+            let items: [Entry]
+            let removed: [String]
+        }
+        let revision: Int
+        let changes: Changes?
+    }
+
+    private func revision(since: Int? = nil) async throws -> Revision {
+        let query = since.map { [URLQueryItem(name: "since", value: String($0))] } ?? []
+        let data = try await client.request("sync/revision", token: session.token, query: query)
+        return try JSONDecoder().decode(Revision.self, from: data)
+    }
+
+    private func valid(_ entry: Entry) -> Bool {
+        UUID(uuidString: entry.id) != nil && SharedPage(entry.bookmark.url) != nil &&
+        (entry.bookmark.x.map { $0.valid && entry.bookmark.url.xAddress != nil && entry.readable == nil } ?? true) &&
+        (entry.article.map { UUID(uuidString: $0.id) != nil } ?? true) &&
+        (entry.narration.map { UUID(uuidString: $0.id) != nil && $0.article_id == entry.readable?.id } ?? true)
+    }
+
+    private func merge(_ changes: Revision.Changes, into existing: [Entry]) -> [Entry]? {
+        let ids = changes.removed + changes.items.map(\.id)
+        let touched = Set(ids)
+        guard (1...100).contains(ids.count), ids.count == touched.count,
+              changes.removed.allSatisfy({ UUID(uuidString: $0) != nil }),
+              changes.items.allSatisfy(valid) else { return nil }
+        var updated = existing.filter { !touched.contains($0.id) }
+        updated.append(contentsOf: changes.items)
+        let articles = updated.compactMap { $0.article?.id }
+        guard Set(articles).count == articles.count else { return nil }
+        updated.sort { first, second in
+            let a = first.bookmark.created_at, b = second.bookmark.created_at
+            return a == b ? first.id > second.id : a > b
+        }
+        return updated
     }
 
     // A cursor belongs to one pass. Never install a mixture of different revisions.
-    func sync(after previous: LibrarySnapshot?) async throws -> LibrarySnapshot? {
+    func sync(after previous: LibrarySnapshot?,
+              showFirstPage: ((LibrarySnapshot) async throws -> Void)? = nil) async throws -> LibrarySnapshot? {
         let info = try await client.discover()
         guard info.id == session.instance.id, info.epoch == session.instance.epoch,
               !info.setup_required else { throw KeepError.signIn }
-        var start = try await revision()
+        let since = info.capabilities == previous?.capabilities ? previous?.revision ?? previous?.baseRevision : nil
+        let response = try await revision(since: since)
+        var start = response.revision
         if start == previous?.revision && info.capabilities == previous?.capabilities { return nil }
+        if let previous, let changes = response.changes, changes.since == since, start > changes.since,
+           let entries = merge(changes, into: previous.entries) {
+            return LibrarySnapshot(revision: start, entries: entries, capabilities: info.capabilities)
+        }
+        // An older server, a long absence or a change affecting the whole library.
         for _ in 0..<3 {
-            let entries = try await manifest()
-            let end = try await revision()
+            let resume = previous?.firstPage?.revision == start && previous?.capabilities == info.capabilities
+                ? previous : nil
+            let entries = try await manifest(at: start, resuming: resume, capabilities: info.capabilities,
+                                             showFirstPage: previous == nil ? showFirstPage : nil)
+            let end = try await revision().revision
             if start == end {
                 return LibrarySnapshot(revision: end, entries: entries, capabilities: info.capabilities)
             }
@@ -126,29 +182,35 @@ struct LibraryAPI {
         throw KeepError.changed
     }
 
-    private func manifest() async throws -> [Entry] {
-        struct Page: Decodable { let items: [Entry]; let next_cursor: String? }
-        var entries = [Entry]()
-        var ids = Set<String>()
+    private func manifest(at revision: Int, resuming: LibrarySnapshot?, capabilities: Instance.Capabilities,
+                          showFirstPage: ((LibrarySnapshot) async throws -> Void)?) async throws -> [Entry] {
+        struct Page: Decodable { let items: [Entry]; let next_cursor: String?; let revision: Int? }
+        var entries = resuming?.entries ?? []
+        var ids = Set(entries.map(\.id))
         var cursors = Set<String>()
-        var query = [URLQueryItem]()
+        var cursor = resuming?.firstPage?.cursor
+        var batch = cursor != nil
         while true {
+            var query = cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? []
+            if batch { query.append(URLQueryItem(name: "batch", value: "1")) }
             let data = try await client.request("sync/manifest", token: session.token, query: query)
             let page = try JSONDecoder().decode(Page.self, from: data)
-            guard page.items.count <= 100 else { throw KeepError.incompatible }
+            guard page.items.count <= (batch ? 500 : 100) else { throw KeepError.incompatible }
             for entry in page.items {
-                guard UUID(uuidString: entry.id) != nil, SharedPage(entry.bookmark.url) != nil,
-                      entry.bookmark.x.map({ $0.valid && entry.bookmark.url.xAddress != nil && entry.readable == nil }) ?? true,
-                      entry.article.map({ UUID(uuidString: $0.id) != nil }) ?? true,
-                      entry.narration.map({ UUID(uuidString: $0.id) != nil && $0.article_id == entry.readable?.id }) ?? true
-                else { throw KeepError.incompatible }
+                guard valid(entry) else { throw KeepError.incompatible }
                 if ids.insert(entry.id).inserted { entries.append(entry) }
             }
-            guard let cursor = page.next_cursor else { return entries }
-            guard !page.items.isEmpty, cursors.count < 250, cursors.insert(cursor).inserted else {
+            guard let next = page.next_cursor else { return entries }
+            guard !next.isEmpty, !page.items.isEmpty, cursors.count < 250,
+                  cursor != next, cursors.insert(next).inserted else {
                 throw KeepError.incompatible
             }
-            query = [URLQueryItem(name: "cursor", value: cursor)]
+            batch = page.revision != nil
+            if cursor == nil, page.revision == revision, let showFirstPage {
+                let first = LibrarySnapshot.FirstPage(revision: revision, cursor: next)
+                try await showFirstPage(.init(revision: nil, entries: entries, capabilities: capabilities, firstPage: first))
+            }
+            cursor = next
         }
     }
 
@@ -158,14 +220,18 @@ struct LibraryAPI {
         return data
     }
 
-    func rename(_ entry: Entry, to title: String) async throws {
-        _ = try await client.request("bookmarks/\(entry.id)", method: "PATCH", token: session.token,
-                                     json: ["title": title])
+    @discardableResult
+    func rename(_ entry: Entry, to title: String) async throws -> String? {
+        struct Response: Decodable { let item: Entry }
+        let data = try await client.request("bookmarks/\(entry.id)", method: "PATCH", token: session.token,
+                                           json: ["title": title], updated: entry.bookmark.updated_at)
+        return try? JSONDecoder().decode(Response.self, from: data).item.bookmark.updated_at
     }
 
     func remove(_ entry: Entry) async throws {
         // Already deleted elsewhere counts as deleted.
         _ = try await client.request("bookmarks/\(entry.id)", method: "DELETE", token: session.token,
+                                     base: entry.article?.id ?? "none", updated: entry.bookmark.updated_at,
                                      allowMissing: true)
     }
 

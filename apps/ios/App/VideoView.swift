@@ -57,8 +57,10 @@ struct VideoView: View {
                     .accessibilityLabel("Open original")
             }
         }
-        .task {
+        .task(id: library.disconnected) {
+            guard !library.disconnected else { return }
             if library.player.playing { library.player.toggle() }
+            failed = false
             start = resume
         }
     }
@@ -66,7 +68,9 @@ struct VideoView: View {
     private var resume: Int { point.watched ? 0 : point.position > 0 ? point.position : video.start }
 
     @ViewBuilder private var player: some View {
-        if failed {
+        if library.disconnected {
+            Label("Connect to play this video", systemImage: "wifi.slash").foregroundStyle(.white)
+        } else if failed {
             Link("Open original ↗", destination: entry.bookmark.url).foregroundStyle(.white)
         } else if let start {
             if video.provider == "file" {

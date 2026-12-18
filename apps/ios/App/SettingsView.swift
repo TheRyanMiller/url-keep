@@ -112,7 +112,7 @@ struct SettingsView: View {
             Button("Sign out", role: .destructive) { signOut() }
         } message: {
             let unsent = library.waiting == 0 ? "" :
-                "\(library.waiting) unsent \(library.waiting == 1 ? "page" : "pages") will be deleted. "
+                "\(library.waiting) unsent \(library.waiting == 1 ? "change" : "changes") will be deleted. "
             Text(unsent + "Downloads and reading positions will be removed. Your server keeps your saves.")
         }
         .confirmationDialog("Remove all downloads?", isPresented: $clearing, titleVisibility: .visible) {
@@ -446,13 +446,11 @@ struct EditView: View {
         defer { saving = false }
         do {
             if let entry {
-                try await library.api.rename(entry, to: clean)
+                try await library.edit([entry], title: clean)
             } else if let page {
-                let result = try await library.api.client.save(page, token: library.api.session.token)
-                library.notice = page.url.xAddress != nil ? "Saved to X" : result.message
+                try library.add(page)
             }
             dismiss()
-            await library.refresh()
         } catch KeepError.signIn { library.report(KeepError.signIn) }
         catch { problem = error.localizedDescription }
     }

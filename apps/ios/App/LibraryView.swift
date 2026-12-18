@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 private enum Shelf: String, CaseIterable {
-    case all, reading, videos, x
+    case all, reading, videos, x, downloaded
 
     // The marks the web library uses for the same tabs.
     var symbol: String? {
@@ -10,6 +10,7 @@ private enum Shelf: String, CaseIterable {
         case .all, .x: nil
         case .reading: "book"
         case .videos: "play.square"
+        case .downloaded: "checkmark.icloud"
         }
     }
 }
@@ -33,6 +34,12 @@ struct LibraryView: View {
     @State private var shelf = Shelf.all
     @State private var videoFilter = "All videos"
     @State private var query = ""
+    private struct Search: Equatable {
+        let text: String
+        let version: Int
+    }
+    @State private var results: LibraryRows?
+    @State private var visibleCount = 120
     @State private var searching = false
     @State private var sheet: LibrarySheet?
     @State private var deleting: Entry?
@@ -59,8 +66,9 @@ struct LibraryView: View {
                         } else if entry.x != nil {
                             XReaderView(library: library, entry: entry) { menu(entry) }
                         } else {
-                            ReaderView(library: library, entry: entry) { menu(entry) }
-                                .id(entry.readable?.id)
+                            let copy = library.readingCopy(entry)
+                            ReaderView(library: library, entry: copy, previous: copy.readable?.id != entry.readable?.id) { menu(entry) }
+                                .id(copy.readable?.id)
                         }
                     } else {
                         ContentUnavailableView("No longer saved", systemImage: "bookmark.slash")
@@ -113,7 +121,7 @@ struct LibraryView: View {
                      "“\(entry.title)” and its downloaded copy will be removed.")
             }
             else if entry.video { Text("“\(entry.title)” and its downloads will be removed.") }
-            else { Text("“\(entry.title)” and its saved copy, audio, and public link will be removed.") }
+            else { Text("“\(entry.title)” will be removed here. Its saved copy, audio and public link are removed from the server when this device syncs.") }
         }
         .confirmationDialog("Publish reader copy?", isPresented: .init(
             get: { confirmingShare != nil }, set: { if !$0 { confirmingShare = nil } }
@@ -134,23 +142,24 @@ struct LibraryView: View {
 
     private func remove(_ entries: [Entry]) {
         Task {
-            do {
-                for entry in entries { try await library.api.remove(entry) }
-            } catch { library.report(error) }
-            await library.refresh()
+            do { try await library.edit(entries, title: nil) }
+            catch { library.report(error) }
             if let last = path.last, !library.entries.contains(where: { $0.id == last }) { path.removeLast() }
         }
     }
 
     private var content: some View {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = Entry.grouped(library.entries, search: search)
-        let xCount = matches.lazy.filter { $0.x != nil }.count
-        let videos = matches.lazy.filter(\.video).count
+        let rows = search.isEmpty ? library.rows : results ?? library.rows
+        let matches = rows.items
+        let xCount = rows.xCount
+        let videos = rows.videos
         let shown = shelf == .all ? matches : matches.filter { entry in
+            if shelf == .downloaded { return library.downloaded(entry) }
             if shelf == .reading { return !entry.video && entry.x == nil }
             if shelf == .x { return entry.x != nil }
             guard entry.video else { return false }
+            if videoFilter == "All videos" { return true }
             let point = library.videos.point(entry.id)
             switch videoFilter {
             case "Unwatched": return !point.watched
@@ -193,11 +202,15 @@ struct LibraryView: View {
                 .padding(.horizontal, Keep.margin).padding(.vertical, 4)
             }
             HStack(spacing: 6) {
-                chip(.all, matches.count)
-                chip(.reading, matches.count - videos - xCount)
-                chip(.videos, videos)
-                chip(.x, xCount)
+                ViewThatFits(in: .horizontal) {
+                    tabs(total: matches.count, videos: videos, x: xCount)
+                    tabs(total: matches.count, videos: videos, x: xCount, compact: true)
+                    ScrollView(.horizontal) {
+                        tabs(total: matches.count, videos: videos, x: xCount, compact: true)
+                    }.scrollIndicators(.hidden).fixedSize(horizontal: false, vertical: true)
+                }
                 Spacer(minLength: 0)
+                chip(.downloaded, nil)
                 if shelf == .videos {
                     Menu {
                         Picker("Show", selection: $videoFilter) {
@@ -206,7 +219,7 @@ struct LibraryView: View {
                     } label: {
                         icon(videoFilter == "All videos" ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
                     }.tint(colors.ink).accessibilityLabel("Filter videos, " + videoFilter)
-                } else if library.refreshing { ProgressView().controlSize(.small).tint(colors.faint) }
+                }
             }
             .padding(.leading, Keep.margin).padding(.trailing, shelf == .videos ? 9 : Keep.margin)
             if shelf == .videos && videoFilter != "All videos" {
@@ -222,13 +235,15 @@ struct LibraryView: View {
                 HStack {
                     Label("\(problem) · \(library.articles.count + library.threads.count) downloaded", systemImage: "exclamationmark.circle")
                     if library.waiting > 0 {
-                        Button("\(library.waiting) to send") { sheet = .waiting }.underline()
+                        Button("\(library.waiting) pending") { sheet = .waiting }.underline()
                     }
                     Spacer()
                     Button("Retry") { Task { await library.refresh(retryDownloads: true) } }.underline()
                 }.tint(colors.ink).banner(style, colors)
             } else if let notice = library.notice {
                 Text(notice).frame(maxWidth: .infinity).banner(style, colors)
+            } else if library.snapshot?.firstPage != nil, library.refreshing {
+                Text("Loading older saves…").frame(maxWidth: .infinity).banner(style, colors)
             } else if library.waiting > 0 {
                 // A page held for a decision is marked, since it won't send on its own.
                 Button { sheet = .waiting } label: {
@@ -247,7 +262,8 @@ struct LibraryView: View {
             } else if shown.isEmpty {
                 empty(search)
             } else {
-                List(Line.grouped(shown)) { line in
+                let end = visibleCount < shown.count ? shown[visibleCount - 1].id : nil
+                List(Line.grouped(Array(shown.prefix(visibleCount)))) { line in
                     switch line {
                     case .group(let index, let title):
                         Text(title).groupLabel(style, colors)
@@ -264,7 +280,7 @@ struct LibraryView: View {
                         }
                         .buttonStyle(.plain)
                         .contextMenu { menu(entry) }
-                        .task { await library.warm(entry) }
+                        .onAppear { if entry.id == end { visibleCount += 120 } }
                         .listRowBackground(colors.page).listRowSeparator(.hidden)
                         .listRowInsets(EdgeInsets(top: 0, leading: Keep.margin, bottom: 0, trailing: 0))
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -279,15 +295,38 @@ struct LibraryView: View {
                 .id(shelf)
             }
         }
+        .onChange(of: shelf) { visibleCount = 120 }
+        .onChange(of: videoFilter) { visibleCount = 120 }
+        .task(id: Search(text: search, version: library.listVersion)) {
+            guard !search.isEmpty else {
+                if results != nil { visibleCount = 120; results = nil }
+                return
+            }
+            let entries = library.entries
+            let work = Task.detached(priority: .userInitiated) { LibraryRows(entries, search: search) }
+            let next = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            guard !Task.isCancelled else { return }
+            visibleCount = 120
+            results = next
+        }
     }
 
     private func icon(_ name: String) -> some View { BarIcon(name) }
 
+    private func tabs(total: Int, videos: Int, x: Int, compact: Bool = false) -> some View {
+        HStack(spacing: compact ? 1 : 6) {
+            chip(.all, total, compact: compact)
+            chip(.reading, total - videos - x, compact: compact)
+            chip(.videos, videos, compact: compact)
+            chip(.x, x, compact: compact)
+        }.fixedSize()
+    }
+
     // A filter is chosen by turning it over: ink behind, the page's colour on top.
-    private func chip(_ tab: Shelf, _ count: Int) -> some View {
+    private func chip(_ tab: Shelf, _ count: Int?, compact: Bool = false) -> some View {
         let chosen = tab == shelf
         return Button { shelf = tab } label: {
-            HStack(spacing: 7) {
+            HStack(spacing: compact ? 4 : 7) {
                 if tab == .x {
                     XMark().frame(width: 13, height: 13)
                 } else if let symbol = tab.symbol {
@@ -295,17 +334,19 @@ struct LibraryView: View {
                 } else {
                     Text("All")
                 }
-                Text("\(count)").fontWeight(.regular).monospacedDigit()
-                    .foregroundStyle(chosen ? colors.page : colors.faint)
+                if let count {
+                    Text("\(count)").fontWeight(.regular).monospacedDigit()
+                        .foregroundStyle(chosen ? colors.page : colors.faint)
+                }
             }
             .font(Keep.control(style, weight: chosen ? .semibold : .medium)).lineLimit(1)
-            .padding(.horizontal, 13).frame(minHeight: 32)
+            .padding(.horizontal, compact ? 7 : 13).frame(minWidth: 44, minHeight: 32)
             .foregroundStyle(chosen ? colors.page : colors.muted)
             .background(chosen ? colors.ink : .clear, in: RoundedRectangle(cornerRadius: style.radius * 1.4))
             .frame(minHeight: 46).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(tab == .x ? "X posts, threads and articles" : tab.rawValue), \(count)")
+        .accessibilityLabel((tab == .x ? "X posts, threads and articles" : tab.rawValue) + (count.map { ", \($0)" } ?? ""))
         .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 
@@ -319,6 +360,9 @@ struct LibraryView: View {
             ContentUnavailableView("No matching videos", systemImage: "play.rectangle")
         } else if !search.isEmpty {
             ContentUnavailableView.search(text: search)
+        } else if shelf == .downloaded {
+            ContentUnavailableView("No downloads yet", systemImage: "checkmark.icloud",
+                                   description: Text("Open an article online or hold a save and choose Download."))
         } else if shelf == .x {
             ContentUnavailableView {
                 VStack(spacing: 18) {
@@ -353,7 +397,7 @@ struct LibraryView: View {
         }
         if let link = library.api.readerLink(entry) {
             ShareLink(item: link) { Label("Share reader view", systemImage: "square.and.arrow.up") }
-        } else if library.capabilities.public_sharing && entry.readable != nil {
+        } else if library.capabilities.public_sharing && entry.readable != nil && library.previousArticle(entry) == nil {
             Button("Publish reader copy", systemImage: "square.and.arrow.up") { confirmingShare = entry }
                 .disabled(publishing != nil)
         }
@@ -374,19 +418,14 @@ struct LibraryView: View {
                 Task { _ = await library.mutate { try await library.api.retry(entry) } }
             }
         }
-        if let id = entry.x?.copyID, !library.threads.contains(id) {
-            Button("Download", systemImage: "arrow.down.circle") {
+        if entry.downloadID != nil, !library.downloaded(entry) {
+            let waiting = library.requested.contains(entry.id) && library.offline
+            Button(waiting ? "Download queued" : library.offline ? "Download when online" : "Download",
+                   systemImage: waiting ? "clock" : "arrow.down.circle") {
                 Task {
-                    do { _ = try await library.thread(entry) } catch { library.report(error) }
+                    do { try await library.requestDownload(entry) } catch { library.report(error) }
                 }
-            }
-        }
-        if let id = entry.readable?.id, !library.articles.contains(id) {
-            Button("Download", systemImage: "arrow.down.circle") {
-                Task {
-                    do { _ = try await library.body(id) } catch { library.report(error) }
-                }
-            }
+            }.disabled(waiting)
         }
         Button(entry.saves(in: library.entries).count > 1 ? "Manage saves" : "Delete",
                systemImage: "trash", role: .destructive) { deleting = entry }
@@ -623,7 +662,7 @@ struct LibraryRow: View {
                     facts.words.append(fraction == 1 ? "Read" : fraction > 0 ? "\(minutes) min left" : "\(minutes) min")
                     if fraction < 1 { facts.progress = fraction }
                 }
-                if !library.articles.contains(article.id) { facts.marks.append(("cloud", "Not downloaded")) }
+                if !library.downloaded(entry) { facts.marks.append(("cloud", "Not downloaded")) }
                 if let audio = entry.narration, library.recordings.contains(audio.id) {
                     facts.marks.append(("headphones", "Audio downloaded"))
                 }
@@ -668,6 +707,9 @@ struct LibraryRow: View {
             }
         }
         .accessibilityElement(children: .combine)
+        .task(id: entry.readable.flatMap { library.articles.contains($0.id) ? $0.id : nil }) {
+            if entry.readable != nil, library.downloaded(entry) { await library.warm(entry) }
+        }
     }
 
     private func source(_ facts: Facts) -> some View {

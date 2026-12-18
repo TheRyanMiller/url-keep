@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import Network
 import Observation
 import UIKit
 import WebKit
@@ -16,7 +17,12 @@ final class Library {
     let files: LibraryFiles
     let player = Narration()
     let videos: VideoLibrary
-    private(set) var snapshot: LibrarySnapshot?
+    private(set) var snapshot: LibrarySnapshot? {
+        didSet { showEdits() }
+    }
+    private(set) var edits = [LibraryEdit]() {
+        didSet { showEdits() }
+    }
     private var loaded = false
     var refreshing: Bool { syncTask != nil }
     private var syncTask: Task<Void, Never>?
@@ -25,11 +31,15 @@ final class Library {
     private(set) var articles = Set<String>()
     private(set) var threads = Set<String>()
     private(set) var xPlaces = [String: String]()
-    private var updatedThreads = Set<String>()
+    private var replacements = Set<String>()
+    private(set) var requested = Set<String>()
     private(set) var recordings = Set<String>()
     private(set) var pendingAudio = Set<String>()
     private var preparingAudio = Set<String>()
     private var audioTasks = [String: Task<URL, Error>]()
+    @ObservationIgnored private var bodyTasks = [String: Task<Data, Error>]()
+    @ObservationIgnored private var photoTasks = [URL: Task<Data, Error>]()
+    @ObservationIgnored private var downloadGeneration = 0
     private(set) var photographed = Set<String>()
     private(set) var places = [String: ReadingPlace]()
     var downloading: Bool { downloads != nil }
@@ -42,7 +52,7 @@ final class Library {
     var issue: String?
     // This account's saves that haven't reached the server, including any held for a decision.
     private(set) var unsent = [QueuedSave]()
-    var waiting: Int { unsent.count }
+    var waiting: Int { unsent.count + edits.count }
     let outbox: Outbox?
     // A photo's response, then its bytes as they arrive.
     typealias PhotoTransport = (URLRequest) async throws -> (URLSession.AsyncBytes, URLResponse)
@@ -50,6 +60,7 @@ final class Library {
     private let fetch: PhotoTransport
     // Parsed copies of recently read or listed articles, so they open complete.
     @ObservationIgnored private var layouts = [String: [ArticleBlock]]()
+    @ObservationIgnored private var parsing = [String: Task<[ArticleBlock], Error>]()
     @ObservationIgnored private var layoutOrder = [String]()
     var policy: DownloadPolicy {
         didSet {
@@ -85,7 +96,9 @@ final class Library {
     private var shareChanges = 0
     private(set) var downloads: Task<Void, Never>?
 
-    var entries: [Entry] { snapshot?.entries ?? [] }
+    private(set) var entries = [Entry]()
+    private(set) var rows = LibraryRows([])
+    private(set) var listVersion = 0
     var capabilities: Instance.Capabilities { snapshot?.capabilities ?? api.session.instance.capabilities }
 
     init(_ session: Session, client: KeepClient? = nil, root: URL = LibraryFiles.root, outbox: Outbox? = .shared,
@@ -93,12 +106,34 @@ final class Library {
         api = LibraryAPI(session, client: client)
         files = LibraryFiles(id: session.libraryID, root: root, audio: audio)
         videos = VideoLibrary(api: api, root: root)
-        self.outbox = outbox
+        self.outbox = outbox ?? Outbox(folder: root.appending(path: session.libraryID.uuidString + "/outbox"))
         fetch = photos ?? { try await Library.photoSession.bytes(for: $0) }
         policy = DownloadPolicy(rawValue: UserDefaults.standard.string(forKey: "downloads") ?? "") ?? .recent
+        pictures.countLimit = 80
     }
 
     func activate() async {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+            Task { @MainActor in
+                guard let self, let monitor, self.monitor === monitor else { return }
+                if path.status == .satisfied {
+                    guard self.disconnected else { return }
+                    self.disconnected = false
+                    self.unloaded.removeAll()
+                    await self.refresh(retryDownloads: true)
+                } else if path.status == .unsatisfied {
+                    self.disconnected = true
+                    self.syncProblem = "Offline"
+                }
+            }
+        }
+        self.monitor = monitor
+        monitor.start(queue: .main)
+        defer {
+            monitor.cancel()
+            if self.monitor === monitor { self.monitor = nil }
+        }
         unloaded.removeAll()
         await refresh(retryDownloads: true)
         while !Task.isCancelled && !closed && !expired {
@@ -106,11 +141,16 @@ final class Library {
                 entry.pending || (entry.video && entry.bookmark.site_name == nil &&
                     entry.bookmark.video?.provider != "file" && (entry.savedDate?.timeIntervalSinceNow ?? -60) > -60)
             }
-            do { try await Task.sleep(for: .seconds(pending && syncProblem == nil ? 5 : 45)) }
+            let delay = pending && syncProblem == nil ? 5 : waiting > 0 && !disconnected ? 15 : 45
+            do { try await Task.sleep(for: .seconds(delay)) }
             catch { break }
             await refresh()
         }
     }
+
+    @ObservationIgnored private var monitor: NWPathMonitor?
+    private(set) var disconnected = false
+    var offline: Bool { disconnected || syncProblem == "Offline" }
 
     func refresh(retryDownloads: Bool = false) async {
         guard !closed, !expired else { return }
@@ -136,7 +176,11 @@ final class Library {
             do {
                 let local = try await files.open()
                 guard !closed else { return }
+                edits = local.edits
+                if local.editsUnreadable { issue = "Couldn’t read pending changes. Your downloads are still available." }
+                requested = local.requested
                 snapshot = local.snapshot
+                replacements = local.snapshot?.replacements ?? []
                 videos.open()
                 articles = local.articles
                 threads = local.threads
@@ -155,34 +199,61 @@ final class Library {
         repeat {
             again = false
             await checkOutbox()
+            guard !closed else { return }
+            if disconnected { syncProblem = "Offline"; return }
             do {
                 let before = shareChanges
                 // A library kept before recordings carried their length is fetched whole once more.
                 let dated = snapshot?.format == nil && snapshot?.entries.contains {
                     $0.narration != nil && $0.narration?.duration_ms == nil
                 } == true
-                let next = try await api.sync(after: dated ? nil : snapshot)
+                let next = try await api.sync(after: dated ? nil : snapshot) { [self] first in
+                    // Only a new login needs an early page. Keep a complete library intact on refresh.
+                    guard snapshot == nil, !closed else { return }
+                    try await files.install(first)
+                    guard !closed else { return }
+                    snapshot = first
+                    syncProblem = nil
+                    download(retry: false)
+                }
                 guard !closed else { return }
-                if let next {
+                if var next {
                     guard before == shareChanges else { continue }
+                    let saved = Set(entries.compactMap { entry in
+                        entry.downloadID.map { articles.contains($0) || threads.contains($0) || replacements.contains($0) } == true
+                            ? entry.id : nil
+                    })
+                    let changed = Set(next.entries.compactMap { saved.contains($0.id) ? $0.downloadID : nil })
+                        .subtracting(articles).subtracting(threads)
+                    next.replacements = changed.isEmpty ? nil : changed
+                    if !changed.isEmpty {
+                        let old = Dictionary(uniqueKeysWithValues: entries.compactMap { entry -> (String, Entry.Article)? in
+                            guard let article = entry.readable else { return nil }
+                            if articles.contains(article.id) { return (entry.id, article) }
+                            return previousArticle(entry).map { (entry.id, $0) }
+                        })
+                        var previous = [String: Entry.Article]()
+                        for entry in next.entries {
+                            if let id = entry.readable?.id, changed.contains(id) { previous[id] = old[entry.id] }
+                        }
+                        if !previous.isEmpty { next.previousArticles = previous }
+                    }
                     try await files.install(next)
                     guard !closed else { return }
                     guard before == shareChanges else { continue }
                     // Refresh copies already kept, including ones outside the latest 20.
-                    let saved = Set(entries.compactMap { entry in
-                        entry.x?.copyID.map { threads.contains($0) || updatedThreads.contains($0) } == true ? entry.id : nil
-                    })
                     let versions = Set(next.entries.compactMap { $0.x?.copyID })
                     threads.formIntersection(versions)
-                    updatedThreads = Set(next.entries.filter { saved.contains($0.id) }.compactMap { $0.x?.copyID })
-                        .subtracting(threads)
+                    replacements = changed
+                    if !requested.isEmpty { requested.formIntersection(next.entries.map(\.id)) }
                     let xIDs = Set(next.entries.filter { $0.x != nil }.map(\.id))
                     if !xPlaces.keys.allSatisfy(xIDs.contains) {
                         xPlaces = xPlaces.filter { xIDs.contains($0.key) }
                         try? await files.saveXPlaces(xPlaces)
                     }
                     snapshot = next
-                    let readable = Set(next.entries.compactMap { $0.readable?.id })
+                    var readable = Set(next.entries.compactMap { $0.readable?.id })
+                    if let previous = next.previousArticles { readable.formUnion(previous.values.map(\.id)) }
                     let audio = Set(next.entries.compactMap { $0.narration?.id })
                     articles.formIntersection(readable)
                     photographed.formIntersection(readable)
@@ -203,9 +274,12 @@ final class Library {
                 let reconnected = syncProblem != nil
                 syncProblem = nil
                 if next != nil || !downloading { download(retry: reconnected) }
-                // The server has just answered as the one this session signed in to, so unsent
-                // saves can go. Another pass shows what arrived.
+                // The list now reflects prior successful uploads. A drop between an upload and
+                // this sync leaves the saved page on the phone, without sending it a second time.
+                for item in unsent where item.sent == true && item.held == nil { outbox?.discard(item) }
+                unsent.removeAll { $0.sent == true && $0.held == nil }
                 if await sendWaiting() { again = true }
+                try await sendEdits()
                 // Once every share has reached the server, and the library shows what it made of them.
                 if !again {
                     finishShares()
@@ -231,10 +305,94 @@ final class Library {
     }
 
     private func sendWaiting() async -> Bool {
-        guard let outbox, !closed, unsent.contains(where: { $0.held == nil }) else { return false }
-        let sent = await outbox.deliver(as: api.session, client: api.client)
+        guard let outbox, !closed, unsent.contains(where: \.ready) else { return false }
+        // Deleting and later re-saving the same URL must leave the new save intact.
+        let sent = await outbox.deliver(as: api.session, client: api.client,
+                                        before: edits.first?.date ?? .distantFuture, keepUntilSync: true)
         await checkOutbox()
         return sent > 0
+    }
+
+    // The sheet can close as soon as the phone owns the save, even on a stalled connection.
+    func add(_ page: SharedPage) throws {
+        guard !closed, !expired, let outbox else { throw KeepError.storage }
+        unsent.append(try outbox.add(page, for: api.session))
+        notice = "Saved on this device"
+        Task { await refresh() }
+    }
+
+    func edit(_ items: [Entry], title: String?) async throws {
+        guard loaded, !closed, !expired else { throw KeepError.changed }
+        let changes = items.map { LibraryEdit($0, title: title) }
+        edits = try await files.changeEdits(adding: changes)
+        if title == nil, let playing = player.entry, items.contains(where: { $0.id == playing.id }) {
+            player.stop()
+        }
+        Task { await refresh() }
+    }
+
+    private func showEdits() {
+        entries = LibraryEdit.applying(edits, to: snapshot?.entries ?? [])
+        rows = LibraryRows(entries)
+        listVersion += 1
+    }
+
+    // Only run after checking the server, epoch and current manifest. Never delete a replacement
+    // article or overwrite a title edited on another device while this one was offline.
+    private func sendEdits() async throws {
+        guard !edits.isEmpty, let saved = snapshot?.entries, !closed else { return }
+        var current = Dictionary(uniqueKeysWithValues: saved.map { ($0.id, $0) })
+        var completed = Set<UUID>()
+        var accepted = [LibraryEdit]()
+        var failure: Error?
+        let nextSave = unsent.first(where: \.ready)?.queued
+        for edit in edits.prefix(while: { $0.date <= (nextSave ?? .distantFuture) }) {
+            guard !closed, !Task.isCancelled else { return }
+            guard let entry = current[edit.bookmark] else {
+                if edit.title != nil { issue = "“\(edit.original)” is no longer saved." }
+                completed.insert(edit.id)
+                continue
+            }
+            do {
+                if let title = edit.title, title == entry.bookmark.title, entry.bookmark.title_source == "user" {
+                    // A response can get lost after the server accepts a change.
+                } else if (entry.bookmark.title != edit.original && entry.bookmark.title_source == "user")
+                            || (edit.title == nil && edit.article != entry.article?.id) {
+                    issue = "“\(entry.title)” changed on another device. Kept the newer save."
+                } else {
+                    if let title = edit.title {
+                        let updated = try await api.rename(entry, to: title)
+                        current[entry.id] = edit.apply(to: entry)
+                        current[entry.id]?.bookmark.updated_at = updated
+                    } else {
+                        try await api.remove(entry)
+                        current[entry.id] = nil
+                    }
+                    accepted.append(edit)
+                }
+            } catch KeepError.invalidRequest, KeepError.unavailable, KeepError.changed {
+                issue = "Couldn’t update “\(entry.title)”. Kept the server’s copy."
+                again = true
+            } catch {
+                failure = error
+                break
+            }
+            completed.insert(edit.id)
+        }
+        // Commit locally before removing the queue entries, even if the next sync fails.
+        if !accepted.isEmpty, !closed, var local = snapshot {
+            local.entries = local.entries.compactMap { current[$0.id] }
+            local.baseRevision = local.revision ?? local.baseRevision
+            local.revision = nil
+            snapshot = local
+            try await files.saveIndex(local)
+            if failure == nil { again = true }
+        }
+        if !completed.isEmpty {
+            edits = try await files.changeEdits(removing: completed)
+            if nextSave != nil && failure == nil { again = true }
+        }
+        if let failure { throw failure }
     }
 
     // Shares the sheet could not finish: a page that keeps the rest of its article for a reader
@@ -244,7 +402,7 @@ final class Library {
     // latest saved, one at a time and each once: a page that shows no more waits for a sign-in to
     // its site.
     private func finishShares() {
-        guard !closed, !expired, let outbox else { return }
+        guard !closed, !expired, !disconnected, syncProblem == nil, let outbox else { return }
         let upgrades = outbox.upgrades(for: api.session)
         // One the sheet is still reading is looked at as soon as the sheet lets go of it or iOS
         // stops the sheet, not at the next sync.
@@ -527,6 +685,7 @@ final class Library {
         guard var local = snapshot, let index = local.entries.firstIndex(where: { $0.id == entry.id }),
               local.entries[index].article?.id == entry.article?.id else { throw KeepError.changed }
         local.entries[index].bookmark.share_url = link
+        local.baseRevision = nil
         local.revision = nil
         snapshot = local
         shareChanges += 1
@@ -535,17 +694,40 @@ final class Library {
         guard !closed else { throw CancellationError() }
     }
 
-    func body(_ id: String) async throws -> Data {
-        if let data = await files.article(id) { return data }
+    // The row, download queue and reader share one disk read, request and atomic write.
+    func body(_ id: String, prefetch: Bool = false) async throws -> Data {
+        try Task.checkCancellation()
+        guard !closed else { throw CancellationError() }
+        if let task = bodyTasks[id] { return try await task.value }
+        let task = Task { try await loadBody(id) }
+        bodyTasks[id] = task
+        defer { if bodyTasks[id] == task { bodyTasks[id] = nil } }
+        let data = try await task.value
+        if !prefetch, downloads == nil, !photographed.contains(id) { download(retry: false) }
+        return data
+    }
+
+    private func loadBody(_ id: String) async throws -> Data {
+        if let data = await files.article(id) {
+            try Task.checkCancellation()
+            return data
+        }
+        try Task.checkCancellation()
+        guard !disconnected else { throw URLError(.notConnectedToInternet) }
         let data = try await api.body(id)
         try Task.checkCancellation()
         do {
             try await files.saveArticle(data, id: id)
-            articles.insert(id)
-            failedDownloads.remove(id)
-            if downloads == nil, entries.contains(where: { $0.narration?.article_id == id }) {
-                download(retry: false)
+            try Task.checkCancellation()
+            if let previous = snapshot?.previousArticles?[id] {
+                articles.remove(previous.id)
+                photographed.remove(previous.id)
+                places[previous.id] = nil
             }
+            articles.insert(id)
+            replacements.remove(id)
+            failedDownloads.remove(id)
+            await finishRequests(id)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -555,14 +737,18 @@ final class Library {
     }
 
     func thread(_ entry: Entry) async throws -> XThread {
+        if disconnected, let version = entry.x?.copyID, !threads.contains(version) {
+            throw URLError(.notConnectedToInternet)
+        }
         let (copy, stored) = try await files.thread(entry, api: api)
         guard !closed, entries.contains(where: { $0.id == entry.id && $0.x?.copyID == copy.version }) else {
             throw CancellationError()
         }
         if stored {
             threads.insert(copy.version)
-            updatedThreads.remove(copy.version)
+            replacements.remove(copy.version)
             failedDownloads.remove(copy.version)
+            await finishRequests(copy.version)
         } else {
             threads.remove(copy.version)
             downloadProblem = "Couldn’t store this X copy. Check the available space on this device."
@@ -580,6 +766,50 @@ final class Library {
         if changed { Task { try? await files.saveXPlaces(xPlaces) } }
     }
 
+    func previousArticle(_ entry: Entry) -> Entry.Article? {
+        guard let id = entry.readable?.id, !articles.contains(id),
+              let previous = snapshot?.previousArticles?[id], articles.contains(previous.id) else { return nil }
+        return previous
+    }
+
+    func readingCopy(_ entry: Entry) -> Entry {
+        guard let previous = previousArticle(entry) else { return entry }
+        return Entry(bookmark: entry.bookmark, article: previous, narration: nil)
+    }
+
+    func downloaded(_ entry: Entry) -> Bool {
+        if let id = entry.readable?.id { return articles.contains(id) || previousArticle(entry) != nil }
+        if let id = entry.x?.copyID { return threads.contains(id) }
+        return false
+    }
+
+    func requestDownload(_ entry: Entry) async throws {
+        guard !closed, !expired, let id = entry.downloadID,
+              entries.contains(where: { $0.id == entry.id && $0.downloadID == id }) else { throw KeepError.changed }
+        if downloaded(entry) { return }
+        try await files.requestDownload(entry.id)
+        guard !closed else { throw CancellationError() }
+        requested.insert(entry.id)
+        if downloaded(entry) { await finishRequests(id); return }
+        failedDownloads.remove(id)
+        if offline { return }
+        if syncProblem != nil || downloadProblem != nil {
+            await refresh(retryDownloads: true)
+        } else {
+            await downloadCopy(entry)
+            if downloads == nil { download(retry: false) }
+        }
+    }
+
+    private func finishRequests(_ id: String) async {
+        guard !requested.isEmpty else { return }
+        for entry in entries where requested.contains(entry.id) && entry.downloadID == id {
+            requested.remove(entry.id)
+            await files.downloaded(entry.id)
+        }
+    }
+
+    // Start with small, readable copies. A slow publisher or recording must never hold up text.
     private func download(retry: Bool) {
         downloads?.cancel()
         downloads = nil
@@ -587,66 +817,87 @@ final class Library {
             failedDownloads.removeAll()
             downloadProblem = nil
         }
-        guard syncProblem == nil, downloadProblem == nil, !closed else { return }
+        guard syncProblem == nil, !disconnected, downloadProblem == nil, !closed else { return }
         let limit = policy == .opened ? 0 : policy == .recent ? 20 : Int.max
         var unique = Set<String>()
-        let missing = entries.filter { entry in
+        var priority = [Entry]()
+        let automatic = entries.filter { entry in
             guard let id = entry.downloadID, unique.insert(id).inserted,
-                  unique.count <= limit || updatedThreads.contains(id), !failedDownloads.contains(id) else { return false }
-            if entry.x != nil { return !threads.contains(id) }
-            return !(articles.contains(id) && photographed.contains(id))
+                  !failedDownloads.contains(id), !articles.contains(id), !threads.contains(id) else { return false }
+            if requested.contains(entry.id) { priority.append(entry); return false }
+            return unique.count <= limit || replacements.contains(id)
         }
-        guard !missing.isEmpty || entries.contains(where: needsRecording) else { return }
+        let missing = priority + automatic
+        guard !missing.isEmpty || entries.contains(where: needsRecording) || entries.contains(where: needsPhotos) else { return }
         downloads = Task {
             defer { if !Task.isCancelled { downloads = nil } }
-            var photos = true
-            for entry in missing {
-                guard let id = entry.downloadID else { continue }
-                do {
-                    try Task.checkCancellation()
-                    if entry.x != nil {
-                        _ = try await thread(entry)
-                        if downloadProblem != nil { break }
-                        continue
-                    }
-                    let data = try await body(id)
-                    if downloadProblem != nil { break }
-                    guard photos, !photographed.contains(id) else { continue }
-                    switch await keepPhotos(id, html: data, base: entry.bookmark.url) {
-                    case .done: break
-                    case .paused: photos = false
-                    case .offline: syncProblem = "Offline"; return
-                    }
-                } catch KeepError.signIn {
-                    expired = true
-                    return
-                } catch KeepError.limited {
-                    downloadProblem = KeepError.limited.localizedDescription
-                    return
-                } catch {
-                    guard !Task.isCancelled, !(error is CancellationError) else { return }
-                    if let network = error as? URLError,
-                       [.notConnectedToInternet, .cannotConnectToHost, .cannotFindHost, .networkConnectionLost].contains(network.code) {
-                        syncProblem = "Offline"
-                        return
-                    }
-                    // An immutable copy can fail independently. Leave it for explicit retry.
-                    failedDownloads.insert(id)
+            await withTaskGroup(of: Void.self) { group in
+                for (index, entry) in missing.enumerated() {
+                    if index >= 3 { await group.next() }
+                    guard canDownload else { break }
+                    group.addTask { await self.downloadCopy(entry) }
                 }
             }
-            // Ready audio follows the article, including copies already on the
-            // device when a new recording appears. Never generate it here.
-            guard downloadProblem == nil else { return }
-            for entry in entries where needsRecording(entry) {
-                guard !Task.isCancelled, !closed, let audio = entry.narration else { return }
-                do { _ = try await recording(entry, prefetch: true) }
-                catch KeepError.signIn { expired = true; return }
-                catch KeepError.limited { downloadProblem = KeepError.limited.localizedDescription; return }
-                catch let error as URLError where error.networkUnavailableReason != nil { return }
-                catch {
-                    guard !Task.isCancelled, !(error is CancellationError) else { return }
-                    failedDownloads.insert(audio.id)
-                }
+            guard canDownload else { return }
+            // Each has its own serial queue. Also include opened items outside the recent window.
+            async let audio: Void = downloadAudio()
+            await downloadPhotos()
+            await audio
+        }
+    }
+
+    private var canDownload: Bool {
+        !Task.isCancelled && !closed && !expired && !disconnected && downloadProblem == nil && syncProblem == nil
+    }
+
+    private func downloadCopy(_ entry: Entry) async {
+        guard canDownload, let id = entry.downloadID else { return }
+        do {
+            if entry.x != nil { _ = try await thread(entry) }
+            else { _ = try await body(id, prefetch: true) }
+        } catch KeepError.signIn {
+            expired = true
+        } catch KeepError.limited {
+            downloadProblem = KeepError.limited.localizedDescription
+        } catch {
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            if let network = error as? URLError,
+               [.notConnectedToInternet, .cannotConnectToHost, .cannotFindHost, .networkConnectionLost].contains(network.code) {
+                syncProblem = "Offline"
+                return
+            }
+            failedDownloads.insert(id)
+        }
+    }
+
+    private func needsPhotos(_ entry: Entry) -> Bool {
+        guard let id = entry.readable?.id else { return false }
+        return articles.contains(id) && !photographed.contains(id)
+    }
+
+    private func downloadPhotos() async {
+        for entry in entries where needsPhotos(entry) {
+            guard canDownload, let id = entry.readable?.id else { return }
+            guard let html = await files.article(id) else { continue }
+            switch await keepPhotos(id, html: html, base: entry.bookmark.url, cover: entry.preview ? entry.picture : nil) {
+            case .done: break
+            case .paused: return
+            case .offline: syncProblem = "Offline"; return
+            }
+        }
+    }
+
+    // Only fetch recordings which already exist. Generating audio requires explicit consent.
+    private func downloadAudio() async {
+        for entry in entries where needsRecording(entry) {
+            guard canDownload, let audio = entry.narration else { return }
+            do { _ = try await recording(entry, prefetch: true) }
+            catch KeepError.signIn { expired = true; return }
+            catch KeepError.limited { downloadProblem = KeepError.limited.localizedDescription; return }
+            catch let error as URLError where error.networkUnavailableReason != nil { return }
+            catch {
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
+                failedDownloads.insert(audio.id)
             }
         }
     }
@@ -667,7 +918,30 @@ final class Library {
     // A photo in the saved copy, from the phone when it's there. Photos fetched for a downloaded
     // article stay with it. Prefetching waits out Low Data Mode.
     func photo(_ url: URL, article: String, prefetch: Bool = false) async throws -> Data {
+        let generation = downloadGeneration
         if let data = await files.photo(url, article: article) { return data }
+        let data = try await fetchPhoto(url, prefetch: prefetch)
+        try Task.checkCancellation()
+        if generation == downloadGeneration, articles.contains(article) {
+            try? await files.savePhoto(data, url: url, article: article)
+        }
+        return data
+    }
+
+    private func fetchPhoto(_ url: URL, prefetch: Bool) async throws -> Data {
+        try Task.checkCancellation()
+        guard !closed, !disconnected else { throw URLError(.notConnectedToInternet) }
+        if let task = photoTasks[url] {
+            do { return try await task.value }
+            catch let error as URLError where !prefetch && error.networkUnavailableReason != nil {}
+        }
+        let task = Task { try await receivePhoto(url, prefetch: prefetch) }
+        photoTasks[url] = task
+        defer { if photoTasks[url] == task { photoTasks[url] = nil } }
+        return try await task.value
+    }
+
+    private func receivePhoto(_ url: URL, prefetch: Bool) async throws -> Data {
         var request = URLRequest(url: url, timeoutInterval: 30)
         request.allowsConstrainedNetworkAccess = !prefetch
         request.setValue("image/*", forHTTPHeaderField: "Accept")
@@ -677,7 +951,6 @@ final class Library {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0 else {
             throw KeepError.unavailable
         }
-        if articles.contains(article) { try? await files.savePhoto(data, url: url, article: article) }
         return data
     }
 
@@ -696,17 +969,14 @@ final class Library {
     // A list row's picture: from memory, then the phone, then its publisher. It is made small once
     // and kept beside the downloads. Low Data Mode waits; an address without a picture is not asked twice.
     func picture(_ url: URL) async -> Picture {
+        let generation = downloadGeneration
         if case .waiting = cachedPicture(url) {} else { return cachedPicture(url) }
         var small = await files.picture(url)
         if small == nil {
-            var request = URLRequest(url: url, timeoutInterval: 30)
-            request.allowsConstrainedNetworkAccess = false
-            request.setValue("image/*", forHTTPHeaderField: "Accept")
             do {
-                let (bytes, response) = try await fetch(request)
-                let data = try await Self.read(bytes, response, limit: Self.photoLimit)
+                let data = try await fetchPhoto(url, prefetch: true)
                 small = await Task.detached(priority: .utility) { Self.thumbnail(data) }.value
-                guard !Task.isCancelled, !closed else { return .waiting }
+                guard !Task.isCancelled, !closed, generation == downloadGeneration else { return .waiting }
                 guard let small else {
                     picturesMissing.insert(url)
                     return .none
@@ -760,28 +1030,43 @@ final class Library {
 
     private enum PhotoPass { case done, paused, offline }
 
-    private func keepPhotos(_ id: String, html: Data, base: URL) async -> PhotoPass {
-        guard let blocks = try? await Task.detached(priority: .utility, operation: {
-            try ArticleText.parse(html, base: base)
-        }).value else { return .done }
+    private func keepPhotos(_ id: String, html: Data, base: URL, cover: URL?) async -> PhotoPass {
+        // The server emits lower-case image tags. Skip a full text layout on text-only pages.
+        var blocks = [ArticleBlock]()
+        if html.range(of: Data("<img".utf8)) != nil {
+            if let cached = layout(id) { blocks = cached }
+            else if let parsed = try? await Task.detached(priority: .utility, operation: {
+                try ArticleText.parse(html, base: base)
+            }).value { blocks = parsed }
+        }
         var seen = Set<URL>()
-        let urls = blocks.compactMap { block -> URL? in
+        var urls = blocks.compactMap { block -> URL? in
             guard case .image(let url, _, _) = block.kind, seen.insert(url).inserted else { return nil }
             return url
         }
+        if urls.isEmpty, let cover { urls.append(cover) }
         // Enough for a photo essay, not for a gallery of originals.
         var bytes = 0
+        var interrupted = false
         for url in urls.prefix(40) where bytes < 30_000_000 {
+            guard canDownload else { return .paused }
             do { bytes += try await photo(url, article: id, prefetch: true).count }
             catch let error as URLError where error.networkUnavailableReason != nil { return .paused }
             catch let error as URLError where error.code == .notConnectedToInternet { return .offline }
+            catch let error as URLError where [.timedOut, .networkConnectionLost, .cannotConnectToHost,
+                                               .cannotFindHost, .dnsLookupFailed].contains(error.code) {
+                interrupted = true
+            }
             catch {
                 // A photo that's gone or isn't a picture is skipped. The rest still count.
                 if Task.isCancelled { return .paused }
             }
         }
+        if interrupted { return .done } // Leave the missing photos eligible on the next pass.
+        guard canDownload else { return .paused }
         do {
             try await files.finishPhotos(id)
+            try Task.checkCancellation()
             photographed.insert(id)
         } catch { return .paused }
         return .done
@@ -796,19 +1081,41 @@ final class Library {
         while layoutOrder.count > 12 { layouts[layoutOrder.removeFirst()] = nil }
     }
 
-    // Prepares a downloaded article while its row is on screen.
-    func warm(_ entry: Entry) async {
-        guard let id = entry.readable?.id, layouts[id] == nil, articles.contains(id),
-              let data = await files.article(id) else { return }
+    // A tap during row preparation joins the same parse. Only the reader can start a network read.
+    func blocks(_ entry: Entry, warming: Bool = false) async throws -> [ArticleBlock] {
+        guard !closed, let id = entry.readable?.id else { throw KeepError.changed }
+        if let cached = layouts[id] { return cached }
+        if let task = parsing[id] { return try await task.value }
+        let generation = downloadGeneration
+        let data: Data
+        if warming {
+            guard articles.contains(id), let saved = await files.article(id) else { throw CancellationError() }
+            data = saved
+        } else { data = try await body(id) }
+        try Task.checkCancellation()
+        guard !closed, generation == downloadGeneration else { throw CancellationError() }
+        if let cached = layouts[id] { return cached }
+        if let task = parsing[id] { return try await task.value }
         let base = entry.bookmark.url
-        guard let blocks = try? await Task.detached(priority: .utility, operation: {
-            try ArticleText.parse(data, base: base)
-        }).value, !Task.isCancelled, !closed else { return }
+        let task = Task.detached(priority: warming ? .utility : .userInitiated) {
+            let parsed = try ArticleText.parse(data, base: base)
+            try Task.checkCancellation()
+            return parsed
+        }
+        parsing[id] = task
+        defer { if parsing[id] == task { parsing[id] = nil } }
+        let blocks = try await task.value
+        guard !closed, generation == downloadGeneration else { throw CancellationError() }
         keepLayout(blocks, for: id)
+        return blocks
+    }
+
+    func warm(_ entry: Entry) async {
+        _ = try? await blocks(readingCopy(entry), warming: true)
     }
 
     func remember(_ place: ReadingPlace, articleID: String) {
-        guard !closed, entries.contains(where: { $0.readable?.id == articleID }) else { return }
+        guard !closed, articles.contains(articleID) || entries.contains(where: { $0.readable?.id == articleID }) else { return }
         places[articleID] = place
         Task { try? await files.savePlaces(places) }
     }
@@ -901,6 +1208,17 @@ final class Library {
     }
 
     private func stopDownloads() {
+        downloadGeneration += 1
+        bodyTasks.values.forEach { $0.cancel() }
+        bodyTasks.removeAll()
+        photoTasks.values.forEach { $0.cancel() }
+        photoTasks.removeAll()
+        pictures.removeAllObjects()
+        picturesMissing.removeAll()
+        layouts.removeAll()
+        parsing.values.forEach { $0.cancel() }
+        parsing.removeAll()
+        layoutOrder.removeAll()
         downloads?.cancel()
         downloads = nil
         audioTasks.values.forEach { $0.cancel() }
@@ -912,9 +1230,13 @@ final class Library {
         stopDownloads()
         do {
             try await files.clearDownloads()
+            snapshot?.replacements = nil
+            snapshot?.previousArticles = nil
+            if let snapshot { try await files.saveIndex(snapshot) }
             articles.removeAll()
             threads.removeAll()
-            updatedThreads.removeAll()
+            replacements.removeAll()
+            requested.removeAll()
             recordings.removeAll()
             pendingAudio.removeAll()
             photographed.removeAll()

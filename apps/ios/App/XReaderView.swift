@@ -33,7 +33,7 @@ struct XReaderView<Actions: View>: View {
     @State private var jump: String?
 
     private var x: XSummary? { entry.x }
-    private var busy: Bool { requesting || entry.pending }
+    private var busy: Bool { requesting || (entry.pending && !library.offline) }
 
     var body: some View {
         Group {
@@ -94,11 +94,16 @@ struct XReaderView<Actions: View>: View {
             if x?.copyID != nil { await read() }
             else {
                 thread = nil
-                if !requested, x?.status == "link" || x?.status == "ready" { await check() }
+                if !library.offline, !requested, x?.status == "link" || x?.status == "ready" { await check() }
             }
         }
-        .task(id: entry.pending) {
-            guard entry.pending else { return }
+        .onChange(of: library.syncProblem) {
+            if library.syncProblem == nil, thread == nil, x?.copyID != nil {
+                Task { await read() }
+            }
+        }
+        .task(id: entry.pending && !library.offline) {
+            guard entry.pending, !library.offline else { return }
             for _ in 0..<12 {
                 do { try await Task.sleep(for: .seconds(1.8)) } catch { return }
                 await library.refresh()

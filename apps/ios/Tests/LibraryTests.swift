@@ -142,6 +142,40 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(restored.point(id).sequence, 7)
     }
 
+    func testSmallSyncMergesAddedEditedAndRemovedItemsWithoutPaging() async throws {
+        func copy(_ date: String) throws -> Entry {
+            let text = try json(entry).replacingOccurrences(of: id, with: UUID().uuidString)
+                .replacingOccurrences(of: article, with: UUID().uuidString)
+                .replacingOccurrences(of: entry.bookmark.created_at, with: date)
+            return try JSONDecoder().decode(Entry.self, from: Data(text.utf8))
+        }
+        let removed = try copy("2026-12-07T00:00:00.000Z")
+        let unchanged = try copy("2026-12-08T00:00:00.000Z")
+        let newest = try copy("2026-12-14T00:00:00.000Z")
+        var renamed = entry
+        renamed.bookmark.title = "Changed elsewhere"
+        let before = LibrarySnapshot(revision: 10, entries: [entry, unchanged, removed], capabilities: info.capabilities)
+        let changes = #"{"since":10,"items":[\#(try json(renamed)),\#(try json(newest))],"removed":["\#(removed.id)"]}"#
+        var requests = [URLRequest]()
+        let connection = api([try json(info), #"{"revision":15,"changes":\#(changes)}"#]) { requests.append($0) }
+        let next = try await connection.sync(after: before)
+        XCTAssertEqual(next?.entries.map(\.id), [newest.id, id, unchanged.id])
+        XCTAssertEqual(next?.entries[1].title, "Changed elsewhere")
+        XCTAssertEqual(next?.revision, 15)
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(requests.last?.url?.query, "since=10")
+    }
+
+    func testSyncIgnoresChangesBasedOnTheWrongSnapshot() async throws {
+        let before = LibrarySnapshot(revision: 2, entries: [entry], capabilities: info.capabilities)
+        let changes = #"{"revision":4,"changes":{"since":3,"items":[],"removed":["\#(id)"]}}"#
+        let page = #"{"items":[\#(try json(entry))],"next_cursor":null}"#
+        let connection = api([try json(info), changes, page, #"{"revision":4}"#])
+        let next = try await connection.sync(after: before)
+        XCTAssertEqual(next?.entries.map(\.id), [id])
+        XCTAssertEqual(next?.revision, 4)
+    }
+
     func testSyncDiscardsUnstablePagesAndSkipsUnchangedLibrary() async throws {
         let server = try json(info)
         let page = try #"{"items":[\#(json(entry))],"next_cursor":"page+2"}"#
@@ -1018,12 +1052,28 @@ final class LibraryTests: XCTestCase {
         let server = try json(info)
         let version = #"{"revision":1}"#
         var bodies = [String]()
-        let api = api([server, version, page, version, "missing", "good", server, version, server, version, "fixed"]) {
-            if let url = $0.url, url.lastPathComponent == "body" {
-                bodies.append(url.deletingLastPathComponent().lastPathComponent)
+        let firstID = article
+        let client = KeepClient(origin: origin) { request in
+            let url = request.url!
+            let text: String
+            var status = 200
+            switch url.lastPathComponent {
+            case "instance": text = server
+            case "revision": text = version
+            case "manifest": text = page
+            case "body":
+                let id = url.deletingLastPathComponent().lastPathComponent
+                let seen = await MainActor.run {
+                    defer { bodies.append(id) }
+                    return bodies.contains(id)
+                }
+                if id == firstID && !seen { status = 404 }
+                text = status == 404 ? "missing" : "good"
+            default: throw KeepError.invalidRequest
             }
+            return (Data(text.utf8), HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
         }
-        let library = Library(api.session, client: api.client, root: root)
+        let library = Library(session, client: client, root: root)
         library.policy = .recent
         await library.refresh()
         await library.downloads?.value
@@ -1032,10 +1082,11 @@ final class LibraryTests: XCTestCase {
         XCTAssertNil(library.issue)
         await library.refresh()
         await library.downloads?.value
-        XCTAssertEqual(bodies, [article, other])
+        XCTAssertEqual(bodies.sorted(), [article, other].sorted())
         await library.refresh(retryDownloads: true)
         await library.downloads?.value
-        XCTAssertEqual(bodies, [article, other, article])
+        XCTAssertEqual(bodies.count, 3)
+        XCTAssertEqual(bodies.last, article)
         XCTAssertNil(library.downloadError)
         XCTAssertEqual(library.articles, [article, other])
         try await library.close()
@@ -1281,6 +1332,364 @@ final class LibraryTests: XCTestCase {
         for index in 0..<12 { library.keepLayout([block], for: String(index)) }
         XCTAssertNil(library.layout(article), "Only the latest twelve are kept")
         XCTAssertNotNil(library.layout("11"))
+        try await library.close()
+    }
+
+    @MainActor
+    func testOfflineAppChangesSurviveRelaunchAndReconcileAfterVerification() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let account = session
+        let outbox = newOutbox()
+        let second = try JSONDecoder().decode(Entry.self, from: Data(try json(entry)
+            .replacingOccurrences(of: id, with: UUID().uuidString)
+            .replacingOccurrences(of: article, with: UUID().uuidString).utf8))
+        let files = LibraryFiles(id: account.libraryID, root: root)
+        _ = try await files.open()
+        try await files.install(.init(revision: 1, entries: [entry, second], capabilities: info.capabilities))
+        try await files.saveArticle(Data("<p>Local copy</p>".utf8), id: article)
+        let disconnected = KeepClient(origin: origin) { _ in throw URLError(.notConnectedToInternet) }
+        let library = Library(account, client: disconnected, root: root, outbox: outbox)
+        await library.refresh()
+        try library.add(page("later", html: nil))
+        try await library.edit([entry], title: "The local title")
+        try await library.edit([second], title: nil)
+        await library.refresh()
+        XCTAssertEqual(library.waiting, 3)
+        let offline = Library(account, client: disconnected, root: root, outbox: outbox)
+        await offline.refresh()
+        XCTAssertEqual(offline.entries.map(\.title), ["The local title"])
+        XCTAssertEqual(offline.waiting, 3)
+        let text = try await offline.body(article)
+        XCTAssertEqual(text, Data("<p>Local copy</p>".utf8))
+
+        var serverEntry = entry
+        serverEntry.bookmark.title_source = "user"
+        serverEntry.bookmark.title = "The local title"
+        let server = try json(info)
+        let revision = #"{"revision":4}"#
+        let updated = #"{"items":[\#(try json(serverEntry))],"next_cursor":null}"#
+        var requests = [URLRequest]()
+        let connection = api([server, #"{"revision":1}"#, saved("queued"), "ok", "ok",
+                              server, revision, updated, revision]) { requests.append($0) }
+        let online = Library(account, client: connection.client, root: root, outbox: outbox)
+        await online.refresh()
+        await online.downloads?.value
+        XCTAssertEqual(Array(requests.prefix(5)).map(\.httpMethod), ["GET", "GET", "POST", "PATCH", "DELETE"])
+        XCTAssertEqual(requests.first?.url?.path, "/api/instance")
+        XCTAssertEqual(online.waiting, 0)
+        XCTAssertEqual(online.entries.map(\.title), ["The local title"])
+        let stored = try await files.open()
+        XCTAssertTrue(stored.edits.isEmpty)
+        XCTAssertEqual(stored.snapshot?.revision, 4)
+        try await online.close()
+    }
+
+    @MainActor
+    func testAQueuedRenameDeleteAndResaveUseServerVersionsAndKeepTheNewSave() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let account = session, outbox = newOutbox()
+        let files = LibraryFiles(id: account.libraryID, root: root)
+        _ = try await files.open()
+        var initial = entry
+        initial.bookmark.updated_at = "2026-12-12T00:00:00.000Z"
+        try await files.install(.init(revision: 1, entries: [initial], capabilities: info.capabilities))
+        try await files.saveArticle(Data("<p>On the phone</p>".utf8), id: article)
+        var renamed = initial
+        renamed.bookmark.title = "Edited"
+        renamed.bookmark.title_source = "user"
+        renamed.bookmark.updated_at = "2026-12-14T00:00:00.000Z"
+        _ = try await files.changeEdits(adding: [
+            LibraryEdit(initial, title: renamed.title), LibraryEdit(renamed, title: nil)
+        ])
+        try outbox.add(SharedPage(initial.bookmark.url)!, for: account)
+        let server = try json(info), empty = #"{"items":[],"next_cursor":null}"#
+        let removed = #"{"revision":3}"#, latest = #"{"revision":4}"#
+        let newID = UUID().uuidString
+        let newItem = try json(Entry(bookmark: initial.bookmark, article: nil, narration: nil))
+            .replacingOccurrences(of: id, with: newID)
+        var writes = [URLRequest]()
+        let connection = api([
+            server, #"{"revision":1}"#, #"{"item":\#(try json(renamed))}"#, "ok",
+            server, removed, empty, removed, saved("queued", bookmark: newID),
+            server, latest, #"{"items":[\#(newItem)],"next_cursor":null}"#, latest
+        ]) { if $0.httpMethod != "GET" { writes.append($0) } }
+        let phone = Library(account, client: connection.client, root: root, outbox: outbox)
+        await phone.refresh()
+        XCTAssertEqual(writes.map(\.httpMethod), ["PATCH", "DELETE", "POST"])
+        XCTAssertEqual(writes.first?.value(forHTTPHeaderField: "X-URL-Keep-Updated"), initial.bookmark.updated_at)
+        let remove = try XCTUnwrap(writes.first { $0.httpMethod == "DELETE" })
+        XCTAssertEqual(remove.value(forHTTPHeaderField: "X-URL-Keep-Updated"), renamed.bookmark.updated_at)
+        XCTAssertEqual(remove.value(forHTTPHeaderField: "X-URL-Keep-Base"), article)
+        XCTAssertEqual(phone.waiting, 0)
+        XCTAssertEqual(phone.entries.map(\.id), [newID])
+        try await phone.close()
+    }
+
+    @MainActor
+    func testInterruptedSyncAfterSendingAPageKeepsItReadableWithoutSendingTwice() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let account = session, outbox = newOutbox()
+        try outbox.add(page("paper"), for: account)
+        let server = try json(info), empty = #"{"items":[],"next_cursor":null}"#, v1 = #"{"revision":1}"#
+        let interrupted = api([server, v1, empty, v1, saved("queued"), saved("captured", copy: article), "down"])
+        let phone = Library(account, client: interrupted.client, root: root, outbox: outbox)
+        await phone.refresh()
+        XCTAssertEqual(phone.unsent.first?.sent, true)
+        let offline = KeepClient(origin: origin) { _ in throw URLError(.notConnectedToInternet) }
+        let reopened = Library(account, client: offline, root: root, outbox: outbox)
+        await reopened.refresh()
+        XCTAssertEqual(reopened.unsent.first?.html, page("paper").html)
+        let v2 = #"{"revision":2}"#
+        let newItem = try json(Entry(bookmark: entry.bookmark, article: nil, narration: nil))
+        let restored = api([server, v2, #"{"items":[\#(newItem)],"next_cursor":null}"#, v2]) {
+            XCTAssertEqual($0.httpMethod, "GET")
+        }
+        let online = Library(account, client: restored.client, root: root, outbox: outbox)
+        await online.refresh()
+        XCTAssertEqual(online.waiting, 0)
+        XCTAssertEqual(online.entries.first?.id, id)
+        try await online.close()
+    }
+
+    @MainActor
+    func testFirstLoginKeepsRecentSavesWhenLaterPagesFailAndResumesAtTheCursor() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let previous = UserDefaults.standard.string(forKey: "downloads")
+        defer {
+            UserDefaults.standard.set(previous, forKey: "downloads")
+            try? FileManager.default.removeItem(at: root)
+        }
+        let account = session
+        let server = try json(info)
+        let rev = #"{"revision":3}"#
+        let first = #"{"revision":3,"items":[\#(try json(entry))],"next_cursor":"next-page"}"#
+        let articleID = article
+        let client = KeepClient(origin: origin) { request in
+            let url = request.url!
+            let text: String
+            switch url.lastPathComponent {
+            case "instance": text = server
+            case "revision": text = rev
+            case "manifest" where url.query == nil: text = first
+            case "manifest": throw URLError(.networkConnectionLost)
+            case "body" where url.path.contains(articleID): text = "<p>Recent save</p>"
+            default: throw KeepError.invalidRequest
+            }
+            return (Data(text.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let library = Library(account, client: client, root: root)
+        library.policy = .opened
+        await library.refresh()
+        XCTAssertEqual(library.entries.map(\.id), [id])
+        XCTAssertNil(library.snapshot?.revision)
+        XCTAssertEqual(library.snapshot?.firstPage?.cursor, "next-page")
+        _ = try await library.body(article)
+        let other = try json(entry).replacingOccurrences(of: id, with: UUID().uuidString)
+            .replacingOccurrences(of: article, with: UUID().uuidString)
+        let second = #"{"revision":3,"items":[\#(other)],"next_cursor":null}"#
+        var queries = [String?]()
+        let restored = api([server, rev, second, rev]) { if $0.url?.lastPathComponent == "manifest" { queries.append($0.url?.query) } }
+        let phone = Library(account, client: restored.client, root: root)
+        await phone.refresh()
+        await phone.downloads?.value
+        XCTAssertEqual(queries, ["cursor=next-page&batch=1"])
+        XCTAssertEqual(phone.entries.count, 2)
+        XCTAssertEqual(phone.articles, [article])
+        XCTAssertEqual(phone.snapshot?.revision, 3)
+        XCTAssertNil(phone.snapshot?.firstPage)
+        try await phone.close()
+    }
+
+    @MainActor
+    func testRequestedDownloadSurvivesOfflineRelaunchAndNewCopyEvenWithAutomaticDownloadsOff() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let previous = UserDefaults.standard.string(forKey: "downloads")
+        defer {
+            UserDefaults.standard.set(previous, forKey: "downloads")
+            try? FileManager.default.removeItem(at: root)
+        }
+        let account = session
+        let files = LibraryFiles(id: account.libraryID, root: root)
+        _ = try await files.open()
+        try await files.install(.init(revision: 1, entries: [entry], capabilities: info.capabilities))
+        let disconnected = KeepClient(origin: origin) { _ in throw URLError(.notConnectedToInternet) }
+        let phone = Library(account, client: disconnected, root: root)
+        phone.policy = .opened
+        await phone.refresh()
+        try await phone.requestDownload(entry)
+        XCTAssertTrue(phone.requested.contains(id))
+        let replacement = UUID().uuidString
+        let changed = try json(entry).replacingOccurrences(of: article, with: replacement)
+        let rev = #"{"revision":2}"#
+        let online = api([try json(info), rev, #"{"items":[\#(changed)],"next_cursor":null}"#, rev, "<p>On the phone</p>"])
+        let reopened = Library(account, client: online.client, root: root)
+        await reopened.refresh()
+        await reopened.downloads?.value
+        XCTAssertTrue(reopened.requested.isEmpty)
+        XCTAssertEqual(reopened.articles, [replacement])
+        let offline = Library(account, client: disconnected, root: root)
+        await offline.refresh()
+        XCTAssertTrue(offline.requested.isEmpty)
+        let saved = try XCTUnwrap(offline.entries.first)
+        XCTAssertTrue(offline.downloaded(saved))
+        let blocks = try await offline.blocks(saved)
+        XCTAssertEqual(blocks.map { String($0.text.characters) }, ["On the phone"])
+        try await offline.close()
+    }
+
+    @MainActor
+    func testRollingArticleUpdatesKeepOnlyTheLastReadableCopyUntilNewTextIsStored() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let previous = UserDefaults.standard.string(forKey: "downloads")
+        defer {
+            UserDefaults.standard.set(previous, forKey: "downloads")
+            try? FileManager.default.removeItem(at: root)
+        }
+        let account = session
+        let files = LibraryFiles(id: account.libraryID, root: root)
+        _ = try await files.open()
+        try await files.install(.init(revision: 1, entries: [entry], capabilities: info.capabilities))
+        try await files.saveArticle(Data("<p>Already available</p>".utf8), id: article)
+        let server = try json(info)
+        let latest = UUID().uuidString
+        for version in 2...3 {
+            let revision = #"{"revision":\#(version)}"#
+            let next = try json(entry).replacingOccurrences(of: article, with: version == 2 ? UUID().uuidString : latest)
+            let lost = api([server, revision, #"{"items":[\#(next)],"next_cursor":null}"#, revision, "down"])
+            let phone = Library(account, client: lost.client, root: root)
+            phone.policy = .opened
+            await phone.refresh()
+            await phone.downloads?.value
+            let offline = KeepClient(origin: origin) { _ in throw URLError(.notConnectedToInternet) }
+            let reopened = Library(account, client: offline, root: root)
+            await reopened.refresh()
+            let item = try XCTUnwrap(reopened.entries.first)
+            XCTAssertTrue(reopened.downloaded(item))
+            XCTAssertEqual(reopened.previousArticle(item)?.id, article)
+            let blocks = try await reopened.blocks(reopened.readingCopy(item))
+            XCTAssertEqual(blocks.map { String($0.text.characters) }, ["Already available"])
+        }
+        let connected = api([server, #"{"revision":3}"#, "<p>Latest version</p>"])
+        let phone = Library(account, client: connected.client, root: root)
+        await phone.refresh()
+        await phone.downloads?.value
+        XCTAssertEqual(phone.articles, [latest])
+        XCTAssertNil(phone.previousArticle(try XCTUnwrap(phone.entries.first)))
+        let disk = try await files.open()
+        XCTAssertEqual(disk.articles, [latest])
+        XCTAssertNil(disk.snapshot?.previousArticles?[latest])
+        try await phone.close()
+    }
+
+    @MainActor
+    func testUnreadableEditQueueNeverHidesDownloadsOrGetsOverwritten() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let account = session
+        let files = LibraryFiles(id: account.libraryID, root: root)
+        _ = try await files.open()
+        try await files.install(.init(revision: 1, entries: [entry], capabilities: info.capabilities))
+        try await files.saveArticle(Data("<p>Still here</p>".utf8), id: article)
+        let path = root.appending(path: account.libraryID.uuidString + "/edits")
+        let malformed = Data("[".utf8)
+        try malformed.write(to: path)
+        let disconnected = KeepClient(origin: origin) { _ in throw URLError(.notConnectedToInternet) }
+        let library = Library(account, client: disconnected, root: root)
+        await library.refresh()
+        XCTAssertTrue(library.downloaded(entry))
+        XCTAssertNotNil(library.issue)
+        do {
+            try await library.edit([entry], title: "New")
+            XCTFail("Should not overwrite a queue we cannot read")
+        } catch KeepError.storage {}
+        XCTAssertEqual(try Data(contentsOf: path), malformed)
+        try await library.close()
+    }
+
+    @MainActor
+    func testOfflineDeleteDoesNotRemoveAReplacementCopy() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let account = session
+        let files = LibraryFiles(id: account.libraryID, root: root)
+        _ = try await files.open()
+        try await files.install(.init(revision: 1, entries: [entry], capabilities: info.capabilities))
+        _ = try await files.changeEdits(adding: [LibraryEdit(entry, title: nil)])
+        let newer = try json(entry).replacingOccurrences(of: article, with: UUID().uuidString)
+        let rev = #"{"revision":2}"#
+        let connection = api([try json(info), rev, #"{"items":[\#(newer)],"next_cursor":null}"#, rev])
+        let library = Library(account, client: connection.client, root: root)
+        let previous = UserDefaults.standard.string(forKey: "downloads")
+        defer { UserDefaults.standard.set(previous, forKey: "downloads") }
+        library.policy = .opened
+        await library.refresh()
+        XCTAssertNotNil(library.issue)
+        XCTAssertEqual(library.entries.map(\.id), [id])
+        XCTAssertEqual(library.waiting, 0)
+        try await library.close()
+    }
+
+    @MainActor
+    func testDownloadSharesTextWithReaderAndDoesNotWaitForPhotos() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let previous = UserDefaults.standard.string(forKey: "downloads")
+        defer { UserDefaults.standard.set(previous, forKey: "downloads") }
+        let current = session
+        let first = try json(entry)
+        let other = UUID().uuidString
+        let second = first.replacingOccurrences(of: id, with: UUID().uuidString)
+            .replacingOccurrences(of: article, with: other)
+        let server = try json(info)
+        let manifest = #"{"items":[\#(first),\#(second)],"next_cursor":null}"#
+        let held = AsyncStream<Void>.makeStream()
+        let photo = AsyncStream<Void>.makeStream()
+        defer { held.continuation.finish(); photo.continuation.finish() }
+        let started = expectation(description: "First download")
+        let otherReady = expectation(description: "Second request while the first is stalled")
+        let photoStarted = expectation(description: "Photo download")
+        let articleID = article
+        let client = KeepClient(origin: origin) { request in
+            let url = request.url!
+            let body: String
+            switch url.lastPathComponent {
+            case "instance": body = server
+            case "revision": body = #"{"revision":1}"#
+            case "manifest": body = manifest
+            case "body" where url.path.contains(articleID):
+                started.fulfill()
+                for await _ in held.stream { break }
+                body = #"<p>First</p><img src="https://example.test/photo">"#
+            case "body":
+                otherReady.fulfill()
+                body = "<p>Second</p>"
+            default: throw KeepError.invalidRequest
+            }
+            return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let library = Library(current, client: client, root: root, photos: { _ in
+            photoStarted.fulfill()
+            for await _ in photo.stream { break }
+            throw KeepError.unavailable
+        })
+        library.policy = .recent
+        await library.refresh()
+        await fulfillment(of: [started, otherReady], timeout: 3)
+        let reader = Task { try await library.body(articleID) }
+        await Task.yield()
+        held.continuation.finish()
+        await fulfillment(of: [photoStarted], timeout: 3)
+        XCTAssertEqual(library.articles, [articleID, other])
+        let read = try await reader.value
+        XCTAssertTrue(String(decoding: read, as: UTF8.self).contains("First"))
+        photo.continuation.finish()
+        await library.downloads?.value
+        await library.clearDownloads()
+        XCTAssertNil(library.layout(articleID))
+        XCTAssertTrue(library.articles.isEmpty)
         try await library.close()
     }
 

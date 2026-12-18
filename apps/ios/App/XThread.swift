@@ -67,12 +67,18 @@ extension Entry {
     // Manifest order is newest first. Keep the most recent save as the original link,
     // even when an earlier anchor matched the search or has the most recent rename.
     static func grouped(_ entries: [Entry], search: String = "") -> [Entry] {
+        if !entries.contains(where: { $0.x != nil }) {
+            return search.isEmpty ? entries : entries.filter { !Task.isCancelled && $0.matches(search) }
+        }
         var rows = [Entry]()
+        rows.reserveCapacity(entries.count)
         var indices = [String: Int]()
         var matching = Set<Int>()
         for entry in entries {
+            if !search.isEmpty, Task.isCancelled { return [] }
+            let summary = entry.x
             let index: Int
-            if let x = entry.x, let prior = indices[x.key] {
+            if let x = summary, let prior = indices[x.key] {
                 index = prior
                 let original = rows[index].bookmark
                 if entry.bookmark.title_source == "user" &&
@@ -83,13 +89,27 @@ extension Entry {
                 }
             } else {
                 index = rows.count
-                if let x = entry.x { indices[x.key] = index }
+                if let x = summary { indices[x.key] = index }
                 rows.append(entry)
             }
-            if entry.matches(search) { matching.insert(index) }
+            if !search.isEmpty && entry.matches(search) { matching.insert(index) }
         }
         if search.isEmpty { return rows }
         return rows.indices.compactMap { matching.contains($0) ? rows[$0] : nil }
+    }
+}
+
+// Group and count once per list change. Audio ticks, sync banners and opening a menu should
+// not scan a large library. A search keeps all matching anchors in a single thread row.
+struct LibraryRows {
+    let items: [Entry]
+    let videos: Int
+    let xCount: Int
+
+    init(_ entries: [Entry], search: String = "") {
+        items = Entry.grouped(entries, search: search)
+        videos = items.lazy.filter(\.video).count
+        xCount = items.lazy.filter { $0.x != nil }.count
     }
 }
 

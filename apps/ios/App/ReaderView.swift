@@ -5,6 +5,7 @@ import UIKit
 struct ReaderView<Actions: View>: View {
     let library: Library
     let entry: Entry
+    let previous: Bool
     @ViewBuilder let actions: () -> Actions
     @AppStorage("readerSize") private var size = 19
     @AppStorage("typeface") private var typeface: Typeface?
@@ -30,9 +31,10 @@ struct ReaderView<Actions: View>: View {
     @State private var openFailed = false
     @State private var progress = ReadingProgress()
 
-    init(library: Library, entry: Entry, @ViewBuilder actions: @escaping () -> Actions) {
+    init(library: Library, entry: Entry, previous: Bool = false, @ViewBuilder actions: @escaping () -> Actions) {
         self.library = library
         self.entry = entry
+        self.previous = previous
         self.actions = actions
         // An article read or listed recently opens complete, at the reader's place.
         if let id = entry.readable?.id, let blocks = library.layout(id) {
@@ -173,6 +175,9 @@ struct ReaderView<Actions: View>: View {
             if library.player.entry?.id == entry.id { PlaybackView(player: library.player) }
         }
         .task(id: attempt) { await read() }
+        .onChange(of: library.syncProblem) {
+            if library.syncProblem == nil, problem != nil, !loaded { attempt += 1 }
+        }
         .onDisappear { savePlace() }
         .onChange(of: phase) { if phase != .active { savePlace() } }
     }
@@ -218,7 +223,10 @@ struct ReaderView<Actions: View>: View {
                 }
                 if library.fetching.contains(entry.id) { fetching.padding(.top, 12) }
             }
-            if entry.readable != nil, !entry.preview, library.capabilities.narration {
+            if previous {
+                Label("Previous download · update pending", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.footnote).foregroundStyle(colors.muted).padding(.top, 12)
+            } else if entry.readable != nil, !entry.preview, library.capabilities.narration {
                 ListenStrip(library: library, entry: entry).padding(.top, 18)
             } else {
                 Hairline().padding(.top, 20)
@@ -231,7 +239,7 @@ struct ReaderView<Actions: View>: View {
         ProgressView().controlSize(.small).accessibilityLabel("Getting the full article")
     }
 
-    private var canSignIn: Bool { entry.bookmark.url.scheme?.lowercased() == "https" }
+    private var canSignIn: Bool { !previous && entry.bookmark.url.scheme?.lowercased() == "https" }
 
     private var signIn: some View {
         Button { publisher = true } label: {
@@ -293,7 +301,9 @@ struct ReaderView<Actions: View>: View {
 
     private var unavailable: some View {
         VStack(alignment: .leading, spacing: 16) {
-            if entry.pending {
+            if entry.pending && library.offline {
+                Text("The link is saved. Its reader copy will download when you reconnect.")
+            } else if entry.pending {
                 ProgressView().accessibilityLabel("Preparing the reader")
             } else if entry.failed {
                 Text("The link is saved. The site didn’t provide a readable copy.")
@@ -334,13 +344,8 @@ struct ReaderView<Actions: View>: View {
         guard let article = entry.readable, !loaded else { return }
         problem = nil
         do {
-            let data = try await library.body(article.id)
-            let base = entry.bookmark.url
-            let parsed = try await Task.detached(priority: .userInitiated) {
-                try ArticleText.parse(data, base: base)
-            }.value
+            let parsed = try await library.blocks(entry)
             try Task.checkCancellation()
-            library.keepLayout(parsed, for: article.id)
             blocks = Array(parsed.prefix { $0.noteKey == nil })
             notes = parsed.filter { $0.noteKey != nil }
             if !entry.preview, let place = library.places[article.id], place.block >= 0, place.block < blocks.count {
@@ -350,7 +355,14 @@ struct ReaderView<Actions: View>: View {
         } catch KeepError.signIn { library.report(KeepError.signIn) }
         catch {
             if !Task.isCancelled {
-                problem = error is URLError ? "This copy isn’t downloaded. Reconnect to load it." : error.localizedDescription
+                if error is URLError && library.offline {
+                    do {
+                        try await library.requestDownload(entry)
+                        problem = "This copy will download when you reconnect."
+                    } catch { problem = error.localizedDescription }
+                } else {
+                    problem = error is URLError ? "This copy isn’t downloaded. Reconnect to load it." : error.localizedDescription
+                }
             }
         }
     }
@@ -458,6 +470,11 @@ private struct ArticlePhoto: View {
     @State private var image: UIImage?
     @State private var failed = false
     @State private var zoomed = false
+    private struct PhotoRequest: Equatable {
+        let url: URL
+        let online: Bool
+    }
+    @State private var displayed: URL?
 
     var body: some View {
         Group {
@@ -484,13 +501,18 @@ private struct ArticlePhoto: View {
                     .accessibilityHidden(true)
             }
         }
-        .task(id: url) {
+        .task(id: PhotoRequest(url: url, online: !library.offline)) {
+            guard displayed != url else { return }
+            image = nil
+            failed = false
             do {
                 let data = try await library.photo(url, article: article)
                 let screen = UIScreen.main.nativeBounds
                 guard let decoded = await downsample(data, side: max(screen.width, screen.height)) else {
                     throw KeepError.unavailable
                 }
+                try Task.checkCancellation()
+                displayed = url
                 image = decoded
             } catch { if !Task.isCancelled { failed = true } }
         }
@@ -626,6 +648,9 @@ private struct ListenStrip: View {
             HStack(spacing: 10) {
                 Button {
                     if current { player.toggle() }
+                    else if library.offline && !downloaded {
+                        message = entry.narration == nil ? "Connect to prepare audio." : "Connect to download this recording."
+                    }
                     else if entry.narration == nil && !pending { confirm = true }
                     else { playing = true }
                 } label: {

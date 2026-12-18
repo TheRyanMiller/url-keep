@@ -19,12 +19,22 @@ struct WaitingView: View {
 
     var body: some View {
         Form {
-            if library.unsent.isEmpty { Text("Nothing waiting").foregroundStyle(colors.muted) }
+            if library.waiting == 0 { Text("Nothing waiting").foregroundStyle(colors.muted) }
+            ForEach(library.edits) { edit in
+                Label(edit.title.map { "Rename to “\($0)”" } ?? "Delete “\(edit.original)”",
+                      systemImage: edit.title == nil ? "trash" : "pencil")
+                    .lineLimit(3)
+            }.card(colors)
             ForEach(library.unsent) { item in
                 VStack(alignment: .leading, spacing: 8) {
                     Text(name(item)).lineLimit(2)
                     Text("\(item.url.host ?? "") · \(status(item))").font(.footnote.weight(.medium))
                         .foregroundStyle(colors.muted).lineLimit(1)
+                    if item.html != nil, item.unseen != true {
+                        NavigationLink("Read saved page") { WaitingPage(item: item) }
+                    }
+                    ShareLink(item: item.url) { Label("Share original", systemImage: "link") }
+                        .buttonStyle(.borderless).font(.footnote)
                     if item.held != nil {
                         HStack(spacing: 20) {
                             if item.held == .conflict {
@@ -66,7 +76,7 @@ struct WaitingView: View {
 
     private func status(_ item: QueuedSave) -> String {
         switch item.held {
-        case nil: "waiting"
+        case nil: item.sent == true ? "sent · waiting for library" : "waiting"
         case .conflict: "another copy is saved"
         case .rejected: "couldn’t be saved"
         case .restored: "confirm before sending"
@@ -105,5 +115,31 @@ struct WaitingView: View {
             await library.refresh()
         } catch KeepError.signIn { library.report(KeepError.signIn) }
         catch { problem = error.localizedDescription }
+    }
+}
+
+// A captured page can be read before the server has extracted the article. Render text only.
+private struct WaitingPage: View {
+    let item: QueuedSave
+    @State private var paragraphs: [String]?
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                Text(item.title ?? item.url.absoluteString).font(.title2.bold())
+                if let paragraphs {
+                    if paragraphs.isEmpty { Text("No readable text in this page.").foregroundStyle(.secondary) }
+                    ForEach(paragraphs.indices, id: \.self) { i in Text(paragraphs[i]) }
+                } else { ProgressView() }
+            }.textSelection(.enabled).padding(24)
+        }
+        .navigationTitle("Saved page").navigationBarTitleDisplayMode(.inline)
+        .task {
+            paragraphs = await Task.detached(priority: .userInitiated) {
+                guard let html = item.html, let blocks = try? ArticleText.parse(Data(html.utf8), base: item.url)
+                else { return [String]() }
+                return blocks.compactMap { $0.text.characters.isEmpty ? nil : String($0.text.characters) }
+            }.value
+        }
     }
 }
