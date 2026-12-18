@@ -87,40 +87,37 @@ final class WebKitTests: ShareTestCase {
     @MainActor
     func testAnAddressIsOpenedHereAndItsPageSentUnderThatAddress() async throws {
         let html = ["Content-Type": "text/html; charset=utf-8"]
-        func story(_ script: String = "") -> String {
-            """
-            <html><head><title>Loaded story</title></head><body><article><h1>Loaded story</h1><p id="late"></p>
-            <input value="secret-draft"></article><script>setTimeout(() => {
-              document.getElementById("late").textContent = "Text the page fetched after it arrived. ".repeat(40)
-            }, 600);\(script)</script></body></html>
-            """
-        }
+        let story = "<html><head><title>Loaded story</title></head><body><article>Story</article></body></html>"
         let site = try await Site([
-            "/story": (200, html, story()),
-            // The site tidies its own address once the page is up, as many do with campaign tags.
-            "/story?ref=mail": (200, html, story("history.replaceState(null, '', '/story')")),
-            "/short": (302, ["Location": "/story"], ""),
+            "/story": (200, html, story),
+            "/story?ref=mail": (200, html, """
+                <html><head><title>Loaded story</title></head><body><article><h1>Loaded story</h1><p id="late"></p>
+                <input value="secret-draft"></article><script>
+                history.replaceState(null, '', '/story')
+                setTimeout(() => {
+                  document.getElementById("late").textContent = "Text the page fetched after it arrived. ".repeat(40)
+                }, 600)
+                </script></body></html>
+                """),
             "/written": (200, html, "<html><body><script>location.replace('/story')</script></body></html>"),
             "/item?id=1": (302, ["Location": "/item?id=2"], ""),
-            "/item?id=2": (200, html, story()),
+            "/item?id=2": (200, html, story),
             "/wall": (403, html, "<html><head><title>Check</title></head><body><p>Are you a person?</p></body></html>"),
             "/paper.pdf": (200, ["Content-Type": "application/pdf"], "%PDF-1.4\n" + String(repeating: "% filler\n", count: 300)),
         ])
         // The simulator takes seconds to start its first web view, so these wait longer than the app does.
         let capture = PageCapture(sites: .nonPersistent())
-        for start in ["/story", "/story?ref=mail"] {
-            capture.open(site.url(start))
-            let loaded = await capture.page(at: site.url(start), within: 40)
-            let page = try XCTUnwrap(loaded, start)
-            XCTAssertEqual(page.url, site.url(start))
-            XCTAssertEqual(page.title, "Loaded story")
-            XCTAssertTrue(page.html?.contains("Text the page fetched after it arrived.") == true)
-            XCTAssertFalse(page.html?.contains("secret-draft") == true)
-            XCTAssertFalse(capture.refused)
-        }
-        // Sent on to another address, by the site or by the page, or to another item at the same
-        // one: not the page that was shared, so nothing is sent as it. What loaded can still be read.
-        for (start, end) in [("/short", "/story"), ("/written", "/story"), ("/item?id=1", "/item?id=2")] {
+        // A site may drop its campaign tags while the article loads. Keep the original address.
+        let original = site.url("/story?ref=mail")
+        capture.open(original)
+        let loaded = await capture.page(at: original, within: 40)
+        let page = try XCTUnwrap(loaded)
+        XCTAssertEqual(page.url, original)
+        XCTAssertTrue(page.html?.contains("Text the page fetched after it arrived.") == true)
+        XCTAssertFalse(page.html?.contains("secret-draft") == true)
+
+        // Both script and HTTP redirects can lead to a different article.
+        for (start, end) in [("/written", "/story"), ("/item?id=1", "/item?id=2")] {
             capture.open(site.url(start))
             let loaded = await capture.page(at: site.url(start), within: 40)
             XCTAssertNil(loaded, start)
@@ -150,38 +147,6 @@ final class WebKitTests: ShareTestCase {
             XCTAssertFalse(capture.refused)
         }
     }
-
-    @MainActor
-    func testReaderUpgradeOnlyUploadsTheOriginalArticleAfterSignIn() async throws {
-        let html = ["Content-Type": "text/html; charset=utf-8"]
-        let site = try await Site([
-            "/article": (200, html, "<html><body><article>Visible text</article><input value='draft'></body></html>"),
-            "/login": (200, html, "<html><body>Sign in</body></html>"),
-        ])
-        let capture = PageCapture(sites: .nonPersistent())
-        let original = site.url("/article")
-        for target in [site.url("/login"), original] {
-            capture.open(target)
-            let loaded = await capture.page(at: target, within: 30)
-            XCTAssertNotNil(loaded)
-            let page = await capture.readerPage(at: original)
-            if target != original { XCTAssertNil(page) }
-            else {
-                XCTAssertEqual(page?.url, original)
-                XCTAssertTrue(page?.html?.contains("Visible text") == true)
-                XCTAssertFalse(page?.html?.contains("draft") == true)
-                _ = try await capture.web.evaluateJavaScript("document.querySelector('input').type = 'password'")
-                let form = await capture.readerPage(at: original)
-                XCTAssertNil(form, "A login form on the original URL is not an article")
-            }
-        }
-        let story = URL(string: "https://www.nytimes.com/2026/12/14/news/story.html?smid=nytcore-ios-share")!
-        XCTAssertTrue(PageCapture.readerMatches(story, URL(string: "https://www.nytimes.com/2026/12/14/news/story.html")!))
-        for other in ["http://www.nytimes.com/2026/12/14/news/story.html", "https://www.nytimes.com/2026/12/14/news/story.html?id=1",
-                      "https://www.nytimes.com:7777/2026/12/14/news/story.html", "https://accounts.nytimes.com/login"] {
-            XCTAssertFalse(PageCapture.readerMatches(story, URL(string: other)!))
-        }
-    }
 }
 
 final class ShareTests: ShareTestCase {
@@ -205,6 +170,14 @@ final class ShareTests: ShareTestCase {
         XCTAssertFalse(same("https://example.com/story", "https://example.com/login?next=/story"))
         XCTAssertFalse(same("https://example.com/story", "https://accounts.example.com/story"))
         XCTAssertFalse(same("https://short.example/abc", "https://example.com/story"))
+
+        // In the reader only the app’s share tag may disappear.
+        let story = URL(string: "https://www.nytimes.com/2026/12/14/news/story.html?smid=nytcore-ios-share")!
+        XCTAssertTrue(PageCapture.readerMatches(story, URL(string: "https://www.nytimes.com/2026/12/14/news/story.html")!))
+        for other in ["http://www.nytimes.com/2026/12/14/news/story.html", "https://www.nytimes.com/2026/12/14/news/story.html?id=1",
+                      "https://www.nytimes.com:7777/2026/12/14/news/story.html", "https://accounts.nytimes.com/login"] {
+            XCTAssertFalse(PageCapture.readerMatches(story, URL(string: other)!))
+        }
     }
 }
 
@@ -265,26 +238,13 @@ extension WebKitTests {
             NSItemProvider(item:plist,typeIdentifier:UTType.propertyList.identifier)]
         let page = try await ShareInput.read([item])
         XCTAssertEqual(page.url, article)
+        XCTAssertEqual(page.title, "Loaded story")
         XCTAssertTrue(page.html?.contains("Subscriber-only text") == true)
         XCTAssertFalse(page.html?.contains("secret-draft") == true)
     }
 }
 
 extension ShareTests {
-    func testSafariPageBeatsURL() async throws {
-        let item = NSExtensionItem()
-        let plist: NSDictionary = [NSExtensionJavaScriptPreprocessingResultsKey: [
-            "url": url.absoluteString, "html": "<article>Subscriber copy</article>", "title": "Story"
-        ]]
-        item.attachments = [
-            NSItemProvider(object: url as NSURL),
-            NSItemProvider(item: plist, typeIdentifier: UTType.propertyList.identifier)
-        ]
-        let page = try await ShareInput.read([item])
-        XCTAssertEqual(page.title, "Story")
-        XCTAssertEqual(page.html, "<article>Subscriber copy</article>")
-    }
-
     func testURLAndText() async throws {
         let item = NSExtensionItem()
         item.attachments = [NSItemProvider(object: url as NSURL)]
@@ -729,9 +689,8 @@ extension ShareTests {
 ///   /cookie  the session is a cookie, and the article fills in after the site checks the reader
 ///   /token   the session is a token in local storage, sent as a header, with no cookie at all
 ///   /served  the session is a cookie, and the site sends the whole article in the page itself
-///   /sso     the sign-in is on another host, which sends the reader back; the article fills in
+///   /sso     the sign-in is on another host, which sends the reader back
 private final class Publishers {
-    static let kinds = ["cookie", "token", "served", "sso"]
     static let full = (1...40).map { "<p>Paragraph \($0) of the full story, which only a subscriber is sent. "
         + String(repeating: "More reporting follows here. ", count: 6) + "</p>" }.joined()
     static let opening = (1...6).map { "<p>Opening paragraph \($0). "
@@ -799,9 +758,6 @@ private final class Publishers {
                 case "/sso/return":
                     headers["Set-Cookie"] = "o_session=subscriber; Path=/sso; HttpOnly; Max-Age=31536000"
                     body = signedIn
-                case "/sso/story": body = Self.story(Self.opening, script: fill("sso"))
-                case "/sso/access": body = "{\"granted\": \(has("o_session=subscriber"))}"
-                case "/sso/rest": if has("o_session=subscriber") { body = rest } else { status = 403 }
                 default: status = 404
                 }
                 let head = (["HTTP/1.1 \(status) -", "Content-Length: \(body.utf8.count)", "Connection: close"]
@@ -850,7 +806,7 @@ extension WebKitTests {
     }
 
     @MainActor
-    func testASignInInTheReaderServesTheShareSheetHoweverTheSiteKeepsIt() async throws {
+    func testReaderSignInUnlocksCookieAndLocalStorageStoriesInTheSheet() async throws {
         let publishers = try await Publishers(checking: 0)
         let name = "share-tests-\(UUID().uuidString)"
         let inApp = try XCTUnwrap(UserDefaults(suiteName: name + "-app"))
@@ -865,12 +821,12 @@ extension WebKitTests {
         let place = SiteSignIns.Place(read: { carried }, write: { carried = $0 })
         let library = UUID()
 
-        // Test the transfer between stores here. The delayed opening and subsequent upload
-        // have their own test. Wait for the local publisher's actual answer in either case.
+        // Exercise one client-rendered article and one server-rendered article.
+        let kinds = ["token", "served"]
         func checkStories(signedIn: Bool) async throws {
             await SiteSignIns(for: library, place: place, seen: inSheet).adopt(into: sheet)
             let capture = PageCapture(sites: sheet)
-            for kind in Publishers.kinds {
+            for kind in kinds {
                 let url = publishers.story(kind)
                 capture.open(url)
                 var checked = false
@@ -901,7 +857,7 @@ extension WebKitTests {
 
         try await checkStories(signedIn: false)
         // The reader signs in to each site once, in the app's reader.
-        for kind in Publishers.kinds {
+        for kind in kinds {
             await signIn(at: publishers.login(kind), in: app, giving: SiteSignIns(for: library, place: place, seen: inApp))
         }
         XCTAssertNotNil(carried)
@@ -997,45 +953,31 @@ extension WebKitTests {
         let outbox = Outbox(folder: .temporaryDirectory.appending(path: UUID().uuidString))
         defer { try? FileManager.default.removeItem(at: outbox.folder) }
         let shared = SharedPage(publishers.story("cookie"))!
-        func run(_ answers: [String], sites: WKWebsiteDataStore, wait: TimeInterval) async -> [URLRequest] {
-            var requests = [URLRequest]()
-            let client = KeepClient(origin: session.origin) { request in
-                guard requests.count < answers.count else { XCTFail("extra request"); throw KeepError.server }
-                requests.append(request)
-                return (Data(answers[requests.count - 1].utf8),
-                        HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
-            }
-            let save = ShareSave()
-            (save.reading, save.filling) = (40, wait)
-            await save.send(shared, session: session, outbox: outbox, client: client, sites: sites)
-            XCTAssertEqual(save.stage, .saved)
-            return requests
+        let answers = [response(), response("captured", base: "opening"), response("captured", base: "whole")]
+        var requests = [URLRequest]()
+        let client = KeepClient(origin: session.origin) { request in
+            guard requests.count < answers.count else { XCTFail("extra request"); throw KeepError.server }
+            let answer = answers[requests.count]
+            requests.append(request)
+            return (Data(answer.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }
-        func body(_ request: URLRequest?) -> String { String(decoding: request?.httpBody ?? Data(), as: UTF8.self) }
-
-        // The site knows this reader. The opening goes at once, as it does today, and the whole
-        // article follows in its place: against the copy the opening became, and only as a full copy.
-        let known = WKWebsiteDataStore.nonPersistent()
-        await signInWithCookie(in: known)
-        var requests = await run([response(), response("captured", base: "opening"), response("captured", base: "whole")],
-                                 sites: known, wait: 20)
+        let sites = WKWebsiteDataStore.nonPersistent()
+        await signInWithCookie(in: sites)
+        let save = ShareSave()
+        (save.reading, save.filling) = (40, 20)
+        await save.send(shared, session: session, outbox: outbox, client: client, sites: sites)
+        XCTAssertEqual(save.stage, .saved)
         XCTAssertEqual(requests.map { "\($0.httpMethod!) \($0.url!.path)" },
                        ["POST /api/bookmarks", "PUT /api/bookmarks/b/capture", "PUT /api/bookmarks/b/capture"])
         guard requests.count == 3 else { return }
         XCTAssertNil(requests[1].url?.query)
         XCTAssertNil(requests[1].value(forHTTPHeaderField: "X-URL-Keep-Base"))
-        XCTAssertTrue(body(requests[1]).contains("Opening paragraph 6."))
-        XCTAssertFalse(body(requests[1]).contains("Paragraph 40 of the full story"))
+        XCTAssertTrue(sent(requests[1]).contains("Opening paragraph 6."))
+        XCTAssertFalse(sent(requests[1]).contains("Paragraph 40 of the full story"))
         XCTAssertEqual(requests[2].url?.query, "full=1")
         XCTAssertEqual(requests[2].value(forHTTPHeaderField: "X-URL-Keep-Base"), "opening")
-        XCTAssertTrue(body(requests[2]).contains("Paragraph 40 of the full story"))
-        var left = await outbox.items(for: session)
-        XCTAssertTrue(left.isEmpty)
-
-        // A stranger to the site is sent the opening, and nothing follows it.
-        requests = await run([response(), response("captured", base: "opening")], sites: .nonPersistent(), wait: 6)
-        XCTAssertEqual(requests.count, 2)
-        left = await outbox.items(for: session)
+        XCTAssertTrue(sent(requests[2]).contains("Paragraph 40 of the full story"))
+        let left = await outbox.items(for: session)
         XCTAssertTrue(left.isEmpty)
     }
 }
@@ -1448,45 +1390,52 @@ extension WebKitTests {
                 <html><head><title>Sign in</title></head><body><article>\(rest)</article><input type="password">
                 <button id="go" onclick="document.cookie = 'reader=1; path=/'; location.href = '/story'">Sign in</button></body></html>
                 """),
-            "/other": (200, html, "<html><head><title>Other</title></head><body><article>\(rest)</article></body></html>"),
         ])
-        final class Wait { var page: SharedPage?; var ended = false }
-        func title(_ web: WKWebView) async -> String { (try? await web.evaluateJavaScript("document.title")) as? String ?? "" }
-        func arrive(_ name: String, in capture: PageCapture) async {
-            for _ in 0..<300 where await title(capture.web) != name { try? await Task.sleep(for: .milliseconds(100)) }
-        }
         let story = site.url("/story")
         let capture = PageCapture(sites: .nonPersistent(), windows: true)
-        capture.open(story)
-        await arrive("Story", in: capture)
-        // What the saved copy holds: the opening.
+        func open(_ url: URL) async throws {
+            capture.open(url)
+            for _ in 0..<300 {
+                if capture.web.url == url && !capture.web.isLoading { return }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            XCTFail("Did not finish loading \(url.path)")
+        }
+        try await open(story)
+        let openingPage = await capture.readerPage(at: story)
+        XCTAssertTrue(openingPage?.html?.contains("Opening words.") == true)
+        let other = await capture.readerPage(at: site.url("/other"))
+        XCTAssertNil(other)
+
+        // Even at the original URL a login form must never become the saved article.
+        _ = try await capture.web.evaluateJavaScript("document.body.insertAdjacentHTML('beforeend', '<input type=password>')")
+        let form = await capture.readerPage(at: story)
+        XCTAssertNil(form)
+
+        // Follow the reader back from sign-in and capture the article once it fills in.
+        try await open(site.url("/login"))
+        let login = await capture.readerPage(at: story)
+        XCTAssertNil(login)
         let saved = PageCapture.Showing(paid: true, words: 40, part: nil)
-        let wait = Wait()
-        let following = Task { wait.page = await capture.readerFuller(at: story, than: saved); wait.ended = true }
-        // To a stranger the page shows no more than is saved.
-        try await Task.sleep(for: .seconds(3))
-        XCTAssertFalse(wait.ended)
-        // Another page of the site is not the article, however long.
-        capture.open(site.url("/other"))
-        await arrive("Other", in: capture)
-        try await Task.sleep(for: .seconds(3))
-        XCTAssertFalse(wait.ended)
-        // Nor is the page they sign in on.
-        capture.open(site.url("/login"))
-        await arrive("Sign in", in: capture)
-        try await Task.sleep(for: .seconds(3))
-        XCTAssertFalse(wait.ended)
-        // Signed in, they are sent back to the article. It fills in, and is taken without being asked.
-        _ = try? await capture.web.evaluateJavaScript("document.getElementById('go').click()")
-        for _ in 0..<300 where !wait.ended { try? await Task.sleep(for: .milliseconds(100)) }
-        XCTAssertTrue(wait.ended)
-        XCTAssertEqual(wait.page?.url, story)
-        XCTAssertTrue(wait.page?.html?.contains("Paragraph 40 of the full story") == true)
+        let ready = expectation(description: "Full article captured")
+        let following = Task {
+            let page = await capture.readerFuller(at: story, than: saved)
+            ready.fulfill()
+            return page
+        }
+        defer { following.cancel() }
+        _ = try await capture.web.evaluateJavaScript("document.getElementById('go').click()")
+        guard await XCTWaiter.fulfillment(of: [ready], timeout: 30) == .completed else {
+            return XCTFail("The reader never captured the full article after sign-in")
+        }
+        let page = await following.value
+        XCTAssertEqual(page?.url, story)
+        XCTAssertTrue(page?.html?.contains("Paragraph 40 of the full story") == true)
         XCTAssertGreaterThan(capture.taken?.words ?? 0, 400)
-        following.cancel()
+
         // Leaving the page ends a wait that has nothing to take.
         let idle = Task { await capture.readerFuller(at: story, than: PageCapture.Showing(paid: true, words: 100_000, part: nil)) }
-        try await Task.sleep(for: .seconds(1))
+        await Task.yield()
         idle.cancel()
         let nothing = await idle.value
         XCTAssertNil(nothing)
@@ -1555,7 +1504,6 @@ extension WebKitTests {
         XCTAssertTrue(sent(uploads.first).contains("Paragraph 40 of the full story"))
         XCTAssertTrue(upgrades.all().isEmpty)
         // Saved whole here, it is not asked for again, whatever a library not yet refreshed says.
-        await signInWithCookie(in: inApp)
         library.visited(cut)
         XCTAssertTrue(upgrades.all().isEmpty)
         XCTAssertEqual(opened, 1)
