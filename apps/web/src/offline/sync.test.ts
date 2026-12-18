@@ -657,6 +657,27 @@ it("stops the download queue when the network drops and retries on the next sync
   expect(coverage).toHaveBeenLastCalledWith({ stored: 8, total: 8 });
 });
 
+it("wakes an interrupted reader when its copy arrives, even on an unchanged revision", async () => {
+  const story = item("Interrupted");
+  const bookmark = story.bookmark.id;
+  await replaceOfflineManifest([story], 9);
+  const remote = client({ revisions: [9], pages: [] });
+  const changed = vi.fn();
+  const manager = new SyncManager(remote.api, vi.fn(), false, vi.fn(), false, changed);
+  await manager.getLibrary();
+  const transfer = () => manager.hydrateArticle(story.article!.id);
+  remote.getArticleBody.mockRejectedValueOnce(new ApiError(0, "offline", "Lost connection"));
+  await expect(manager.readCopy(bookmark, true, transfer)).rejects.toThrow("will download");
+  await expect(manager.readCopy(bookmark, false, transfer)).rejects.toThrow("will download");
+  expect(remote.getArticleBody).toHaveBeenCalledOnce();
+  expect(changed).not.toHaveBeenCalled();
+  expect((await getOfflineSyncState())?.requested).toEqual([bookmark]);
+  await manager.syncOnce();
+  await manager.waitForHydrationForTests();
+  expect(changed).toHaveBeenCalledOnce();
+  expect((await manager.getArticle(bookmark))?.content_html).toContain(story.article!.id);
+});
+
 it("pauses a large download during a server outage and resumes only the missing copies", async () => {
   const items = Array.from({ length: 100 }, (_, i) => item("Story", i + 1));
   await replaceOfflineManifest(items, 5);

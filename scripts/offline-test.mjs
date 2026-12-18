@@ -132,8 +132,10 @@ async function test(engine) {
     // The list and text must appear even if the radio is up and verification never answers.
     await stop();
     const blocked = Promise.withResolvers();
+    const olderCopy = Promise.withResolvers();
     const stalled = createServer((request, response) => {
       if (request.url === "/api/auth/me") blocked.resolve();
+      if (request.url === "/api/articles/2" + id(26).slice(1) + "/body") olderCopy.resolve(response);
       if (!request.url.startsWith("/api/")) response.writeHead(503).end();
     });
     stalled.listen(port, env.HOST);
@@ -148,6 +150,18 @@ async function test(engine) {
       await Promise.race([blocked.promise, delay(3000, null, { ref: false }).then(() => {
         throw new Error("Missing verification");
       })]);
+      // Open a copy outside the automatic window. Keep navigation and local metadata
+      // visible while the text is stalled, then drop the request with the radio still on.
+      await page.getByRole("link", { name: "Back to reading list" }).click();
+      await story("Story 26").click();
+      await page.getByRole("heading", { name: "Story 26", exact: true }).waitFor({ timeout: 3000 });
+      const response = await Promise.race([olderCopy.promise, delay(3000, null, { ref: false })]);
+      assert.ok(response, "Expected a request for the older copy");
+      response.writeHead(503).end();
+      await story("This copy will download when you reconnect.").waitFor();
+      await page.getByRole("link", { name: "Back to reading list" }).click();
+      await story("From elsewhere").click();
+      await page.locator(".reader-content").waitFor();
     } finally {
       const closed = once(stalled, "close");
       stalled.close();
@@ -160,10 +174,12 @@ async function test(engine) {
     await page.locator(".reader-content").waitFor();
     await page.goto(origin + "/settings");
     await story("offline reading").waitFor();
+    await story("20 of " + count + " items on this device").waitFor();
     startTime = performance.now();
     await page.goto(origin + "/", { waitUntil: "commit" });
     await story("From elsewhere").waitFor();
     record("offline_list_ms");
+    await button("Download queued for Story 26").waitFor();
     await button("Download Story 25 when online").click();
     await button("Download queued for Story 25").waitFor();
     await menu("From elsewhere", "edit title");
@@ -188,6 +204,7 @@ async function test(engine) {
     await page.locator(".waiting-changes").waitFor({ state: "hidden" });
     await page.getByRole("link", { name: /^downloaded,/ }).click();
     await story("Story 25").waitFor();
+    await story("Story 26").waitFor();
     assert.equal(db.prepare("SELECT title FROM bookmarks WHERE id=?").get(id(1)).title, "Renamed offline");
     assert.equal(db.prepare("SELECT id FROM bookmarks WHERE id=?").get(id(2)), undefined);
     assert.equal(db.prepare("SELECT count(*) AS n FROM bookmarks WHERE url=?").get(link).n, 1);

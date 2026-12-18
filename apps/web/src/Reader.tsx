@@ -535,10 +535,11 @@ function Reader({ id }: { id: string }) {
   const navigate = useNavigate();
   const state = (location.state as ReaderLocationState | null) ?? null;
   const [article, setArticle] = useState<OfflineArticle | null>(null);
+  const [opening, setOpening] = useState<OfflineArticle["bookmark"] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const sharing = useSharing();
-  useTransitionHold(loading);
+  useTransitionHold(loading && !opening);
 
   useEffect(() => {
     let active = true;
@@ -553,19 +554,16 @@ function Reader({ id }: { id: string }) {
           throw new Error("article not found");
         }
         if (content.status === "complete" && !content.content_html) {
-          try {
-            if (!offline.online) throw new ApiError(0, "offline", "Offline");
-            await offline.manager.hydrateArticle(content.id);
-          } catch (error) {
-            if (!(error instanceof ApiError && error.status === 0)) throw error;
-            await offline.manager.requestDownload(id);
-            throw new Error("This copy will download when you reconnect.");
-          }
+          setOpening(content.bookmark);
+          setLoading(true);
+          const copyId = content.id;
+          await offline.manager.readCopy(id, offline.online, () => offline.manager.hydrateArticle(copyId));
           content = await offline.manager.getArticle(id);
           if (!content?.content_html) throw new Error("article content is not available");
           void offline.manager.reportCoverage();
         }
         if (active) {
+          setOpening(null);
           setArticle(content);
           setLoading(false);
           if (content.updating && offline.online) {
@@ -635,11 +633,17 @@ function Reader({ id }: { id: string }) {
       {(loading || error) && (
         <>
           <header className="page-header reader-page-header">{back}</header>
+          {opening && (
+            <header className="reader-header">
+              <span className="reader-meta">{opening.site_name || getDomain(opening.url)}</span>
+              <h1 dir="auto">{opening.title}</h1>
+            </header>
+          )}
           <p
             role={error ? "alert" : "status"}
             className={error ? "error reader-status" : "muted reader-status shown-if-slow"}
           >
-            {error ?? "loading article…"}
+            {error ?? (opening ? "downloading saved text…" : "loading article…")}
           </p>
         </>
       )}

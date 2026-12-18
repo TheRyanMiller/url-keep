@@ -88,9 +88,9 @@ function Reader({ id }: { id: string }) {
       }
       let copy = await manager.getThread(id);
       if (!active) return;
-      if (!copy && !online) await manager.requestDownload(id);
-      if (!copy && online) {
-        copy = await manager.hydrateThread(id, summary.version);
+      if (!copy) {
+        const version = summary.version;
+        copy = await manager.readCopy(id, online, () => manager.hydrateThread(id, version));
         void manager.reportCoverage();
       }
       if (!active) return;

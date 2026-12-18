@@ -62,11 +62,11 @@ export class SyncManager {
 
   peekLibrary() { return this.snapshot; }
 
-  private invalidate(notify = true, updated?: LocalLibrary) {
+  private invalidate(notify = true, updated?: LocalLibrary, refreshView = true) {
     this.library = updated && Promise.resolve(updated);
     this.snapshot = updated;
     if (!isPrivateStorageGenerationCurrent(this.generation)) return;
-    this.onChange();
+    if (refreshView) this.onChange();
     if (notify) this.channel?.postMessage("changed");
   }
 
@@ -81,14 +81,32 @@ export class SyncManager {
   }
 
   async requestDownload(bookmarkId: string, online = false) {
-    if (!isPrivateStorageGenerationCurrent(this.generation)) throw new Error("Library changed");
-    const requested = await requestOfflineCopy(bookmarkId, this.generation);
-    if (requested) {
-      const local = this.snapshot;
-      this.invalidate(true, local?.state ? { ...local, state: { ...local.state, requested } } : undefined);
-    }
+    await this.rememberRequest(bookmarkId);
     // A user-picked copy has a known immutable ID. Don't wait for the next manifest poll.
     if (online) this.startHydration();
+  }
+
+  // A browser can still report a working connection when the article request fails.
+  // Keep a durable request without immediately rerunning the failing reader effect.
+  async readCopy<T>(bookmarkId: string, online: boolean, transfer: () => Promise<T>): Promise<T> {
+    if (online) {
+      try { return await transfer(); }
+      catch (error) {
+        if (!(error instanceof ApiError) || (error.status < 500 && ![0, 408, 429].includes(error.status))) throw error;
+      }
+    }
+    await this.rememberRequest(bookmarkId, true);
+    throw new Error("This copy will download when you reconnect.");
+  }
+
+  private async rememberRequest(bookmarkId: string, inReader = false) {
+    if (!isPrivateStorageGenerationCurrent(this.generation)) throw new Error("Library changed");
+    const requested = await requestOfflineCopy(bookmarkId, this.generation);
+    if (requested && isPrivateStorageGenerationCurrent(this.generation)) {
+      const local = this.snapshot;
+      const updated = local?.state ? { ...local, state: { ...local.state, requested } } : undefined;
+      this.invalidate(true, updated, !inReader);
+    }
   }
 
   setFullLibrary(enabled: boolean) {
@@ -305,8 +323,12 @@ export class SyncManager {
     if (!isPrivateStorageGenerationCurrent(this.generation)) return;
     const local = await this.getLibrary();
     if (!isPrivateStorageGenerationCurrent(this.generation)) return;
-    for (const bookmark of local.copies.get(id) ?? []) local.ids.add(bookmark);
+    const saves = local.copies.get(id) ?? [];
+    for (const bookmark of saves) local.ids.add(bookmark);
     local.updating.delete(id);
+    // Let a reader still open on an interrupted download show it as soon as it arrives,
+    // even if neither the online signal nor the manifest revision ever changed.
+    if (local.state?.requested?.some(bookmark => saves.includes(bookmark))) this.onChange();
     if (notify) this.channel?.postMessage({ copy: id });
     if (typeof window !== "undefined") window.dispatchEvent(new Event("url-keep:copy-ready"));
   }
