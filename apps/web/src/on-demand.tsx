@@ -14,31 +14,34 @@ export function onDemand<Props extends object>(
 
   return function OnDemand(props: Props) {
     const [View, setView] = useState(() => loaded);
-    const [failed, setFailed] = useState(false);
+    const [failure, setFailure] = useState<"offline" | "error">();
     useEffect(() => {
       if (View) return;
-      if (failed) {
-        const retry = () => setFailed(false);
+      if (failure) {
+        const retry = () => setFailure(undefined);
         window.addEventListener("online", retry);
+        // The connection may have returned before the failed import settled.
+        if (failure === "offline" && navigator.onLine) retry();
         return () => window.removeEventListener("online", retry);
       }
       let active = true;
+      const offline = navigator.onLine === false;
       // A missing optional control or an offline cache miss must not reload the whole app.
-      pending ??= (inline || navigator.onLine === false ? load() : freshImport(load))
+      pending ??= (inline || offline ? load() : freshImport(load))
         .then(component => loaded = component)
         .finally(() => { pending = undefined; });
       void pending.then(
         component => { if (active) setView(() => component); },
-        () => { if (active) setFailed(true); },
+        () => { if (active) setFailure(offline ? "offline" : "error"); },
       );
       return () => { active = false; };
-    }, [View, failed]);
+    }, [View, failure]);
 
     if (View) return <View {...props} />;
-    if (failed) return (
+    if (failure) return (
       <div className={inline ? "muted" : "page app-status"} role="status">
         {inline ? "Audio controls unavailable. " : "Couldn’t open this page. "}
-        <button className="text-action" type="button" onClick={() => setFailed(false)}>retry</button>
+        <button className="text-action" type="button" onClick={() => setFailure(undefined)}>retry</button>
         {!inline && <> · <Link to="/">back to library</Link></>}
       </div>
     );

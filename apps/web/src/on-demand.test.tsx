@@ -38,6 +38,20 @@ it("keeps navigation available after a cache miss and retries on reconnect", asy
   expect(load).toHaveBeenCalledTimes(2);
 });
 
+it("recovers when the online event arrives before a failed offline import settles", async () => {
+  const connection = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  let fail!: (error: Error) => void;
+  const load = vi.fn(async () => () => <p>Restored</p>)
+    .mockImplementationOnce(() => new Promise<never>((_, reject) => { fail = reject; }));
+  const View = onDemand(load);
+  render(<MemoryRouter><View /></MemoryRouter>);
+  connection.mockReturnValue(true);
+  fireEvent(window, new Event("online"));
+  await act(async () => fail(new Error("Offline")));
+  expect(await screen.findByText("Restored")).toBeDefined();
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
 it("allows retry of an optional control without losing the article", async () => {
   const load = vi.fn(async () => () => <p>Listen</p>).mockRejectedValueOnce(new Error("Unavailable"));
   const Control = onDemand(load, { inline: true });
