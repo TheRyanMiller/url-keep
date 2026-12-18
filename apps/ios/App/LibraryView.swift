@@ -492,7 +492,7 @@ struct LibraryView: View {
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain).padding(.trailing, 4)
             skip("gobackward.15", "Back 15 seconds") { player.seek(player.elapsed - Narration.skip) }
-            Button { player.toggle() } label: {
+            TapButton(weight: .medium) { player.toggle() } label: {
                 Image(systemName: player.playing ? "pause.fill" : "play.fill")
                     .font(.system(size: 15, weight: .bold)).foregroundStyle(colors.onAccent)
                     .frame(width: 38, height: 38).background(colors.accent, in: style.button)
@@ -524,7 +524,7 @@ struct LibraryView: View {
     }
 
     private func skip(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        TapButton(action: action) {
             Image(systemName: symbol).font(.system(size: 19, weight: .medium))
                 .frame(width: 40, height: 46).contentShape(Rectangle())
         }.tint(colors.ink).accessibilityLabel(label)

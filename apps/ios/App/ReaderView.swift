@@ -380,6 +380,20 @@ struct ReaderView<Actions: View>: View {
     var fraction = 0.0
 }
 
+/// A button felt under the finger when it is tapped: firmer for play and pause, lighter for the rest.
+/// The system leaves it out when System Haptics is off.
+struct TapButton<Label: View>: View {
+    var weight: SensoryFeedback.Weight = .light
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+    @State private var taps = 0
+
+    var body: some View {
+        Button(action: { taps += 1; action() }, label: label)
+            .sensoryFeedback(.impact(weight: weight), trigger: taps)
+    }
+}
+
 /// A control in a bar across the top of a screen, drawn flat on the page.
 struct BarIcon: View {
     private let name: String
@@ -648,7 +662,7 @@ private struct ListenStrip: View {
         VStack(alignment: .leading, spacing: 0) {
             Hairline()
             HStack(spacing: 10) {
-                Button {
+                TapButton(weight: .medium) {
                     if current { player.toggle() }
                     else if library.offline && !downloaded {
                         message = entry.narration == nil ? "Connect to prepare audio." : "Connect to download this recording."
@@ -752,16 +766,16 @@ private struct PlaybackView: View {
                 .accessibilityValue("\(player.rate.formatted())×")
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .tint(colors.muted)
-                Button { player.seek(player.elapsed - Narration.skip) } label: {
+                TapButton { player.seek(player.elapsed - Narration.skip) } label: {
                     Image(systemName: "gobackward.15").frame(width: 48, height: 48).contentShape(Rectangle())
                 }.accessibilityLabel("Back 15 seconds").tint(colors.ink)
-                Button { player.toggle() } label: {
+                TapButton(weight: .medium) { player.toggle() } label: {
                     Image(systemName: player.playing ? "pause.fill" : "play.fill")
                         .font(.system(size: 18, weight: .bold)).foregroundStyle(colors.onAccent)
                         .frame(width: 46, height: 46).background(colors.accent, in: style.button)
                         .frame(width: 62, height: 48).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel(player.playing ? "Pause" : "Play")
-                Button { player.seek(player.elapsed + Narration.skip) } label: {
+                TapButton { player.seek(player.elapsed + Narration.skip) } label: {
                     Image(systemName: "goforward.15").frame(width: 48, height: 48).contentShape(Rectangle())
                 }.accessibilityLabel("Forward 15 seconds").tint(colors.ink)
                 Button { player.stop() } label: {
