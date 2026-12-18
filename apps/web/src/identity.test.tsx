@@ -20,10 +20,11 @@ const me = {
 
 function Status() {
   const { user, logout } = useAuth();
-  const { initialized, online } = useOffline();
+  const { initialized, online, coverage } = useOffline();
   if (!user) return <p>signed out</p>;
   return <>
     <p>{initialized ? "opened locally" : "opening"}</p>
+    {coverage && <p>{coverage.stored} of {coverage.total} downloads</p>}
     <span>{online ? "connected" : "offline"}</span>
     <button onClick={() => void logout()}>sign out</button>
   </>;
@@ -62,6 +63,7 @@ it("opens a cached library before either verification request returns and waits 
   }));
   open();
   await screen.findByText("opened locally");
+  await screen.findByText("0 of 0 downloads");
   expect(requests).toEqual(["/api/instance", "/api/auth/me"]);
   await act(async () => release());
   await waitFor(() => expect(requests.at(-1)).toBe("/api/sync/revision?since=4"));

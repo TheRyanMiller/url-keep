@@ -630,7 +630,7 @@ function Waiting({ changes }: { changes: PendingChange[] }) {
 export function Library() {
   const { compact } = useTheme();
   const nowPlaying = useNowPlaying();
-  const { history } = useVideos();
+  const { history, version: watchVersion } = useVideos();
   const offline = useOffline();
   const location = useLocation();
   const navigate = useNavigate();
@@ -669,16 +669,28 @@ export function Library() {
     return counts;
   }, [matches, readable]);
   const videoFilter = activeTab === "videos" ? params.get("show") ?? "all" : "all";
-  const filtered = activeTab === "all" ? matches : matches.filter((b) => {
-    if (activeTab === "downloaded") return readable.has(b.id);
-    if (shelf(b) !== activeTab) return false;
-    switch (videoFilter) {
-      case "watched": return history.get(b.id).watched;
-      case "unwatched": return !history.get(b.id).watched;
-      case "in progress": return history.get(b.id).position > 0;
-      default: return true;
-    }
-  });
+  // Download progress and player updates can arrive several times per second. A filter
+  // only needs to run again when its rows or its own selection criteria change.
+  const downloaded = activeTab === "downloaded" ? readable : undefined;
+  const filtered = useMemo(() => {
+    if (activeTab === "all") return matches;
+    return matches.filter((b) => {
+      if (downloaded) return downloaded.has(b.id);
+      if (shelf(b) !== activeTab) return false;
+      switch (videoFilter) {
+        case "watched": return history.get(b.id).watched;
+        case "unwatched": return !history.get(b.id).watched;
+        case "in progress": return history.get(b.id).position > 0;
+        default: return true;
+      }
+    });
+  }, [activeTab, matches, downloaded, videoFilter, history, activeTab === "videos" && watchVersion]);
+  const showVideoFilter = useMemo(() => activeTab === "videos" && (videoFilter !== "all" ||
+    matches.some(item => {
+      if (item.bucket !== "videos") return false;
+      const state = history.get(item.id);
+      return state.sequence || state.watched || state.position;
+    })), [activeTab, matches, videoFilter, history, watchVersion]);
   const pending = loading || !offline.initialized;
   // A playable video gets its title and channel from the provider shortly after it is saved.
   const pollUntil = useMemo(() => {
@@ -934,9 +946,7 @@ export function Library() {
             )}
           </div>
         </div>
-        {activeTab === "videos" && (videoFilter !== "all" || matches.some(item =>
-          item.bucket === "videos" && (history.get(item.id).sequence || history.get(item.id).watched ||
-            history.get(item.id).position))) && (
+        {showVideoFilter && (
           <div className="video-filter">
             <select aria-label="filter videos" value={videoFilter} onChange={e=>{
               const next = new URLSearchParams(params);

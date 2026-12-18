@@ -86,6 +86,12 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
     return () => { active = false; };
   }, [manager, auth.user]);
 
+  // Counts belong to the local list. A slow verification or offline delete must never
+  // leave Settings waiting for the next successful poll.
+  useEffect(() => {
+    if (auth.user) void manager.reportCoverage();
+  }, [manager, auth.user, syncVersion]);
+
   useEffect(() => {
     const key = activeScope();
     if (auth.user && audio) {
