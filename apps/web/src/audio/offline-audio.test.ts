@@ -9,6 +9,7 @@ import {
   getPrivateStorageGeneration,
 } from "../offline/db";
 import {
+  auditOfflineAudio,
   clearOfflineAudio,
   downloadVerifiedAudio,
   getAudioSettings,
@@ -112,6 +113,26 @@ afterEach(() => {
 });
 
 describe("offline narration audio", () => {
+  it("audits intact recordings in one cache listing and repairs evicted bytes when reopened", async () => {
+    const fixture = audioFixture();
+    const client = { getNarrationAudio: vi.fn(async () => fixture.response()) } as unknown as UrlKeepClient;
+    expect(await warmAudio(client, "bookmark-1", fixture.summary)).toBe(true);
+    const cache = stores.get("url-keep-audio:test")!;
+    const match = vi.spyOn(cache, "match");
+    await cache.put("https://url-keep.test/orphan", fixture.response());
+    await auditOfflineAudio();
+    expect(match).not.toHaveBeenCalled();
+    expect(await cache.keys()).toHaveLength(1);
+    cache.rows.clear();
+    expect(await hasOfflineAudio(fixture.summary)).toBe(false);
+    expect(await warmAudio(client, "bookmark-1", fixture.summary)).toBe(true);
+    expect(client.getNarrationAudio).toHaveBeenCalledTimes(2);
+    expect(await hasOfflineAudio(fixture.summary)).toBe(true);
+    cache.rows.clear();
+    await auditOfflineAudio();
+    expect((await getOfflineAudioUsage()).count).toBe(0);
+  });
+
   it("downloads once, verifies the response, and persists the same bytes", async () => {
     const fixture = audioFixture();
     const client = {

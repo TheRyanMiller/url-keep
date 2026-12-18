@@ -204,6 +204,7 @@ export class OfflineAudioUnavailable extends Error {}
 type Recording = { bytes: ArrayBuffer; saved: Promise<boolean> };
 
 type Transfer = {
+  key: string;
   promise: Promise<Recording>;
   fraction: number | null;
   watchers: Set<(fraction: number) => void>;
@@ -225,6 +226,7 @@ function transferAudio(
   if (!transfer) {
     const { signal } = cacheWrites;
     const created: Transfer = {
+      key: cacheKey(narration.id, narration.sha256),
       fraction: null,
       watchers: new Set(),
       promise: (async () => {
@@ -265,9 +267,14 @@ export async function loadVerifiedAudio(
 }
 
 export async function hasOfflineAudio(narration: ReadyNarrationSummary): Promise<boolean> {
+  const generation = getPrivateStorageGeneration();
   try {
     const record = await (await getOfflineDb()).get("offline_audio", narration.id);
-    return record?.sha256 === narration.sha256 && record.article_id === narration.article_id;
+    if (record?.sha256 !== narration.sha256 || record.article_id !== narration.article_id ||
+        !isPrivateStorageGenerationCurrent(generation)) return false;
+    // Browsers may evict the media cache independently of IndexedDB.
+    const stored = await (await caches.open(audioCacheName())).match(record.cache_key);
+    return !!stored && isPrivateStorageGenerationCurrent(generation);
   } catch {
     return false;
   }
@@ -374,17 +381,23 @@ export async function persistVerifiedAudio(
 }
 
 export async function auditOfflineAudio(): Promise<void> {
+  const generation = getPrivateStorageGeneration();
   const cacheName = audioCacheName();
-  const db = await getOfflineDb();
+  const [db, cache] = await Promise.all([getOfflineDb(), caches.open(cacheName)]);
+  // Listing the cache is one operation, even for a library with hundreds of recordings.
+  // Take that snapshot first so a concurrent download isn't mistaken for an orphan.
+  const keys = new Set((await cache.keys()).map(request => request.url));
   const rows = await db.getAll("offline_audio");
-  const cache = await caches.open(cacheName);
-  const retainedKeys = new Set<string>();
   for (const row of rows) {
-    if (await cache.match(row.cache_key)) retainedKeys.add(row.cache_key);
-    else await db.delete("offline_audio", row.narration_id);
+    if (!isPrivateStorageGenerationCurrent(generation)) return;
+    if (keys.delete(row.cache_key)) continue;
+    // A new recording may have landed between the two snapshots.
+    if (!await cache.match(row.cache_key)) await db.delete("offline_audio", row.narration_id);
   }
-  for (const request of await cache.keys()) {
-    if (!retainedKeys.has(request.url)) await cache.delete(request);
+  for (const transfer of transfers.values()) keys.delete(transfer.key);
+  for (const key of keys) {
+    if (!isPrivateStorageGenerationCurrent(generation)) return;
+    await cache.delete(key);
   }
 }
 

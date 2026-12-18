@@ -303,7 +303,8 @@ describe("ArticleAudio", () => {
     fireEvent.click(screen.getByRole("button", { name: "Listen to article audio" }));
 
     await waitFor(() => expect(getNarration).toHaveBeenCalledTimes(1));
-    expect(screen.getByRole("button", { name: "Listen to article audio" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Listen to article audio" })).toBeInTheDocument();
+    expect(getNarration).toHaveBeenCalledTimes(1);
     expect(getPlayback().track).toBeNull();
   });
 });
