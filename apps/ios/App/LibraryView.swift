@@ -43,12 +43,14 @@ struct LibraryView: View {
     @State private var searching = false
     @State private var sheet: LibrarySheet?
     @State private var deleting: Entry?
+    @State private var showPendingEdits = false
     // A reader link makes the saved copy public, so every new one asks.
     @State private var confirmingShare: Entry?
     @State private var publishing: String?
     @FocusState private var focused: Bool
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.pageColors) private var colors
     @AppStorage("readingStyle") private var style = ReadingStyle.standard
     @AppStorage("typeface") private var typeface: Typeface?
@@ -154,6 +156,8 @@ struct LibraryView: View {
         let matches = rows.items
         let xCount = rows.xCount
         let videos = rows.videos
+        let pendingEdits = !library.edits.isEmpty && library.unsent.isEmpty && library.syncProblem == nil
+        let animateRemoval = !reduceMotion && library.edits.contains { $0.title == nil }
         // One extra match is enough to know whether scrolling should reveal another page.
         let shown = shelf == .all ? matches : rows.filtered(limit: visibleCount + 1) { entry in
             if shelf == .downloaded { return library.downloaded(entry) }
@@ -172,7 +176,12 @@ struct LibraryView: View {
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 Brand(width: 116)
-                Spacer()
+                Spacer(minLength: 0)
+                // A pending edit mustn't push the whole list down and back up during deletion.
+                if pendingEdits && showPendingEdits {
+                    Button { sheet = .waiting } label: { icon("clock.arrow.circlepath") }
+                        .accessibilityLabel("\(library.waiting) waiting to send")
+                }
                 Button { sheet = .add } label: { icon("plus") }
                     .accessibilityLabel("Add link")
                 Button {
@@ -233,7 +242,7 @@ struct LibraryView: View {
                 Text(notice).frame(maxWidth: .infinity).banner(style, colors)
             } else if library.snapshot?.firstPage != nil, library.refreshing {
                 Text("Loading older saves…").frame(maxWidth: .infinity).banner(style, colors)
-            } else if library.waiting > 0 {
+            } else if !library.unsent.isEmpty {
                 // A page held for a decision is marked, since it won't send on its own.
                 Button { sheet = .waiting } label: {
                     HStack(spacing: 6) {
@@ -254,11 +263,11 @@ struct LibraryView: View {
                 let end = visibleCount < shown.count ? shown[visibleCount - 1].id : nil
                 List(Line.grouped(Array(shown.prefix(visibleCount)))) { line in
                     switch line {
-                    case .group(let index, let title):
+                    case .group(let title, let first, _):
                         Text(title).groupLabel(style, colors)
                             .accessibilityAddTraits(.isHeader)
                             .listRowBackground(colors.page).listRowSeparator(.hidden)
-                            .listRowInsets(EdgeInsets(top: index == 0 ? 12 : 22, leading: Keep.margin, bottom: 4, trailing: Keep.margin))
+                            .listRowInsets(EdgeInsets(top: first ? 12 : 22, leading: Keep.margin, bottom: 4, trailing: Keep.margin))
                     case .entry(let entry, let last):
                         Button {
                             if (entry.video && entry.bookmark.video == nil) ||
@@ -279,6 +288,8 @@ struct LibraryView: View {
                     }
                 }
                 .listStyle(.plain).scrollContentBackground(.hidden).scrollDismissesKeyboard(.immediately)
+                // Use the full count. A deletion can pull a replacement row into a full page.
+                .animation(animateRemoval ? .smooth(duration: 0.25) : nil, value: matches.count)
                 .environment(\.defaultMinListRowHeight, 1)
                 .refreshable { await library.refresh(retryDownloads: true) }
                 .id(shelf)
@@ -286,16 +297,23 @@ struct LibraryView: View {
         }
         .onChange(of: shelf) { visibleCount = 120 }
         .onChange(of: videoFilter) { visibleCount = 120 }
+        .onChange(of: search) { visibleCount = 120 }
+        .task(id: pendingEdits) {
+            showPendingEdits = false
+            guard pendingEdits else { return }
+            // Avoid flashing an icon for edits that sync immediately.
+            do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
+            showPendingEdits = true
+        }
         .task(id: Search(text: search, version: library.listVersion)) {
             guard !search.isEmpty else {
-                if results != nil { visibleCount = 120; results = nil }
+                if results != nil { results = nil }
                 return
             }
             let entries = library.entries
             let work = Task.detached(priority: .userInitiated) { LibraryRows(entries, search: search) }
             let next = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             guard !Task.isCancelled else { return }
-            visibleCount = 120
             results = next
         }
     }
@@ -581,13 +599,13 @@ extension ReadingStyle {
 
 /// The list's rows in order: a heading wherever the day's group changes, then the items under it.
 private enum Line: Identifiable {
-    case group(Int, String)
+    case group(String, first: Bool, occurrence: Int)
     // The last item of a group has no line beneath it.
     case entry(Entry, last: Bool)
 
     var id: String {
         switch self {
-        case .group(let index, _): "group-\(index)"
+        case .group(let title, _, let occurrence): "group-\(title)-\(occurrence)"
         case .entry(let entry, _): entry.id
         }
     }
@@ -595,8 +613,15 @@ private enum Line: Identifiable {
     static func grouped(_ entries: [Entry], now: Date = .now) -> [Line] {
         let titles = entries.map { $0.savedDate.map { SavedGroup.title($0, now: now) } ?? "Earlier" }
         var lines = [Line]()
+        // A deletion changes row offsets, not the identity of later headings.
+        // An undated save can split a day into two runs with the same title.
+        var occurrences = [String: Int]()
         for (index, entry) in entries.enumerated() {
-            if index == 0 || titles[index] != titles[index - 1] { lines.append(.group(index, titles[index])) }
+            let title = titles[index]
+            if index == 0 || title != titles[index - 1] {
+                lines.append(.group(title, first: index == 0, occurrence: occurrences[title, default: 0]))
+                occurrences[title, default: 0] += 1
+            }
             lines.append(.entry(entry, last: index == entries.count - 1 || titles[index + 1] != titles[index]))
         }
         return lines
