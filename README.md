@@ -24,11 +24,23 @@ PUBLIC_ORIGIN=https://keep.example.com ./url-keep serve
 
 `serve` keeps setup codes out of service logs. Run `./url-keep setup` separately for a new unattended installation. `PORT` changes the local port and `HOST` changes the listen address. Set `TRUST_PROXY=true` only when a trusted proxy controls all incoming traffic and replaces `X-Real-IP`.
 
-- **iPhone and iPad** — Open URL Keep and scan the QR code in web settings or enter the address. The code contains only the server URL. Sign in once for the native library and share extension. In Safari, wait for the article to load and choose **Share → URL Keep**. Pin it under **More → Edit → Favorites**. The app keeps the latest 20 articles and X reads, opened copies and their available recordings offline. Headphones in the library mean the audio is saved on this device. Change downloads in **Settings → Downloads**. Signing out removes downloads and reading positions from the device.
-- **Chrome** — Load the unpacked extension, enter the server address, grant access to that host and sign in. Pin the extension for one-click saves. Turn off **one-click save** in its settings to confirm each save.
-- **Web** — Open the same address. The reader downloads the latest 20 articles and X reads, plus items you open. Settings shows offline coverage and lets you download the entire library. Remote images can still need a connection.
+- **iPhone and iPad** — Open URL Keep and scan the QR code in web settings or enter the address. The code contains only the server URL. Sign in once for the native library and share extension. In Safari, wait for the article to load and choose **Share → URL Keep**. Pin it under **More → Edit → Favorites**.
+- **Chrome extension** — Load the unpacked extension, enter the server address, grant access to that host and sign in. Pin the extension for one-click saves. Turn off **one-click save** in its settings to confirm each save. The extension needs a connection.
+- **Web** — Open the same address and sign in. For offline launches, use HTTPS or localhost in a browser that allows site storage and service workers. Open the app online once on each device and let your downloads finish.
 
-On iPhone, a page shared while offline waits on the phone, and the app sends it once it reaches your server. Elsewhere saving needs a connection. Safari and Chrome can send the loaded page, including personalized or subscriber text. The server operator can read stored content. Other apps can share a link. URL Keep saves the link first and tries the public page if a loaded copy never arrives.
+Safari and Chrome can send the loaded page, including personalized or subscriber text. The server operator can read stored content. Other apps can share a link. URL Keep saves the link first and tries the public page if a loaded copy never arrives.
+
+## Offline reading
+
+The iPhone app and web reader keep the latest 20 articles and X reads by default, plus copies you open. Use the **Downloaded** filter (cloud with a checkmark) to see what you can read. To bring an older item with you, choose **Download** from its menu. If you open an undownloaded article offline, the app queues it for your next connection. When a new edition is arriving, you can keep reading the previous download.
+
+Before a trip, check the counts in **Settings → Downloads** on iPhone or **Settings → Offline reading** on the web. Choose **All items** or **Download the entire library** for every available reader copy. Headphones on iPhone mark downloaded audio. On the web, open a narrated article to save the recording if offline audio is enabled and space allows. Some publisher images may still need a connection.
+
+Without a connection you can search, read, resume, mark videos watched, add links, rename saves and delete them. Changes stay on this device across restarts. On iPhone, tap the pending count to read a captured Safari page while it waits to send. A link alone needs the server to fetch its text. Open URL Keep when connected to send pending changes and check any that need attention. A deletion takes down the public link only after the server accepts it.
+
+Signing out or clearing site data removes local copies and can discard unsent changes. Keep the app signed in while traveling. Browser storage can also be evicted if the device runs low on space.
+
+## Getting a full article
 
 A **Possible preview** opens with the available excerpt and a link to the publisher. On iPhone, tap **Read in…** to open the publisher’s app when available, or the original page on the web. For an offline copy, tap **Sign in to save full article** and sign in on the publisher’s page if needed. When the full text appears, the app sends the page to your URL Keep server and returns to the reader. **Save article** sends the page as it shows. If the publisher signs you in through another service, that service’s page opens over the publisher’s and closes when it is done. Some publishers and services restrict embedded sign-in. A website sign-in made in the reader also serves the share extension on this iPhone. Clear them with **Settings → Forget website sign-ins**.
 
@@ -84,6 +96,8 @@ Restore refuses to overwrite a library. It preserves accounts and passwords, inv
 ## Build from source
 
 Use the Node version in `.nvmrc` and run `npm ci`, `npm run build`, then `npm run package`. Find the executable in `apps/api/dist` and the verified archive and SHA-256 checksum in `dist`. Run `npm run typecheck`, `npm test` and `npm run test:portable` to verify the build. Article cleanup rules must hold for any site: structure, shared class names and published metadata, never a single site's markup or wording. Before changing one, run `npm run cleanup-report -- scripts/cleanup-sample.txt --out cleanup-report.md` (git ignores that file; it quotes page text) to see what cleanup removes from current pages in several languages.
+
+To check phone-sized browser layouts and offline behavior against the packaged server, build with `npm run build:app`, install the test browsers with `npx playwright install chromium webkit`, and run `npm run test:offline`. Add `-- --large` to exercise the 25,000-save limit. Each run creates temporary accounts and local data, holds verification open, stops the server, and checks downloads and queued changes after a restart. The reported timings are elapsed milliseconds.
 
 For a repeatable body-text check, use a local copy of the [Scrapinghub benchmark](https://github.com/scrapinghub/article-extraction-benchmark/tree/4a3bc979f76c0df73cb95fe272e2fc1b96f9f010) containing `ground-truth.json` and `html/`. Run `npm run --silent benchmark -- "$DATA" > before.json` before editing and `npm run --silent benchmark -- "$DATA" before.json > after.json` afterwards, keeping reports outside the checkout. Review the changed pages printed to stderr. Phrase overlap misses things like broken note links and preview status, so keep focused cases in the test suite.
 

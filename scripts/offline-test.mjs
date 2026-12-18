@@ -1,0 +1,206 @@
+// Run after build:app. Use the shipped executable, a private browser profile and disposable data.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+import { chromium, webkit } from "playwright";
+
+const count = process.argv.includes("--large") ? 25000 : 125;
+const binary = resolve("apps/api/dist", process.platform === "win32" ? "url-keep.exe" : "url-keep");
+const email = "reader@example.test";
+const password = "test account only";
+const link = "https://example.test/offline.mp4";
+const id = n => "10000000-0000-4000-8000-" + String(n).padStart(12, "0");
+
+function seed(db) {
+  const user = db.prepare("SELECT id FROM users WHERE owner=1").get().id;
+  const save = db.prepare(`INSERT INTO bookmarks
+    (id,user_id,url,normalized_url,bucket,title,title_source,saved_via,created_at,updated_at)
+    VALUES (?,?,?,?,'reading',?,'client','web',?,?)`);
+  const article = db.prepare(`INSERT INTO article_content
+    (id,bookmark_id,user_id,title,content_html,word_count,author,extraction_status,content_source,created_at,updated_at)
+    VALUES (?,?,?,?,?,300,'Reader','complete','server',?,?)`);
+  const now = Date.now();
+  db.exec("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
+  for (let n = 1; n <= count; n++) {
+    const date = new Date(now - n * 1000).toISOString();
+    const url = "https://example.test/" + n;
+    save.run(id(n), user, url, url, "Story " + n, date, date);
+    article.run("2" + id(n).slice(1), id(n), user, "Story " + n,
+      "<p>Saved on this device.</p>".repeat(60), date, date);
+  }
+  db.exec("COMMIT");
+}
+
+async function test(engine) {
+  const dir = mkdtempSync(join(tmpdir(), "keep-offline-"));
+  const probe = createServer();
+  probe.listen(0, "127.0.0.1");
+  await once(probe, "listening");
+  const { port } = probe.address();
+  await new Promise(done => probe.close(done));
+  const origin = "http://127.0.0.1:" + port;
+  const env = {
+    HOME: dir, USERPROFILE: dir, DATA_DIR: dir, SystemRoot: process.env.SystemRoot,
+    HOST: "127.0.0.1", PORT: String(port), PUBLIC_ORIGIN: origin, X_THREADS: "false",
+  };
+  let server, browser, db;
+  async function start() {
+    server = spawn(binary, ["serve"], { env, cwd: dir, stdio: ["ignore", "ignore", "inherit"] });
+    for (let i = 0; i < 100; i++) {
+      if (server.exitCode !== null || server.signalCode) throw new Error("Server exited");
+      if (await fetch(origin + "/api/ready").then(r => r.ok, () => false)) return;
+      await delay(100);
+    }
+    throw new Error("Server did not start");
+  }
+  async function stop() {
+    if (!server || server.exitCode !== null || server.signalCode) return;
+    const exit = once(server, "exit");
+    server.kill();
+    await exit;
+  }
+
+  try {
+    await start();
+    const code = execFileSync(binary, ["setup"], { env, cwd: dir, encoding: "utf8" }).trim();
+    const created = await fetch(origin + "/api/auth/redeem", {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json", "X-URL-Keep": "1" },
+      body: JSON.stringify({ email, password, code }),
+    });
+    assert.equal(created.status, 204);
+    await stop();
+    db = new DatabaseSync(join(dir, "keep.sqlite"));
+    seed(db);
+    await start();
+
+    browser = await engine.launch();
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    page.setDefaultTimeout(15000);
+    const errors = [], writes = [];
+    let manifests = 0;
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("request", request => {
+      const { pathname } = new URL(request.url());
+      if (pathname === "/api/sync/manifest") manifests++;
+      if (pathname.startsWith("/api/bookmarks") && request.method() !== "GET") writes.push(request.method());
+    });
+    const button = name => page.getByRole("button", { name, exact: true });
+    const story = title => page.getByText(title, { exact: true }).first();
+    const menu = async (title, name) => {
+      await button("options for " + title).click();
+      await page.getByRole("menuitem", { name, exact: true }).click();
+    };
+    const metrics = {};
+    let startTime = performance.now();
+    function record(name) { metrics[name] = Math.round(performance.now() - startTime); }
+
+    await page.goto(origin);
+    await page.locator('input[name="email"]').fill(email);
+    await page.locator('input[name="password"]').fill(password);
+    startTime = performance.now();
+    await button("sign in").click();
+    await story("Story 1").waitFor();
+    record("sign_in_to_list_ms");
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.ready;
+      if (!navigator.serviceWorker.controller) {
+        await new Promise(done => navigator.serviceWorker.addEventListener("controllerchange", done, { once: true }));
+      }
+    });
+    await page.waitForFunction(() => document.querySelectorAll('[aria-label="available offline"]').length >= 20);
+    record("recent_downloads_ms");
+    await page.waitForFunction(n => document.querySelector(".chip-count")?.textContent === String(n),
+      count, { timeout: 120000 });
+    await page.getByText("Loading older saves…").waitFor({ state: "hidden" });
+    record("full_list_ms");
+    assert.equal(manifests, 1 + Math.ceil((count - 100) / 500));
+
+    // A single edit from another phone must not refetch the entire library.
+    manifests = 0;
+    db.prepare("UPDATE bookmarks SET title='From elsewhere', title_source='user', updated_at=? WHERE id=?")
+      .run(new Date().toISOString(), id(1));
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await story("From elsewhere").waitFor();
+    assert.equal(manifests, 0);
+
+    // The list and text must appear even if the radio is up and verification never answers.
+    await stop();
+    const blocked = Promise.withResolvers();
+    const stalled = createServer((request, response) => {
+      if (request.url === "/api/auth/me") blocked.resolve();
+      if (!request.url.startsWith("/api/")) response.writeHead(503).end();
+    });
+    stalled.listen(port, env.HOST);
+    await once(stalled, "listening");
+    startTime = performance.now();
+    try {
+      await page.reload({ waitUntil: "commit" });
+      await story("From elsewhere").waitFor();
+      record("stalled_server_list_ms");
+      await story("From elsewhere").click();
+      await page.locator(".reader-content").waitFor();
+      await Promise.race([blocked.promise, delay(3000, null, { ref: false }).then(() => {
+        throw new Error("Missing verification");
+      })]);
+    } finally {
+      const closed = once(stalled, "close");
+      stalled.close();
+      stalled.closeAllConnections();
+      await closed;
+    }
+
+    // No server at all. Cover installed navigation, lazy routes and a false online signal.
+    await page.reload({ waitUntil: "commit" });
+    await page.locator(".reader-content").waitFor();
+    await page.goto(origin + "/settings");
+    await story("offline reading").waitFor();
+    startTime = performance.now();
+    await page.goto(origin + "/", { waitUntil: "commit" });
+    await story("From elsewhere").waitFor();
+    record("offline_list_ms");
+    await button("Download Story 25 when online").click();
+    await button("Download queued for Story 25").waitFor();
+    await menu("From elsewhere", "edit title");
+    await page.getByRole("textbox", { name: "title" }).fill("Renamed offline");
+    await button("save").click();
+    await story("Renamed offline").waitFor();
+    await menu("Story 2", "delete");
+    await button("delete").click();
+    await story("Story 2").waitFor({ state: "hidden" });
+    await page.getByRole("link", { name: "add url" }).click();
+    await page.getByRole("textbox", { name: "page address" }).fill(link);
+    await button("save").click();
+    await page.locator("dialog").waitFor({ state: "hidden" });
+    await page.reload({ waitUntil: "commit" });
+    await story("Renamed offline").waitFor();
+    await button("Download queued for Story 25").waitFor();
+    assert.equal(await story("Story 2").count(), 0);
+    assert.deepEqual(writes, []);
+
+    await start();
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.locator(".waiting-changes").waitFor({ state: "hidden" });
+    await page.getByRole("link", { name: /^downloaded,/ }).click();
+    await story("Story 25").waitFor();
+    assert.equal(db.prepare("SELECT title FROM bookmarks WHERE id=?").get(id(1)).title, "Renamed offline");
+    assert.equal(db.prepare("SELECT id FROM bookmarks WHERE id=?").get(id(2)), undefined);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM bookmarks WHERE url=?").get(link).n, 1);
+    assert.deepEqual(writes, ["PATCH", "DELETE", "POST"]);
+    assert.equal(manifests, 0);
+    assert.deepEqual(errors, []);
+    console.log(engine.name(), count, "saves", metrics);
+  } finally {
+    await browser?.close();
+    await stop();
+    db?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+for (const engine of [chromium, webkit]) await test(engine);
