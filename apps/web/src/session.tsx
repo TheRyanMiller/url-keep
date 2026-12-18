@@ -44,7 +44,6 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
   const [failure, setFailure] = useState<"offline" | "sync" | null>(null);
   const online = connected && failure !== "offline";
   const [partial, setPartial] = useState(false);
-  const [blocked, setBlocked] = useState<string | null>(null);
 
   const key = "download-all:" + activeScope();
   const [full, changeFull] = useState(() => {
@@ -99,13 +98,6 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
         .then((mod) => (key === activeScope() ? mod.auditOfflineAudio() : undefined))
         .catch(() => {});
     }
-    const onBlocked = (event: Event) => {
-      setBlocked((event as CustomEvent<string>).detail ?? "Close other URL Keep tabs, then reload.");
-    };
-    window.addEventListener("url-keep:database-blocked", onBlocked);
-    return () => {
-      window.removeEventListener("url-keep:database-blocked", onBlocked);
-    };
   }, [audio, auth.user]);
 
   const refresh = useCallback(
@@ -171,7 +163,7 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
         : partial
           ? "some saved items couldn’t download"
           : null;
-  const notice = blocked || (auth.user && connected && problem);
+  const notice = auth.user && connected && problem;
 
   const value = useMemo<OfflineState>(
     () => ({
@@ -193,12 +185,8 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
       {notice && (
         <div className="sync-notice" role="alert">
           {notice}
-          <button
-            className="text-action"
-            onClick={blocked ? () => location.reload() : () => void refresh()}
-            type="button"
-          >
-            {blocked ? "reload" : "retry"}
+          <button className="text-action" onClick={() => void refresh()} type="button">
+            retry
           </button>
         </div>
       )}

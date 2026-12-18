@@ -33,30 +33,10 @@ struct XSummary: Codable {
         if article { return words > 0 ? "Article · \(Int(ceil(Double(words) / 230))) min" : "X Article" }
         return count == 1 ? "1 post" : "\(count) posts"
     }
-
-    // Also clean a pre-upgrade, offline manifest. Never write the cleaned title to the bookmark.
-    static func legacy(_ bookmark: Entry.Bookmark) -> XSummary? {
-        guard bookmark.bucket == "reading", bookmark.extraction_status != "complete",
-              let address = bookmark.url.xAddress else { return nil }
-        var text = bookmark.title.replacing(#/(?i)^[^\n]{1,120}? on (?:X|Twitter):\s*["“]?/#, with: "")
-            .replacing(#/(?i)\s*(?:\/|\||[-–—])\s*(?:X|Twitter)\s*$/#, with: "")
-            .replacing(#/["”]$/#, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if let first = text.split(whereSeparator: \.isNewline).first { text = String(first) }
-        if let match = text.prefixMatch(of: #/[A-Z0-9][A-Z0-9’'&-]*(?: +[A-Z0-9][A-Z0-9’'&-]*){2,12}(?= +[A-Z][a-z]{2,} +[a-z])/#) {
-            text = String(match.0)
-        } else if let end = text.firstMatch(of: #/[.!?。！？]\s/#) {
-            text = String(text[...end.range.lowerBound])
-        }
-        if text.isEmpty || text == bookmark.url.absoluteString || text == bookmark.url.host {
-            text = address.handle.map { "Post by @" + $0 } ?? "Post on X"
-        }
-        if text.count > 100 { text = String(text.prefix(99)) + "…" }
-        return XSummary(post_id: address.id, title: text, handle: address.handle, article: address.article)
-    }
 }
 
 extension Entry {
-    var x: XSummary? { bookmark.x ?? XSummary.legacy(bookmark) }
+    var x: XSummary? { bookmark.x }
     var downloadID: String? { readable?.id ?? x?.copyID }
 
     func saves(in entries: [Entry]) -> [Entry] {

@@ -17,10 +17,13 @@ const windows = process.platform === "win32";
 const filename = windows ? "url-keep.exe" : "url-keep";
 const binary = resolve("apps/api/dist", filename);
 const chrome = process.argv[2] === "--chrome";
+const nodePackage = process.argv[2] === "--node";
 const suffix = windows ? ".zip" : ".tar.gz";
-const name = chrome
-  ? `url-keep-${pkg.version}-chrome.zip`
-  : `url-keep-${pkg.version}-${process.platform}-${process.arch}${suffix}`;
+const name = nodePackage
+  ? `${pkg.name}-${pkg.version}.tgz`
+  : chrome
+    ? `url-keep-${pkg.version}-chrome.zip`
+    : `url-keep-${pkg.version}-${process.platform}-${process.arch}${suffix}`;
 mkdirSync("dist", { recursive: true });
 const staging = mkdtempSync(resolve("dist/build-"));
 const archive = join(staging, name);
@@ -32,7 +35,23 @@ async function sha256(file) {
 }
 
 try {
-  if (chrome) {
+  if (nodePackage) {
+    // The package:node script built everything explicitly, even with lifecycle hooks disabled.
+    const packed = execFileSync(
+      process.execPath,
+      [process.env.npm_execpath, "pack", "--ignore-scripts", "--pack-destination", staging, "--json"],
+      { encoding: "utf8" },
+    );
+    const files = new Set(JSON.parse(packed)[0].files.map(file => file.path.replaceAll("\\", "/")));
+    const required = [
+      pkg.bin["url-keep"],
+      "apps/api/schema.sql",
+      "apps/api/restore.sql",
+      "apps/web/dist/index.html",
+      "apps/web/dist/sw.js",
+    ];
+    if (required.some(file => !files.has(file))) throw new Error("Incomplete Node package");
+  } else if (chrome) {
     const cwd = resolve("apps/extension/dist");
     const files = readdirSync(cwd).sort();
     const manifest = JSON.parse(readFileSync(join(cwd, "manifest.json"), "utf8"));
@@ -68,7 +87,7 @@ try {
       if ((await sha256(join(staging, file))) !== (await sha256(join("apps/extension/dist", file))))
         throw new Error("Extension verification failed");
     }
-  } else {
+  } else if (!nodePackage) {
     execFileSync("tar", ["-xf", archive, "-C", staging]);
     const extracted = join(staging, filename);
     if (

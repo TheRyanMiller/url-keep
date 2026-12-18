@@ -19,9 +19,9 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - run: npm run build
+      - run: npm run build:native
       - run: npm run test:portable
-      - run: npm run package
+      - run: npm run package:native
       - name: Check the local formula
         if: runner.os == 'macOS'
         run: npm run package:brew && ruby -c dist/Formula/url-keep.rb
@@ -31,13 +31,38 @@ jobs:
           path: dist/url-keep-*
           compression-level: 0
           if-no-files-found: error
-      - run: npm run package:chrome
+      - run: npm run build:extension && npm run package:chrome
         if: matrix.runner == 'ubuntu-24.04'
       - uses: actions/upload-artifact@v6
         if: matrix.runner == 'ubuntu-24.04'
         with:
           name: url-keep-chrome
           path: dist/*-chrome.zip*
+          if-no-files-found: error
+
+  node:
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.15.0
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: node apps/api/dist/node/cli.mjs version
+      - run: npm run package:node
+      - run: npm run test:node
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:setup
+      - uses: actions/upload-artifact@v6
+        if: runner.os == 'Linux'
+        with:
+          name: url-keep-node
+          path: dist/url-keep-*.tgz*
           if-no-files-found: error
 
   image:

@@ -3,7 +3,7 @@ import { videoInfo } from "@url-keep/shared";
 import { testDatabase } from "./test-database";
 import { saveBookmark } from "./save";
 import { bookmarkToApi, normalizeUrl } from "./utils";
-import { enrichVideo, migrateVideos } from "./video-metadata";
+import { enrichVideo } from "./video-metadata";
 
 const id = "AbCdef_-123";
 const watch = "https://www.youtube.com/watch?v=" + id;
@@ -44,33 +44,6 @@ it("deduplicates per account across video URLs without losing the selected start
   });
   expect(store.getSyncRevision("user-1")).toBeGreaterThan(revision);
   expect(store.db.all("SELECT * FROM extraction_jobs")).toEqual([]);
-});
-it("consolidates old saves without losing titles or mixing accounts", () => {
-  const store = testDatabase();
-  store.db.run(
-    "INSERT INTO users(id,email,password_hash,created_at) VALUES ('other','other@example.com','unused','today')",
-  );
-  for (const user of ["user-1", "other"])
-    for (const url of [watch, short]) {
-      store.db.run(
-        `INSERT INTO bookmarks(id,user_id,url,normalized_url,bucket,title,title_source,created_at,updated_at,saved_via) VALUES(?,?,?,?,'videos',?,?, 'today','today','web')`,
-        crypto.randomUUID(),
-        user,
-        url,
-        url,
-        user,
-        url === watch ? "user" : "fallback",
-      );
-    }
-  store.db.run("DELETE FROM video_metadata");
-  migrateVideos(store.db);
-  for (const user of ["user-1", "other"]) {
-    expect(store.getBookmarkByNormalizedUrl(user, watch)).toMatchObject({
-      title: user,
-      url: short,
-    });
-    expect(store.listManifest(user, { limit: 100 }).items).toHaveLength(1);
-  }
 });
 const lookup = (store: ReturnType<typeof testDatabase>, response: () => Response) => {
   const get = vi.fn(async () => response());

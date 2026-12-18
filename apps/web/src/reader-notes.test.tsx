@@ -11,10 +11,10 @@ function reader(html: string) {
     sourceUrl="https://review.example/story" header={<span>Read</span>} />);
 }
 
-it("separates cached popups before the browser breaks the paragraph, preserving note links", () => {
-  const pop = '<sup><a href="https://review.example/story#user-content-fn-ref">7</a><span>\n' +
-    '<p>Source <a href="https://example.org/source">here</a>.</p>\n</span></sup>';
-  const page = reader(`<p>The authors${pop} agree${pop}.</p>`);
+it("opens a shared footnote from either reference and preserves note links", () => {
+  const ref = '<sup><a data-keep-ref="7" href="#fn7">7</a></sup>';
+  const page = reader(`<p>The authors${ref} agree${ref}.</p>
+    <div data-keep-note="7"><p>Source <a href="https://example.org/source">here</a>.</p></div>`);
   const refs = page.getAllByRole("button", { name: "Note 7" });
   expect(refs).toHaveLength(2);
   expect(refs[0].closest("p")?.textContent).toBe("The authors7 agree7.");

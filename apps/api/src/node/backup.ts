@@ -1,17 +1,17 @@
 import { backup, DatabaseSync } from "node:sqlite";
-import { existsSync, linkSync, mkdirSync, unlinkSync } from "node:fs";
+import { createWriteStream, existsSync, linkSync, mkdirSync, unlinkSync } from "node:fs";
+import { pipeline } from "node:stream/promises";
 import { dirname } from "node:path";
 import { databaseFile, settings } from "./runtime";
 import { sql } from "./assets";
-import { Database, verifyDatabase } from "../database";
+import { checkSchema, Database, verifyDatabase } from "../database";
 import { makeId } from "../utils";
 
 export function openLibrary(file: string) {
   if (!existsSync(file)) throw new Error("No library at " + file);
   const source = new DatabaseSync(file, { readOnly: true });
   try {
-    if (!source.prepare("SELECT id FROM instance WHERE singleton=1").get())
-      throw new Error("Missing URL Keep instance");
+    checkSchema(source);
     return source;
   } catch (error) {
     source.close();
@@ -25,10 +25,19 @@ export async function snapshot(file: string, restore: boolean) {
   const destination = restore ? databaseFile : file;
   if (["", "-wal", "-shm", "-journal"].some((suffix) => existsSync(destination + suffix)))
     throw new Error("Destination already exists. Choose a new file or a fresh data directory.");
-  const source = openLibrary(restore ? file : databaseFile);
   const staging = destination + "." + makeId() + ".tmp";
+  // The host can read its private backup even when the container's UID can't.
+  // SQLite needs a seekable input, so spool it beside the destination, privately.
+  const input = restore && file === "-" ? staging + ".sqlite" : null;
+  let source: DatabaseSync | undefined;
   try {
-    if (restore) mkdirSync(dirname(destination), { recursive: true });
+    if (input) {
+      if (process.stdin.isTTY) throw new Error("Pipe a SQLite backup to restore - or specify its filename.");
+      mkdirSync(dirname(destination), { recursive: true });
+      await pipeline(process.stdin, createWriteStream(input, { flags: "wx", mode: 0o600 }));
+    }
+    source = openLibrary(restore ? input ?? file : databaseFile);
+    if (restore && !input) mkdirSync(dirname(destination), { recursive: true });
     await backup(source, staging);
     if (restore) {
       const db = new Database(staging);
@@ -48,7 +57,8 @@ export async function snapshot(file: string, restore: boolean) {
     if (restore) settings(true);
     linkSync(staging, destination);
   } finally {
-    source.close();
+    source?.close();
+    if (input && existsSync(input)) unlinkSync(input);
     if (existsSync(staging)) unlinkSync(staging);
   }
 }

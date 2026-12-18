@@ -1,4 +1,6 @@
-import { PASSWORD_MIN_LENGTH } from "@url-keep/shared";
+import { ApiError } from "@url-keep/api-client";
+import { emailSchema, PASSWORD_MIN_LENGTH } from "@url-keep/shared";
+import { Copy } from "lucide-react";
 import {
   Navigate,
   Route,
@@ -20,8 +22,8 @@ import { haptic, installHaptics } from "./haptics";
 import { useShownLocation } from "./screen-transition";
 import { AuthProvider, OfflineProvider, useAuth } from "./session";
 import { useTheme } from "./theme";
-import { Toaster } from "./toast";
-import { BrandLogo, PasswordField, StandaloneControls, formatError } from "./ui";
+import { toast, Toaster } from "./toast";
+import { BrandLogo, PasswordField, StandaloneControls, copyToClipboard, formatError } from "./ui";
 import { Library } from "./Library";
 import { Videos } from "./video/context";
 import { onDemand } from "./on-demand";
@@ -70,11 +72,59 @@ function RequireAuth({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+function SetupHelp() {
+  const commands = [
+    ["Source", "npm start -- setup"],
+    ["Docker Compose", "docker compose exec keep url-keep setup"],
+    ["Executable", "./url-keep setup"],
+    ["Installed CLI", "url-keep setup"],
+    ["Development", "npm run dev:setup"],
+  ];
+  return (
+    <details className="setup-help muted">
+      <summary>Get a setup code</summary>
+      <p>Run the command for your installation. It replaces the previous link or code.</p>
+      <dl>
+        {commands.map(([label, command]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>
+              <code>{command}</code>
+              <button
+                aria-label={`Copy ${label} setup command`}
+                className="icon-button"
+                type="button"
+                onClick={() => {
+                  void copyToClipboard(command).then(
+                    () => toast("command copied"),
+                    () => toast.error("couldn’t copy"),
+                  );
+                }}
+              >
+                <Copy aria-hidden="true" size={16} />
+              </button>
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </details>
+  );
+}
+
 function LoginPage() {
   const auth = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const setup = auth.instance.setup_required;
+  const { hash, pathname, search } = useLocation();
+  const [redeemed, setRedeemed] = useState(false);
+  const setup = auth.instance.setup_required && !redeemed;
+  const [linkCode, setLinkCode] = useState(() =>
+    setup ? /^#setup=(uk_[a-f0-9]{64})$/.exec(hash)?.[1] : undefined,
+  );
+  // Keep the code in this form only. A reload or Back must not replay the link.
+  useEffect(() => {
+    if (hash.startsWith("#setup=")) navigate({ pathname, search }, { replace: true });
+  }, [hash, navigate, pathname, search]);
   const [usingCode, setUsingCode] = useState(setup);
   const [code, setCode] = useState("");
   const [email, setEmail] = useState("");
@@ -88,11 +138,19 @@ function LoginPage() {
   const onSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
+    if (!emailSchema.safeParse(email).success) {
+      setError("Enter a valid email address, such as you@example.com.");
+      return;
+    }
     setBusy(true);
     setError(null);
 
+    let accepted = false;
     try {
-      if (usingCode) await auth.client.redeem(email, password, code);
+      if (usingCode) {
+        await auth.client.redeem(email, password, linkCode ?? code.trim());
+        accepted = true;
+      }
       const response = await auth.client.webLogin({
         email,
         password,
@@ -103,7 +161,18 @@ function LoginPage() {
     } catch (caught) {
       haptic("error");
       setBusy(false);
-      setError(formatError(caught, "login failed"));
+      if (accepted) {
+        setLinkCode(undefined);
+        setCode("");
+        setRedeemed(true);
+        setUsingCode(false);
+        setError("Your password was saved. Sign in to open your library.");
+      } else if (setup && caught instanceof ApiError && caught.code === "invalid_code") {
+        setLinkCode(undefined);
+        setError("Use the latest setup link or code. If you already created the account, reload to sign in.");
+      } else {
+        setError(formatError(caught, "login failed"));
+      }
     }
   };
 
@@ -117,13 +186,20 @@ function LoginPage() {
         <h1 className="page-title">
           {setup ? "create owner account" : usingCode ? "use a code" : "sign in"}
         </h1>
-        {usingCode && (
+        {setup && (
+          <p className="muted">
+            {linkCode
+              ? "You’ll use this account to sign in and invite others. No verification email is sent."
+              : "Open the private link in your server terminal or paste a one-time setup code below."}
+          </p>
+        )}
+        {usingCode && !linkCode && (
           <>
-            <p className="muted">
-              {setup
-                ? "Enter the one-time code shown in your server terminal. Run ./url-keep setup for a new code."
-                : "Enter your invitation or recovery code, the matching email and a new password."}
-            </p>
+            {setup ? <SetupHelp /> : (
+              <p className="muted">
+                Enter your invitation or recovery code, the matching email and a new password.
+              </p>
+            )}
             <label className="field">
               <span>{setup ? "setup code" : "one-time code"}</span>
               <input
@@ -131,6 +207,7 @@ function LoginPage() {
                 autoComplete="one-time-code"
                 autoCorrect="off"
                 minLength={16}
+                maxLength={256}
                 onChange={(e) => setCode(e.target.value)}
                 required
                 spellCheck={false}
@@ -146,6 +223,7 @@ function LoginPage() {
             autoCapitalize="none"
             autoComplete="email"
             autoCorrect="off"
+            maxLength={254}
             name="email"
             onChange={(event) => setEmail(event.target.value)}
             required
@@ -159,6 +237,7 @@ function LoginPage() {
           key={usingCode ? "new" : "current"}
           label={usingCode ? "new password" : "password"}
           minLength={usingCode ? PASSWORD_MIN_LENGTH : 1}
+          maxLength={512}
           name="password"
           onChange={(event) => setPassword(event.target.value)}
           placeholder={usingCode ? `at least ${PASSWORD_MIN_LENGTH} characters` : undefined}

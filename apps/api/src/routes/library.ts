@@ -7,7 +7,7 @@ import { configuration, narrationEnabled } from "../instance";
 import {
   CAPTURE_REQUEST_MAX_BYTES,
   MANIFEST_BATCH_LIMIT,
-  MANIFEST_MAX_LIMIT,
+  MANIFEST_FIRST_LIMIT,
   classifyBookmarkUrl,
   createBookmarkRequestSchema,
   updateBookmarkTitleRequestSchema,
@@ -19,16 +19,16 @@ import { runCapturedPageExtraction } from "../extraction";
 function parseManifestQuery(c: Context<AppEnv>) {
   const cursor = c.req.query("cursor")?.trim() || undefined;
   const rawLimit = c.req.query("limit");
-  const limit = rawLimit ? Number(rawLimit) : MANIFEST_MAX_LIMIT;
-  if (!Number.isInteger(limit) || limit < 1 || limit > MANIFEST_MAX_LIMIT) {
+  const maximum = cursor ? MANIFEST_BATCH_LIMIT : MANIFEST_FIRST_LIMIT;
+  const limit = rawLimit ? Number(rawLimit) : maximum;
+  if (!Number.isInteger(limit) || limit < 1 || limit > maximum) {
     return errorResponse(
       "invalid_request",
-      `limit must be an integer between 1 and ${MANIFEST_MAX_LIMIT}`,
+      `limit must be an integer between 1 and ${maximum}`,
       400,
     );
   }
-  const batch = cursor && !rawLimit && c.req.query("batch") === "1";
-  return { cursor, limit: batch ? MANIFEST_BATCH_LIMIT : limit };
+  return { cursor, limit };
 }
 
 function shareOrigin(c: Context<AppEnv>) {
@@ -104,7 +104,7 @@ library.get("/sync/revision", compress(), (c) => {
   const raw = c.req.query("since");
   if (raw && /^\d+$/.test(raw)) {
     const since = Number(raw);
-    const changes = store.manifestChanges(user, since, revision, MANIFEST_MAX_LIMIT);
+    const changes = store.manifestChanges(user, since, revision, MANIFEST_FIRST_LIMIT);
     if (changes) {
       const items = manifestItems(c, changes.items);
       if (store.getSyncRevision(user) === revision)
@@ -122,16 +122,14 @@ library.get("/sync/manifest", compress(), (c) => {
   try {
     const store = c.get("store");
     const user = c.get("auth").user.id;
-    const revision = store.getSyncRevision(user);
-    const result = store.listManifest(user, parsed);
-    const items = manifestItems(c, result.items);
-    c.header("Cache-Control", "no-store");
-    return c.json({
-      items,
-      next_cursor: result.nextCursor,
-      // Clients may keep this page during a first sync only if it belongs to the same revision.
-      revision: store.getSyncRevision(user) === revision ? revision : undefined,
+    // Read the revision and every row from one SQLite snapshot.
+    const page = store.db.transaction(() => {
+      const revision = store.getSyncRevision(user);
+      const result = store.listManifest(user, parsed);
+      return { revision, items: manifestItems(c, result.items), next_cursor: result.nextCursor };
     });
+    c.header("Cache-Control", "no-store");
+    return c.json(page);
   } catch (caught) {
     if (caught instanceof InvalidCursorError) {
       return errorResponse("invalid_cursor", "Manifest cursor is invalid", 400);

@@ -30,7 +30,7 @@ export function createApp() {
       describeInstance(c.env);
       return c.json({ ok: true });
     } catch {
-      return errorResponse("not_ready", "Check configuration and database migrations", 503);
+      return errorResponse("not_ready", "Check the server configuration and database", 503);
     }
   });
   app.use("*", async (c, next) => {

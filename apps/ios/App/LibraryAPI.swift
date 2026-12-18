@@ -39,10 +39,10 @@ struct Entry: Codable, Identifiable {
         let article_id: String
         let byte_size: Int
         let sha256: String
-        var duration_ms: Int? = nil
+        let duration_ms: Int
 
         /// How long the recording runs, to the minute.
-        var minutes: Int? { duration_ms.map { max(1, Int((Double($0) / 60_000).rounded())) } }
+        var minutes: Int { max(1, Int((Double(duration_ms) / 60_000).rounded())) }
     }
 
     var bookmark: Bookmark
@@ -94,8 +94,6 @@ struct LibrarySnapshot: Codable {
     var revision: Int?
     var entries: [Entry]
     let capabilities: Instance.Capabilities
-    // Older indices predate recording durations. A server can still legitimately omit one.
-    var format: Int? = 1
     // Keep refreshing previously downloaded saves even outside the automatic download window.
     var replacements: Set<String>?
     // Current article ID to the last readable version of this same bookmark.
@@ -168,7 +166,7 @@ struct LibraryAPI {
            let entries = merge(changes, into: previous.entries) {
             return LibrarySnapshot(revision: start, entries: entries, capabilities: info.capabilities)
         }
-        // An older server, a long absence or a change affecting the whole library.
+        // A long absence or a group-wide change requires a full snapshot.
         for _ in 0..<3 {
             let resume = previous?.firstPage?.revision == start && previous?.capabilities == info.capabilities
                 ? previous : nil
@@ -190,13 +188,11 @@ struct LibraryAPI {
 
     private func manifest(at revision: Int, resuming: LibrarySnapshot?, capabilities: Instance.Capabilities,
                           saveProgress: ((LibrarySnapshot) async throws -> Void)?) async throws -> ManifestRead {
-        struct Page: Decodable { let items: [Entry]; let next_cursor: String?; let revision: Int? }
+        struct Page: Decodable { let items: [Entry]; let next_cursor: String?; let revision: Int }
         var entries = resuming?.entries ?? []
         var ids = Set(entries.map(\.id))
         var cursors = Set<String>()
         var cursor = resuming?.firstPage?.cursor
-        var batch = cursor != nil
-        var stamped = true
         var saved = entries.count
         var lastSave = ContinuousClock.now
         func prefix(_ cursor: String) -> LibrarySnapshot {
@@ -204,43 +200,32 @@ struct LibraryAPI {
                   firstPage: .init(revision: revision, cursor: cursor))
         }
         while true {
-            var query = cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? []
-            if batch { query.append(URLQueryItem(name: "batch", value: "1")) }
+            let query = cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? []
             let data: Data
             do {
                 data = try await client.request("sync/manifest", token: session.token, query: query)
             } catch {
                 // Save the last good cursor on a drop, including pages received since a relaunch.
-                if stamped, entries.count > saved, let cursor, let saveProgress,
+                if entries.count > saved, let cursor, let saveProgress,
                    error is URLError || (error as? KeepError) == .server || (error as? KeepError) == .limited {
                     try await saveProgress(prefix(cursor))
                 }
                 throw error
             }
             let page = try JSONDecoder().decode(Page.self, from: data)
-            if let current = page.revision, current != revision { return .changed(current) }
-            if page.revision == nil { stamped = false }
-            guard page.items.count <= (batch ? 500 : 100) else { throw KeepError.incompatible }
+            if page.revision != revision { return .changed(page.revision) }
+            guard page.items.count <= (cursor == nil ? 100 : 500) else { throw KeepError.incompatible }
             for entry in page.items {
                 guard valid(entry) else { throw KeepError.incompatible }
                 if ids.insert(entry.id).inserted { entries.append(entry) }
             }
-            guard let next = page.next_cursor else {
-                // Current servers check each page against its revision. Only legacy pages
-                // need another round trip before we can keep the completed library.
-                if !stamped {
-                    let end = try await self.revision().revision
-                    if end != revision { return .changed(end) }
-                }
-                return .complete(entries)
-            }
+            guard let next = page.next_cursor else { return .complete(entries) }
             guard !next.isEmpty, !page.items.isEmpty, cursors.count < 250,
                   cursor != next, cursors.insert(next).inserted else {
                 throw KeepError.incompatible
             }
-            batch = page.revision != nil
             // On a slow first import, double the checkpoint size to bound disk writes.
-            if stamped, let saveProgress,
+            if let saveProgress,
                cursor == nil || (entries.count >= saved * 2 && ContinuousClock.now - lastSave >= .seconds(2)) {
                 try await saveProgress(prefix(next))
                 saved = entries.count

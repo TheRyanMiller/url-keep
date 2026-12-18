@@ -7,7 +7,12 @@ export function narrationEnabled(env: Omit<ServerContext, "DB">) {
 export function configuration(env: Omit<ServerContext, "DB">) {
   if (!env.TOKEN_PEPPER || env.TOKEN_PEPPER.length < 32)
     throw new Error("Invalid credential secret in the data directory");
-  const origin = serverOrigin(env.PUBLIC_ORIGIN);
+  let origin: string;
+  try {
+    origin = serverOrigin(env.PUBLIC_ORIGIN);
+  } catch {
+    throw new Error("Invalid PUBLIC_ORIGIN. Use an HTTPS address without a path, such as https://keep.example.com, or HTTP on localhost.");
+  }
   const narration = narrationEnabled(env);
   if (!!env.NARRATION_SERVICE_TOKEN?.trim() !== !!env.NARRATION_SERVICE_ORIGIN)
     throw new Error("Provide both narration origin and token or neither");
@@ -23,8 +28,11 @@ export function configuration(env: Omit<ServerContext, "DB">) {
     throw new Error("Invalid PUBLIC_SHARING");
   return {
     origin,
-    capabilities: { narration, public_sharing: env.PUBLIC_SHARING === "true",
-      ...(env.X_THREADS === "true" ? { x_threads: true } : {}) },
+    capabilities: {
+      narration,
+      public_sharing: env.PUBLIC_SHARING === "true",
+      x_threads: env.X_THREADS === "true",
+    },
   };
 }
 
@@ -36,7 +44,7 @@ export function describeInstance(env: ServerContext): Instance {
     fresh: number;
   }>(`SELECT id,epoch,NOT EXISTS(SELECT 1 FROM users) AS fresh
     FROM instance WHERE singleton=1`);
-  if (!row) throw new Error("Database migrations required");
+  if (!row) throw new Error("Missing URL Keep instance");
   return {
     id: row.id,
     epoch: row.epoch,

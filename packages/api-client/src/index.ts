@@ -23,8 +23,6 @@ import {
   loginRequestSchema,
   loginResponseSchema,
   manifestResponseSchema,
-  manifestBatchResponseSchema,
-  MANIFEST_BATCH_LIMIT,
   meResponseSchema,
   narrationResponseSchema,
   syncRevisionResponseSchema,
@@ -305,13 +303,11 @@ export class UrlKeepClient {
   async getManifest(cursor?: string, limit?: number): Promise<ManifestResponse> {
     const search = new URLSearchParams();
     if (cursor) search.set("cursor", cursor);
-    const batch = cursor && limit === MANIFEST_BATCH_LIMIT;
-    if (batch) search.set("batch", "1");
-    else if (limit) search.set("limit", String(limit));
+    if (limit) search.set("limit", String(limit));
     const suffix = search.size > 0 ? `?${search.toString()}` : "";
     return this.request(`/sync/manifest${suffix}`, {
       cache: "no-store",
-      schema: batch ? manifestBatchResponseSchema : manifestResponseSchema,
+      schema: manifestResponseSchema,
     });
   }
 

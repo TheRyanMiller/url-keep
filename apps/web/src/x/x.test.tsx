@@ -12,7 +12,6 @@ import {
   bindPrivateStorage,
   clearOfflineData,
   getBodyCoverage,
-  getOfflineBookmarks,
   getOfflineDb,
   getOfflineReadableBookmarkIds,
   getPrivateStorageGeneration,
@@ -106,7 +105,7 @@ it("downloads one offline copy with images for multiple saves, searches every an
   const items = [item("1"), item("2")];
   const client = {
     getSyncRevision: async () => ({ revision: 1 }),
-    getManifest: async () => ({ items, next_cursor: null }),
+    getManifest: async () => ({ revision: 1, items, next_cursor: null }),
     getXThread: vi.fn(async () => story),
   };
   const manager = new SyncManager(client as unknown as UrlKeepClient);
@@ -146,13 +145,7 @@ it("rejects late versions, expired copies and downloads for a signed-out account
   expect(await putOfflineX("1", story, generation)).toBe(false);
 });
 
-it("recognizes offline legacy titles, keeps saved articles in Reading and respects explicit links", async () => {
-  const old = item("1");
-  delete old.bookmark.x;
-  await replaceOfflineManifest([old], 1);
-  const [b] = await getOfflineBookmarks();
-  expect(libraryRows([b], "")[0].title).toBe("A full post");
-  expect(libraryRows([{ ...b, extraction_status: "complete" }], "")[0].x).toBeUndefined();
+it("prefers an explicit shared URL over an X link in the text", () => {
   const text = "https://example.com/essay https://x.com/writer/article/123";
   expect(sharedUrl(new URLSearchParams({ text }))).toBe("https://x.com/writer/article/123");
   expect(sharedUrl(new URLSearchParams({ text, url: "https://example.com/" }))).toBe(

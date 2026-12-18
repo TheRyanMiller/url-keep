@@ -36,8 +36,7 @@ final class ArticleText {
     static func parse(_ html: Data, base: URL) throws -> [ArticleBlock] {
         let options = HTML_PARSE_RECOVER.rawValue | HTML_PARSE_NOERROR.rawValue |
             HTML_PARSE_NOWARNING.rawValue | HTML_PARSE_NONET.rawValue
-        let source = separatePopups(html)
-        let doc = source.withUnsafeBytes { bytes in
+        let doc = html.withUnsafeBytes { bytes in
             htmlReadMemory(bytes.baseAddress?.assumingMemoryBound(to: CChar.self), Int32(bytes.count),
                            nil, "UTF-8", Int32(options))
         }
@@ -55,35 +54,6 @@ final class ArticleText {
         }
         guard !reader.blocks.isEmpty else { throw KeepError.incompatible }
         return reader.blocks
-    }
-
-    // A previously downloaded popup contains a paragraph inside a superscript.
-    // Move it before libxml closes the surrounding sentence at that paragraph.
-    private static func separatePopups(_ data: Data) -> Data {
-        guard data.range(of: Data("<sup>".utf8)) != nil else { return data }
-        let html = String(decoding: data, as: UTF8.self) as NSString
-        let pattern = ##"<sup>\s*(<a [^>]*href="[^"#]*#(?:user-content-)?(?:fn|footnote|note)[^"]*"[^>]*>)([0-9]{1,5})</a>\s*<span>\s*(<p>(?:(?!</?sup>)[\s\S])*?</p>)\s*</span>\s*</sup>"##
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return data }
-        let matches = regex.matches(in: html as String, range: NSRange(location: 0, length: html.length))
-        guard !matches.isEmpty else { return data }
-        var notes = [String: String]()
-        var prose = ""
-        var start = 0
-        for match in matches {
-            let number = html.substring(with: match.range(at: 2))
-            let body = html.substring(with: match.range(at: 3))
-            if let saved = notes[number], saved != body { continue }
-            notes[number] = body
-            prose += html.substring(with: NSRange(location: start, length: match.range.location - start))
-            let link = html.substring(with: match.range(at: 1)).dropFirst(3)
-            prose += "<sup><a data-keep-ref=\"\(number)\" \(link)\(number)</a></sup>"
-            start = NSMaxRange(match.range)
-        }
-        prose += html.substring(from: start)
-        for (number, body) in notes {
-            prose += "<div data-keep-note=\"\(number)\">\(body)</div>"
-        }
-        return Data(prose.utf8)
     }
 
     private func noteKey(_ node: xmlNodePtr, _ attributeName: String) -> String? {
@@ -196,19 +166,6 @@ final class ArticleText {
         text += part
     }
 
-    // Already downloaded copies have lost the publisher's hidden-label classes.
-    // Trim only an explicit suffix of a named link, retaining its styled runs.
-    private func trimLinkHint(_ url: URL) {
-        guard let (link, range) = text.runs[\.link].last, link == url,
-              text.runs.last?.inlinePresentationIntent?.contains(.code) != true,
-              let suffix = text[range].range(
-                of: #"[\s\u200b\u2060\ufeff]*[\(\[]\s*opens?\s+in\s+(?:a\s+)?new\s+(?:window|tab)\s*[\)\]]$"#,
-                options: [.regularExpression, .caseInsensitive]),
-              suffix.lowerBound != range.lowerBound else { return }
-        text.removeSubrange(suffix)
-        space = false
-    }
-
     private func walk(_ first: xmlNodePtr?, _ parent: Style) throws {
         var next = first
         while let node = next {
@@ -272,7 +229,6 @@ final class ArticleText {
             }
             if block { flush(parent.kind) }
             try walk(node.pointee.children, style)
-            if tag == "a", let url = style.link, style.kind != .code { trimLinkHint(url) }
             if block || tag == "li" { flush(style.kind) }
             if tag == "li" { marker = nil }
             if tag == "ul" || tag == "ol" { lists.removeLast() }
@@ -280,25 +236,16 @@ final class ArticleText {
     }
 }
 
-// Old downloads can still include the access check and the audio player's
-// duration. Leave the article itself intact, including quotations and code.
 struct ArticlePreview {
     let photo: ArticleBlock?
     let excerpt: ArticleBlock?
     let remaining: [ArticleBlock]
 
     init(_ blocks: [ArticleBlock]) {
-        let text = blocks.filter { block in
-            guard block.kind == .paragraph else { return true }
-            let line = String(block.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
-            return !line.isEmpty && line.range(of: Self.label, options: [.regularExpression, .caseInsensitive]) == nil
-        }
-        let image = text.first { if case .image = $0.kind { return true }; return false }
-        let first = text.first { $0.kind == .paragraph }
+        let image = blocks.first { if case .image = $0.kind { return true }; return false }
+        let first = blocks.first { $0.kind == .paragraph }
         photo = image
         excerpt = first
-        remaining = text.filter { $0.id != image?.id && $0.id != first?.id }
+        remaining = blocks.filter { $0.id != image?.id && $0.id != first?.id }
     }
-
-    private static let label = #"^(?:(?:you have a preview(?: view)? of this (?:article|story) while we (?:are checking|verify) your access[.!]?\s*)?(?:when we have confirmed (?:your )?access,? the full article content will load\.?)?|[·•]\s*\d{1,3}:\d{2}\s*min|already a subscriber\?\s*(?:log|sign) in\.?|(?:subscribe|log in|sign in) to (?:continue|keep) reading\.?)$"#
 }

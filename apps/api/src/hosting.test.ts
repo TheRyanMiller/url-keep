@@ -86,9 +86,13 @@ it("claims an owner once, validates web requests and revokes all credentials on 
   const discovery = await call("/instance", "GET", { Host: "www.keep.example" });
   expect(discovery.status).toBe(200);
   expect(discovery.headers.get("Content-Location")).toBe("https://keep.example/api/instance");
-  expect((await call("/auth/session", "POST", { Origin: "https://wrong.example" }, owner)).status).toBe(
-    403,
-  );
+  for (const path of ["/auth/session", "/auth/redeem"]) {
+    const response = await call(path, "POST", { Origin: "https://wrong.example" }, owner);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      error: { code: "wrong_origin", message: expect.stringContaining("https://keep.example") },
+    });
+  }
   expect((await call("/auth/redeem", "POST", {}, { ...owner, code: setup })).status).toBe(204);
   expect((await call("/auth/redeem", "POST", {}, { ...member, code: setup })).status).toBe(400);
   const web = await call("/auth/session", "POST", {}, owner);
@@ -323,31 +327,14 @@ it("streams a private snapshot across writes and round trips it into an empty ac
   expect(await (await call("/videos/progress", "GET", b)).json()).toMatchObject({items:[video.watch]});
 });
 
-it("round trips a migrated reader copy separately from a video with the same provider ID", async () => {
-  const { setup, env, call, store } = server();
+it("uses the same URL classification for imports and new saves", async () => {
+  const { setup, call, store } = server();
   await call("/auth/redeem", "POST", {}, { ...owner, code: setup });
   const headers = cookie(await call("/auth/session", "POST", {}, owner));
-  const user = meResponseSchema.parse(await (await call("/auth/me", "GET", headers)).json()).user.id;
-  const path = `/account/export?account=${user}&epoch=${describeInstance(env).epoch}&format=ndjson`;
-  const url = "https://www.youtube.com/live/Abcd1234567";
-  // A complete transcript kept its page URL when the video migration ran.
-  await call("/account/import", "POST", headers, snapshot);
-  store.db.run("UPDATE bookmarks SET url=?,normalized_url=? WHERE user_id=?", url, url, user);
-  const transcript = await (await call(path, "GET", headers)).json();
-  expect(transcript).toEqual({ ...snapshot, url });
-  store.db.run("DELETE FROM bookmarks WHERE user_id=?", user);
-  const video = { ...snapshot, url: "https://youtu.be/Abcd1234567", article: null };
-  for (const item of [video, transcript]) {
-    const imported = await call("/account/import", "POST", headers, item);
-    expect(await imported.json()).toEqual({ created: true });
+  for (const url of ["https://www.youtube.com/live/Abcd1234567", "https://x.com/writer/status/1"]) {
+    expect((await call("/account/import", "POST", headers, { ...snapshot, url })).status).toBe(400);
   }
-  const copy = store.getBookmarkByNormalizedUrl(user, url)!;
-  expect(copy).toMatchObject({ bucket: "reading", extractionStatus: "complete" });
-  expect(store.db.all("SELECT bookmark_id FROM video_metadata")).toHaveLength(1);
-  const lines = (await (await call(path, "GET", headers)).text()).trim().split("\n");
-  expect(lines.map((line) => JSON.parse(line))).toEqual(expect.arrayContaining([transcript, video]));
-  expect((await call("/bookmarks/" + copy.id, "DELETE", headers)).status).toBe(204);
-  expect(await (await call(path, "GET", headers)).json()).toEqual(video);
+  expect(store.db.all("SELECT id FROM bookmarks")).toEqual([]);
 });
 
 it("streams large libraries a record at a time and releases readers on cancellation and error", async () => {

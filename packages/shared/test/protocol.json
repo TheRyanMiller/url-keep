@@ -6,7 +6,8 @@
     "setup_required": false,
     "capabilities": {
       "public_sharing": false,
-      "narration": false
+      "narration": false,
+      "x_threads": false
     },
     "limits": {
       "capture_bytes": 5242880

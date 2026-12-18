@@ -22,6 +22,13 @@ const write = (c: Context<AppEnv>) => !["HEAD", "GET", "OPTIONS"].includes(c.req
 function fromReader(c: Context<AppEnv>) {
   return c.req.header("X-URL-Keep") === "1" && c.req.header("Origin") === configuration(c.env).origin;
 }
+function wrongOrigin(c: Context<AppEnv>) {
+  return errorResponse(
+    "wrong_origin",
+    "Open " + configuration(c.env).origin + " to sign in. If the address changed, update PUBLIC_ORIGIN on the server.",
+    403,
+  );
+}
 function canAttempt(c: Context<AppEnv>, email: string) {
   return (
     allowed(c.env, "ip:" + (c.env.SOURCE_IP ?? "local"), 80) && allowed(c.env, "account:" + email, 12)
@@ -34,7 +41,7 @@ function clearSession(c: Context<AppEnv>) {
 export const accounts = new Hono<AppEnv>();
 
 accounts.post("/auth/redeem", async (c) => {
-  if (!fromReader(c)) return forbidden();
+  if (!fromReader(c)) return wrongOrigin(c);
   const input = await parseJsonBody(c, redeemSchema);
   if (input instanceof Response) return input;
   if (!canAttempt(c, input.email)) return limited();
@@ -49,7 +56,7 @@ accounts.post("/auth/redeem", async (c) => {
 
 for (const kind of ["web", "device"] as const) {
   accounts.post(kind === "web" ? "/auth/session" : "/auth/login", async (c) => {
-    if (kind === "web" && !fromReader(c)) return forbidden();
+    if (kind === "web" && !fromReader(c)) return wrongOrigin(c);
     const input = await parseJsonBody(c, loginRequestSchema);
     if (input instanceof Response) return input;
     if (!canAttempt(c, input.email)) return limited();

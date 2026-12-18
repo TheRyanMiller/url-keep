@@ -29,8 +29,7 @@ it("marks a possible preview under the title and explains it behind the info ico
 
 it("puts the publisher, photo and excerpt first while preserving the saved text", () => {
   const props = {
-    contentHtml: "<p>You have a preview view of this article while we are checking your access. When we have confirmed access, the full article content will load.</p>" +
-      '<p>First paragraph.</p><p>· 8:57 min</p><figure><img src="https://img.example/story" alt="The harbor"></figure>' +
+    contentHtml: '<p>First paragraph.</p><figure><img src="https://img.example/story" alt="The harbor"></figure>' +
       "<p>Last paragraph.</p>",
     extractionStatus: "complete" as const,
     header: <span>Reader</span>,
@@ -47,7 +46,7 @@ it("puts the publisher, photo and excerpt first while preserving the saved text"
   expect(screen.getByText("First paragraph.")).toBeVisible();
   expect(screen.getByRole("link", { name: "Read in The Harbor Post" })).toHaveAttribute("href", props.sourceUrl);
   expect(screen.getAllByRole("img", { name: "The harbor" })).toHaveLength(1);
-  expect(screen.queryByText(/checking your access|8:57|2 min|Listen/)).toBeNull();
+  expect(screen.queryByText(/2 min|Listen/)).toBeNull();
   fireEvent.click(screen.getByText("More from the saved copy"));
   expect(screen.getByText("Last paragraph.")).toBeVisible();
   view.rerender(<ReaderDocument {...props} sourceAvailable={false} />);

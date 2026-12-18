@@ -1,4 +1,4 @@
-import { xAddress, xHasCopy, xTitle, type XSummary } from "@url-keep/shared";
+import { xHasCopy, type XSummary } from "@url-keep/shared";
 import type { SVGProps } from "react";
 import type { LibraryBookmark } from "../offline/db";
 
@@ -27,26 +27,10 @@ export function shelf(b: LibraryBookmark) {
   return b.x ? "x" : b.bucket;
 }
 
-// An offline library from a previous app version has no X metadata yet.
 export function asXBookmark(item: LibraryBookmark): LibraryBookmark {
-  if (item.extraction_status === "complete" || item.bucket !== "reading") return item;
-  const address = xAddress(item.url);
-  if (!address) return item;
-  const x: XSummary = item.x ?? {
-    post_id: address.id,
-    article: address.article,
-    words: 0,
-    status: "link",
-    name: null,
-    handle: address.handle,
-    title: xTitle(item.title, address.handle),
-    group_id: null,
-    version: null,
-    count: 0,
-    partial: false,
-    expires_at: null,
-  };
-  return { ...item, x, title: item.title_source === "user" ? item.title : x.title, image_url: null };
+  if (!item.x) return item;
+  const title = item.title_source === "user" ? item.title : item.x.title;
+  return { ...item, title, image_url: null };
 }
 
 export type LibraryRow = LibraryBookmark & { saves?: LibraryBookmark[] };

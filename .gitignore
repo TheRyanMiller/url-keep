@@ -18,6 +18,10 @@ DerivedData/
 
 /data/
 /apps/api/data/
+*.sqlite
+*.sqlite-*
+*.sqlite.*.tmp
+/url-keep-*.tgz
 
 # Cleanup reports quote publishers' text
 cleanup-report.md

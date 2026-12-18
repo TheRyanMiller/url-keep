@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Store } from "./store";
 import { runOneNarrationCleanup } from "./cleanup";
 import { authorizedNarrationAudio, getBookmarkNarration, requestNarration } from "./narration";
-import { migrateCitationMetadata, migrateNarrationHints } from "./narration-text";
 import type { ArticleContentRecord, ServerContext } from "./types";
 
 const USER_ID = "00000000-0000-4000-8000-000000000001";
@@ -123,84 +122,6 @@ describe("URL Keep narration domain", () => {
       else if (behavior === "short" || behavior === "resume") expect(ranges).toEqual([first, last, last]);
       else expect(ranges).toEqual([first, last]);
       expect(getBookmarkNarration(env, USER_ID, BOOKMARK_ID)?.status).toBe("ready");
-    },
-  );
-
-  it.each([true, false])("only recounts confirmed popups and preserves the archived copy (%s)", popup => {
-    const { DB: db } = environment();
-    const html = popup
-      ? '<p>One<sup><a href="#fn1">1</a><span><p>Old note.</p></span></sup> more.</p>'
-      : '<p>See https://example.org/source.</p>';
-    const oldText = popup ? "Old note." : "See https://example.org/source.";
-    db.run("UPDATE article_content SET content_html = ?", html);
-    db.run("UPDATE bookmarks SET share_id = 'keep-this-share'");
-    db.run(
-      "INSERT INTO narrations(id, article_id, service_job_id, text_sha256, status, created_at, updated_at) " +
-      "VALUES ('old', ?, 'old-job', ?, 'pending', 'now', 'now')",
-      ARTICLE_ID, hash("sha256", "Document title.\n" + oldText),
-    );
-    const store = new Store(db);
-    const revision = store.getSyncRevision(USER_ID);
-    db.transaction(() => migrateCitationMetadata(db));
-    expect(db.get("SELECT id, word_count, content_html FROM article_content")).toEqual({
-      id: ARTICLE_ID, word_count: popup ? 2 : 16, content_html: html,
-    });
-    expect(db.get("SELECT share_id FROM bookmarks")).toEqual({ share_id: "keep-this-share" });
-    expect(db.get("SELECT stale FROM narrations")).toEqual({ stale: Number(popup) });
-    expect(store.getSyncRevision(USER_ID) > revision).toBe(popup);
-    expect(db.get("SELECT 1 FROM narration_cleanup_jobs")).toBeNull();
-  });
-
-  it.each([true, false])(
-    "replaces old audio on demand only if a hint was spoken (%s)",
-    async (spoken) => {
-      const env = environment();
-      const db = env.DB;
-      const store = new Store(db);
-      const link = '<a href="/docs">notes\u2060<span>(opens in a new window)</span></a>';
-      const html = spoken
-        ? "<p>Read the " + link + ".</p>"
-        : "<p>Read the notes.</p><table><tr><td>" + link + "</td></tr></table>";
-      const clean = "Document title.\nRead the notes.";
-      const oldText = spoken ? "Document title.\nRead the notes (opens in a new window)." : clean;
-      db.run("UPDATE article_content SET content_html = ?", html);
-      db.run("UPDATE bookmarks SET share_id = 'keep-this-share'");
-      db.run(
-        "INSERT INTO narrations(id, article_id, service_job_id, text_sha256, status, engine_fingerprint, " +
-          "audio_sha256, byte_size, duration_ms, created_at, updated_at, finished_at) " +
-          "VALUES ('old', ?, 'old-job', ?, 'ready', 'engine', ?, 10, 1000, 'now', 'now', 'now')",
-        ARTICLE_ID,
-        hash("sha256", oldText),
-        AUDIO_SHA256,
-      );
-      const before = store.getSyncRevision(USER_ID);
-      const provider = vi.fn(async (url: string, init: RequestInit) => {
-        expect(init.method).toBe("PUT");
-        expect(JSON.parse(String(init.body))).toEqual({
-          text: clean,
-          text_sha256: hash("sha256", clean),
-        });
-        return Response.json({ id: url.split("/").at(-1), status: "queued" });
-      });
-      vi.stubGlobal("fetch", provider);
-
-      db.transaction(() => migrateNarrationHints(db));
-      expect(provider).not.toHaveBeenCalled();
-      expect(store.getSyncRevision(USER_ID)).toBe(before + Number(spoken));
-      expect(store.getArticleBodyById(USER_ID, ARTICLE_ID)?.contentHtml).toBe(html);
-      expect(db.get("SELECT share_id FROM bookmarks")).toEqual({ share_id: "keep-this-share" });
-      expect(db.get("SELECT 1 FROM narration_cleanup_jobs")).toBeNull();
-      const listed = store.listManifest(USER_ID, { limit: 1 }).items[0].narration;
-      expect(listed?.id ?? null).toBe(spoken ? null : "old");
-      expect(getBookmarkNarration(env, USER_ID, BOOKMARK_ID)?.id ?? null).toBe(
-        spoken ? null : "old",
-      );
-      const requested = await requestNarration(env, USER_ID, BOOKMARK_ID);
-      expect(requested.created).toBe(spoken);
-      expect(provider).toHaveBeenCalledTimes(Number(spoken));
-      expect(db.get("SELECT service_job_id FROM narration_cleanup_jobs")).toEqual(
-        spoken ? { service_job_id: "old-job" } : null,
-      );
     },
   );
 

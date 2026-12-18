@@ -93,14 +93,8 @@ actor LibraryFiles {
     }
 
     init(session: Session, root: URL = LibraryFiles.root, audio: AudioTransport? = nil) {
-        self.init(id: session.libraryID, root: root, audio: audio,
-                  editFile: Self.pendingFile(for: session, root: root))
-    }
-
-    init(id: UUID, root: URL = LibraryFiles.root, audio: AudioTransport? = nil, editFile: URL? = nil) {
-        let folder = root.appending(path: id.uuidString, directoryHint: .isDirectory)
-        directory = folder
-        self.editFile = editFile ?? folder.appending(path: "edits")
+        directory = root.appending(path: session.libraryID.uuidString, directoryHint: .isDirectory)
+        editFile = Self.pendingFile(for: session, root: root)
         fetchAudio = audio ?? { try await KeepClient.session.download(for: $0) }
     }
 
@@ -141,12 +135,6 @@ actor LibraryFiles {
         guard !closed else { throw CancellationError() }
         try Self.prepareDirectory(directory)
         let data = try? Data(contentsOf: directory.appending(path: "index"), options: .mappedIfSafe)
-        // Move the previous per-login queue once, without decoding or replacing its contents.
-        let legacy = directory.appending(path: "edits")
-        if editFile != legacy && manager.fileExists(atPath: legacy.path) {
-            try Self.prepareDirectory(editFile.deletingLastPathComponent())
-            try manager.moveItem(at: legacy, to: editFile)
-        }
         // A damaged queue must neither block access to downloaded articles nor get overwritten.
         let pending = (try? Data(contentsOf: editFile)).flatMap { try? JSONDecoder().decode([LibraryEdit].self, from: $0) }
         editsUnreadable = pending == nil && manager.fileExists(atPath: editFile.path)
@@ -154,33 +142,24 @@ actor LibraryFiles {
         let places = read([String: ReadingPlace].self, "places") ?? [:]
         let files = try contents()
         let xPlaces = read([String: String].self, "x-places") ?? [:]
-        // New completion markers live beside the HTML. Only old photo directories need a stat.
-        var photographed = files["pictured"] ?? []
-        for id in (files["photos"] ?? []).subtracting(photographed) {
-            if manager.fileExists(atPath: directory.appending(path: id + ".photos/complete").path) {
-                photographed.insert(id)
-            }
-        }
         func local(_ snapshot: LibrarySnapshot?) -> Local {
             Local(snapshot: snapshot, edits: edits, editsUnreadable: editsUnreadable, requested: files["request"] ?? [],
                   articles: (files["html"] ?? []).intersection(allowed),
                   threads: (files["xread"] ?? []).intersection(threadExpiry.keys), xPlaces: xPlaces,
                   recordings: (files["mp3"] ?? []).intersection(allowed), pendingAudio: files["narrating"] ?? [],
-                  places: places, photographed: photographed)
+                  places: places, photographed: files["pictured"] ?? [])
         }
         guard let data else { return local(nil) }
         // Keep the file actor available for a tap on a downloaded row during decoding.
         let loading = Task.detached(priority: .userInitiated) {
             try? JSONDecoder().decode(LibrarySnapshot.self, from: data)
         }
-        var showedPage = false
         if let showRecent, let recent = read(Recent.self, "recent"),
            recent.digest == Data(SHA256.hash(data: data)) {
             let first = LibrarySnapshot(revision: nil, entries: recent.entries, capabilities: recent.capabilities,
                                         previousArticles: recent.previousArticles)
             allow(first)
             await showRecent(local(first))
-            showedPage = true
         }
         var snapshot = await loading.value
         guard !closed else { throw CancellationError() }
@@ -191,8 +170,6 @@ actor LibraryFiles {
         if let snapshot {
             allow(snapshot)
             try pruneThreads(files)
-            // Libraries from before the launch cache can still use it on their next opening.
-            if showRecent != nil, !showedPage, snapshot.entries.count > 1000 { saveRecent(snapshot, data: data) }
         }
         return local(snapshot)
     }
@@ -218,7 +195,7 @@ actor LibraryFiles {
         allowed.formUnion(snapshot.entries.compactMap { $0.narration?.id })
         pictures = Set(snapshot.entries.compactMap { $0.picture.map(Self.pictureName) })
         threadExpiry = [:]
-        if snapshot.capabilities.x_threads == true {
+        if snapshot.capabilities.x_threads {
             for entry in snapshot.entries {
                 guard let x = entry.x, let id = x.copyID, let expiry = x.expires_at, x.valid else { continue }
                 threadExpiry[id] = expiry

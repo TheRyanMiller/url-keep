@@ -1,10 +1,10 @@
 # X posts, threads and Articles in URL Keep
 
-Save a public X link from the browser, the iOS share sheet or the add dialog. Each new save starts a lookup. Existing bookmarks and imports get the same compact rows immediately and load when opened. The [X tab](../apps/web/src/x/library.tsx) counts a verified chain once, with a jump target for each saved post. A video attached to a post stays in X.
+Save a public X link from the browser, the iOS share sheet or the add dialog. Each new save starts a lookup. Imported links get the same compact rows immediately and load when opened. The [X tab](../apps/web/src/x/library.tsx) counts a verified chain once, with a jump target for each saved post. A video attached to a post stays in X.
 
 ## Supported links
 
-The [shared parser](../packages/shared/src/x.ts) accepts status and Article links on x.com, twitter.com, fxtwitter.com and fixupx.com, including mobile hosts, photo and video suffixes, and the /i/web/status form. It keeps numeric IDs as decimal strings. The original URL survives for **Open original**, and a manual rename takes precedence over the generated headline. Search includes the saved URLs, author, handle and title. Historical completed reader copies stay in Reading.
+The [shared parser](../packages/shared/src/x.ts) accepts status and Article links on x.com, twitter.com, fxtwitter.com and fixupx.com, including mobile hosts, photo and video suffixes, and the /i/web/status form. It keeps numeric IDs as decimal strings. The original URL survives for **Open original**, and a manual rename takes precedence over the generated headline. Search includes the saved URLs, author, handle and title.
 
 A native Article can have two IDs. A public /{handle}/article/{post-id} link and its publishing status identify the same post. The internal /i/article/{article-id} form can return a sign-in page, and the provider may only know the publishing post ID. If a lookup fails, the saved link stays in the library. A publishing post whose Article explicitly names that internal ID joins the links. The reader never infers a match from titles.
 
@@ -19,7 +19,7 @@ X supplies structured Article blocks. The [Article parser](../apps/api/src/x/art
 
 ## Storage and refresh
 
-[SQLite](../apps/api/migrations/0011_x_threads.sql) stores private per-account snapshots and a membership index. Protocol 1 keeps the reading bucket and adds optional X metadata and an instance capability. The [worker](../apps/api/src/x/worker.ts) publishes under a lease, charges each shared copy once and deletes it on last removal. Public sharing and narration are unavailable for X copies. Export includes the original bookmarks. A restore drops derived X copies and pending lookups.
+[SQLite](../apps/api/schema.sql) stores private per-account snapshots and a membership index. Protocol 1 keeps the reading bucket and adds optional X metadata and an instance capability. The [worker](../apps/api/src/x/worker.ts) publishes under a lease, charges each shared copy once and deletes it on last removal. Public sharing and narration are unavailable for X copies. Export includes the original bookmarks. A restore drops derived X copies and pending lookups.
 
 New saves and explicit refreshes fetch automatically. The server sends public post IDs to FxEmbed and requests bounded images from X's media host. Neither service receives the reader's URL Keep credentials, signed-in X page, or cookies. A self-hosted server that cannot use these services can run with X_THREADS=false for link-only support. This clears saved X copies and stops new lookups while preserving the original links.
 

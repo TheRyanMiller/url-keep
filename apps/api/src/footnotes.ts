@@ -1,5 +1,5 @@
 import { parseHTML } from "linkedom";
-import { forEachFootnote, separateSavedNotes } from "@url-keep/shared";
+import { forEachFootnote } from "@url-keep/shared";
 
 const NOTE_ID = /^(?:user-content-)?(?:fn|footnote|note|cite_note)(?:[-_:]|\d)/i;
 const ENDNOTES = '[data-footnotes], .footnotes, .endnotes, [role="doc-endnotes"]';
@@ -120,10 +120,9 @@ export function removeFootnotes(root: Element) {
 }
 
 export function readingText(html: string) {
-  const content = separateSavedNotes(html);
-  if (!content.includes("data-keep-note")) return html.replace(/<[^>]*>/g, " ");
+  if (!html.includes("data-keep-note")) return html.replace(/<[^>]*>/g, " ");
   const { document } = parseHTML("<html><body></body></html>");
-  document.body.innerHTML = content;
+  document.body.innerHTML = html;
   removeFootnotes(document.body);
   return document.body.innerText;
 }

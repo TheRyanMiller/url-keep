@@ -1,4 +1,4 @@
-// Run after build:app. Use the shipped executable, a private browser profile and disposable data.
+// Run after build:native. Use the shipped executable, a private browser profile and disposable data.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";

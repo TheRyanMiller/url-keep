@@ -271,7 +271,7 @@ struct LibraryView: View {
                     case .entry(let entry, let last):
                         Button {
                             if (entry.video && entry.bookmark.video == nil) ||
-                                (entry.x != nil && library.capabilities.x_threads != true) { openURL(entry.bookmark.url) }
+                                (entry.x != nil && !library.capabilities.x_threads) { openURL(entry.bookmark.url) }
                             else { path.append(entry.id) }
                         } label: {
                             LibraryRow(entry: entry, library: library, divider: !last)

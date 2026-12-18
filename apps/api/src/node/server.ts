@@ -1,4 +1,5 @@
-import { serve } from "@hono/node-server";
+import { createServer, type Server, type RequestListener } from "node:http";
+import { getRequestListener } from "@hono/node-server";
 import { getMimeType } from "hono/utils/mime";
 import { readerAssets } from "./assets";
 import { Hono } from "hono";
@@ -6,14 +7,12 @@ import { compress } from "hono/compress";
 import { api } from "../app";
 import { startJobs } from "../jobs";
 import { issueSetup } from "../accounts";
-import { runtime, port, host } from "./runtime";
+import { runtime, port, host, directory, setupLink } from "./runtime";
 import { fetchPage } from "./fetch";
 import { describeInstance } from "../instance";
 import { findSharePreview, withSharePreview } from "../share-preview";
 
-export function start(interactive: boolean) {
-  const env = runtime();
-  const info = describeInstance(env);
+function webReader(env: ReturnType<typeof runtime>) {
   const reader = new Hono();
   const asset = readerAssets();
   reader.use("*", async (c, next) => {
@@ -30,7 +29,6 @@ export function start(interactive: boolean) {
   });
   reader.use("/assets/*", compress());
   reader.get("*", (c) => {
-    if (!asset) return c.notFound();
     const name = c.req.path.slice(1) || "index.html";
     const content = asset(name);
     if (!content && (name.startsWith("assets/") || name.startsWith("icons/"))) return c.notFound();
@@ -42,42 +40,61 @@ export function start(interactive: boolean) {
     if (preview) return c.body(withSharePreview(new TextDecoder().decode(asset("index.html")!), preview));
     return c.body(content ?? asset("index.html")!);
   });
+  return reader;
+}
+
+type Options = {
+  setupCommand: string;
+  development?: (server: Server) => Promise<{ middlewares: RequestListener; close(): Promise<void> }>;
+};
+
+export async function start(interactive: boolean, options: Options) {
+  const server = createServer();
+  const dev = await options.development?.(server);
+  const env = runtime();
+  const info = describeInstance(env);
+  const reader = dev?.middlewares ?? getRequestListener(webReader(env).fetch, { hostname: host });
   const backend = api();
-  const server = serve(
-    {
-      port,
-      hostname: host,
-      fetch(request, bindings) {
-        const path = new URL(request.url).pathname;
-        if (path === "/api" || path.startsWith("/api/")) {
-          const source = process.env.TRUST_PROXY === "true" ? request.headers.get("X-Real-IP") : null;
-          return backend.fetch(request, {
-            ...env,
-            SOURCE_IP: source || bindings.incoming.socket.remoteAddress,
-            FETCH_PAGE: fetchPage,
-          });
-        }
-        return reader.fetch(request);
-      },
-    },
-    () => {
-      console.log("URL Keep ready at", env.PUBLIC_ORIGIN);
-      if (info.setup_required) {
-        if (interactive) console.log("One-time setup code:", issueSetup(env.DB, env.TOKEN_PEPPER));
-        else console.log("Run url-keep setup to get a one-time code.");
-      }
-    },
-  );
-  server.once("error", (error) => {
-    console.error("Unable to listen on " + host + ":" + port + ". " + error.message);
+  const handleApi = getRequestListener((request, bindings) => {
+    const source = process.env.TRUST_PROXY === "true" ? request.headers.get("X-Real-IP") : null;
+    return backend.fetch(request, {
+      ...env,
+      SOURCE_IP: source || bindings.incoming.socket.remoteAddress,
+      FETCH_PAGE: fetchPage,
+    });
+  }, { hostname: host });
+  server.on("request", (req, res) => {
+    if (/^\/api(?:[/?]|$)/.test(req.url ?? "")) void handleApi(req, res);
+    else void reader(req, res);
+  });
+  server.once("error", (error: NodeJS.ErrnoException) => {
+    console.error(error.code === "EADDRINUSE"
+      ? `Port ${port} is already in use on ${host}. Stop the other server or set PORT to a free port.`
+      : `Unable to listen on ${host}:${port}. ${error.message}`);
     process.exit(1);
+  });
+  server.listen(port, host, () => {
+    if (interactive && info.setup_required) {
+      console.log("URL Keep is ready. Open this private link to create your owner account.\n");
+      console.log(setupLink(env.PUBLIC_ORIGIN, issueSetup(env.DB, env.TOKEN_PEPPER)));
+      console.log("\nIf you need a new code, run", options.setupCommand);
+    } else {
+      console.log("URL Keep ready at", env.PUBLIC_ORIGIN);
+      if (info.setup_required) console.log("Get a one-time owner code with", options.setupCommand);
+    }
+    console.log("Data directory", directory);
+    if (interactive) console.log("Press Ctrl+C to stop.");
   });
 
   const stopJobs = startJobs({ ...env, FETCH_PAGE: fetchPage });
   async function shutdown() {
     // Unfinished leases and cleanup requests are durable on the next start.
     setTimeout(() => process.exit(1), 20000).unref();
-    await Promise.all([stopJobs(), new Promise<void>((resolve) => server.close(() => resolve()))]);
+    await Promise.all([
+      stopJobs(),
+      dev?.close(),
+      new Promise<void>((resolve) => server.close(() => resolve())),
+    ]);
     env.DB.close();
     process.exit(0);
   }

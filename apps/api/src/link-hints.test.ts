@@ -49,27 +49,3 @@ it("drops hidden link annotations before scoring or counting article text", () =
     deriveNarrationText({ title: "Ferry service", contentHtml: clean.contentHtml }).text,
   ).toContain("summer schedule, including the overnight route.");
 });
-
-it("removes hints from old copies without flattening link labels or changing prose", () => {
-  const title = "Ferry service";
-  const copy = (suffix: string) =>
-    '<p>See <a href="/docs"><span><code>mode</code></span>' +
-    suffix +
-    '</a>, then <a href="/notes">the notes [opens in new tab]</a>.</p>' +
-    "<p>The label (opens in a new window) is optional.</p>" +
-    '<p>Keep <a href="/only">(opens in a new tab)</a> and ' +
-    '<a href="/code"><code>example (opens in a new window)</code></a>.</p>';
-  const result = deriveNarrationText({
-    title,
-    contentHtml: copy("\u2060<span>(opens in a new window)</span>"),
-  });
-  expect(result).toEqual(deriveNarrationText({ title, contentHtml: copy("") }));
-  expect(result.text).toBe(
-    [
-      "Ferry service.",
-      "See mode, then the notes.",
-      "The label (opens in a new window) is optional.",
-      "Keep (opens in a new tab) and example (opens in a new window).",
-    ].join("\n"),
-  );
-});

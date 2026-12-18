@@ -1,5 +1,5 @@
 import { ApiError, type UrlKeepClient } from "@url-keep/api-client";
-import { MANIFEST_BATCH_LIMIT, MANIFEST_MAX_LIMIT, type ManifestItem, type XThread } from "@url-keep/shared";
+import { MANIFEST_BATCH_LIMIT, MANIFEST_FIRST_LIMIT, type ManifestItem, type XThread } from "@url-keep/shared";
 import {
   activeScope,
   appendFirstSync,
@@ -162,7 +162,7 @@ export class SyncManager {
       const { items, removed } = changes;
       const ids = [...removed, ...items.map(item => item.bookmark.id)];
       const copies = items.flatMap(item => item.article ? [item.article.id] : []);
-      if (ids.length > 0 && ids.length <= MANIFEST_MAX_LIMIT &&
+      if (ids.length > 0 && ids.length <= MANIFEST_FIRST_LIMIT &&
           ids.length === new Set(ids).size && copies.length === new Set(copies).size) {
         if (!await replaceOfflineManifest(items, start, this.generation, changes)) return false;
         this.installed();
@@ -176,19 +176,16 @@ export class SyncManager {
     const initial = resume && local?.initial?.revision === start ? local.initial : undefined;
     let cursor = initial?.cursor;
     let appending = !!initial;
-    let batched = !!initial;
     let published = 0;
     if (initial) this.startHydration();
     do {
-      const limit = batched ? MANIFEST_BATCH_LIMIT : MANIFEST_MAX_LIMIT;
+      const limit = cursor ? MANIFEST_BATCH_LIMIT : MANIFEST_FIRST_LIMIT;
       const response = await this.client.getManifest(cursor, limit);
       if (!isPrivateStorageGenerationCurrent(this.generation)) return true;
       if (response.items.length > limit) {
         throw new Error("manifest page exceeded its limit");
       }
-      if (response.revision != null && response.revision !== start) return false;
-      if (appending && response.revision !== start) return false;
-      batched = response.revision === start;
+      if (response.revision !== start) return false;
       for (const item of response.items) {
         if (items.has(item.bookmark.id)) {
           throw new Error("manifest returned a duplicate bookmark");
@@ -205,7 +202,7 @@ export class SyncManager {
         }
         seenCursors.add(response.next_cursor);
       }
-      if (appending || (!local && !cursor && response.next_cursor && batched)) {
+      if (appending || (!local && !cursor && response.next_cursor)) {
         const appended = await appendFirstSync(response.items, start, cursor, response.next_cursor, this.generation);
         if (!appended && appending) return false;
         appending = appended;
@@ -223,10 +220,8 @@ export class SyncManager {
       cursor = response.next_cursor || undefined;
     } while (cursor);
 
-    const end = batched ? start : (await this.client.getSyncRevision()).revision;
-    if (start !== end) return false;
     if (!isPrivateStorageGenerationCurrent(this.generation)) return true;
-    await replaceOfflineManifest([...items.values()], end, this.generation);
+    await replaceOfflineManifest([...items.values()], start, this.generation);
     this.installed();
     return true;
   }

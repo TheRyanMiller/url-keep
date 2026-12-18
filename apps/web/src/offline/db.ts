@@ -193,16 +193,6 @@ export function isPrivateStorageGenerationCurrent(generation: number): boolean {
   return generation === privateStorageGeneration;
 }
 
-function notifyBlockedUpgrade() {
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(
-      new CustomEvent("url-keep:database-blocked", {
-        detail: "Close other URL Keep tabs, then reload to finish the offline database upgrade.",
-      }),
-    );
-  }
-}
-
 export function getOfflineDb() {
   if (!scope) throw new Error("No active library");
   return dbPromise ??= openPrivateDb(scope);
@@ -210,15 +200,9 @@ export function getOfflineDb() {
 
 function openPrivateDb(identity: string) {
   return openDB<OfflineDBSchema>("url-keep:" + identity, 3, {
-    upgrade(db, previous, _next, tx) {
+    upgrade(db) {
       db.createObjectStore("outbox", { keyPath: "key", autoIncrement: true });
-      if (previous >= 2) return;
       db.createObjectStore("x_threads", { keyPath: "version" });
-      if (previous >= 1) {
-        // An older client may have discarded optional X fields at this revision.
-        void tx.objectStore("sync_meta").clear();
-        return;
-      }
       db.createObjectStore("bookmarks", { keyPath: "id" });
       db.createObjectStore("sync_meta", { keyPath: "key" });
       db.createObjectStore("audio_settings", { keyPath: "key" });
@@ -228,7 +212,6 @@ function openPrivateDb(identity: string) {
       meta.createIndex("by-article", "id", { unique: true });
       db.createObjectStore("article_bodies", { keyPath: "article_id" });
     },
-    blocked: notifyBlockedUpgrade,
     blocking(_currentVersion, _blockedVersion, event) {
       (event.target as IDBDatabase | null)?.close();
       if (identity === scope) dbPromise = null;

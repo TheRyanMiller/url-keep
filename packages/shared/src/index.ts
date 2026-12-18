@@ -12,8 +12,8 @@ export const ARTICLE_TITLE_MAX_CHARS = 300;
 export const ARTICLE_SITE_NAME_MAX_CHARS = 120;
 export const ARTICLE_AUTHOR_MAX_CHARS = 300;
 export const ARTICLE_PUBLISHED_DATE_MAX_CHARS = 100;
-export const MANIFEST_MAX_LIMIT = 100;
-// Keep the first screen small. Compatible clients can fetch more per subsequent trip.
+// Keep the first screen and incremental updates small.
+export const MANIFEST_FIRST_LIMIT = 100;
 export const MANIFEST_BATCH_LIMIT = 500;
 
 import { bookmarkBucketSchema } from "./url";
@@ -27,7 +27,7 @@ export const instanceSchema = z.object({
   epoch: z.string().regex(/^[a-f0-9]{32}$/),
   protocol: z.literal(1),
   setup_required: z.boolean(),
-  capabilities: z.object({ narration: z.boolean(), public_sharing: z.boolean(), x_threads: z.boolean().optional() }),
+  capabilities: z.object({ narration: z.boolean(), public_sharing: z.boolean(), x_threads: z.boolean() }),
   limits: z.object({ capture_bytes: z.number().int().positive() }),
 });
 export type Instance = z.infer<typeof instanceSchema>;
@@ -177,19 +177,15 @@ export const syncRevisionResponseSchema = z.object({
   revision: z.number().int().nonnegative(),
   changes: z.object({
     since: z.number().int().nonnegative(),
-    items: z.array(manifestItemSchema).max(MANIFEST_MAX_LIMIT),
-    removed: z.array(z.string().uuid()).max(MANIFEST_MAX_LIMIT),
+    items: z.array(manifestItemSchema).max(MANIFEST_FIRST_LIMIT),
+    removed: z.array(z.string().uuid()).max(MANIFEST_FIRST_LIMIT),
   }).optional(),
 });
 
 export const manifestResponseSchema = z.object({
-  items: z.array(manifestItemSchema).max(MANIFEST_MAX_LIMIT),
-  next_cursor: z.string().nullable(),
-  revision: z.number().int().nonnegative().optional(),
-});
-
-export const manifestBatchResponseSchema = manifestResponseSchema.extend({
   items: z.array(manifestItemSchema).max(MANIFEST_BATCH_LIMIT),
+  next_cursor: z.string().nullable(),
+  revision: z.number().int().nonnegative(),
 });
 
 export const bookmarkShareSchema = z.object({

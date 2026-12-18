@@ -144,7 +144,7 @@ function Reader({ id }: { id: string }) {
     }
   }
 
-  // Opening an older save requests just this post. An error leaves a manual
+  // Opening an imported link requests just this post. An error leaves a manual
   // retry, never a new lookup on each manifest poll.
   const requested = useRef(false);
   useEffect(() => {

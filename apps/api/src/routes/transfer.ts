@@ -8,7 +8,7 @@ import {
   xAddress,
 } from "@url-keep/shared";
 import { parseJsonBody, errorResponse, type AppEnv } from "../http";
-import { normalizePageUrl, normalizeUrl, makeId } from "../utils";
+import { normalizeUrl, makeId } from "../utils";
 import { sanitizeClientHtml } from "../sanitize";
 import { readingText } from "../footnotes";
 import { countWords, utf8ByteLength } from "../extraction";
@@ -43,13 +43,13 @@ transfer.post("/account/import", async (c) => {
   const userId = c.get("auth").user.id;
   let normalizedUrl: string;
   try {
-    // A saved reader copy keeps its own page identity even when the same
-    // provider ID also exists in the library as a playable video.
-    normalizedUrl = record.article ? normalizePageUrl(record.url) : normalizeUrl(record.url);
+    normalizedUrl = normalizeUrl(record.url);
   } catch {
     return errorResponse("invalid_url", "Invalid import URL", 400);
   }
-  const bucket = record.article ? "reading" : classifyBookmarkUrl(normalizedUrl).bucket;
+  const { bucket, autoExtract } = classifyBookmarkUrl(normalizedUrl);
+  if (record.article && !autoExtract)
+    return errorResponse("invalid_article", "Only an article URL can have a reader copy", 400);
   const store = c.get("store");
   const bookmark = {
     id: makeId(),
@@ -65,10 +65,10 @@ transfer.post("/account/import", async (c) => {
     createdAt: record.created_at,
     updatedAt: record.updated_at,
   } as const;
-  if (!record.article && xAddress(record.url) && store.getBookmarkByNormalizedUrl(userId, normalizedUrl))
+  if (xAddress(record.url) && store.getBookmarkByNormalizedUrl(userId, normalizedUrl))
     return c.json({ created: false });
   const queries = [store.bookmarkStatement(bookmark)];
-  const x = !record.article && xSaveStatement(bookmark, false);
+  const x = xSaveStatement(bookmark, false);
   if (x) queries.push(x);
   if (record.watch && bucket === "videos") {
     const { position, duration, watched } = record.watch;

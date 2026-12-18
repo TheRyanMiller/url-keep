@@ -1,6 +1,5 @@
 import { ApiError } from "@url-keep/api-client";
 import {
-  isAccessLabel,
   toReadableBookmarkUrl,
   type ExtractionStatus,
   type ArticleFailureCode,
@@ -140,18 +139,10 @@ function articleContainsImage(images: string[], imageUrl: string, sourceUrl: str
   return !!target && images.some(image => imageAssetKey(image, sourceUrl) === target);
 }
 
-// Handle copies saved before the server started dropping access messages too.
-// The original remains intact. Keep the rest available even for false positives.
 function previewParts(html: string) {
   const template = document.createElement("template");
   template.innerHTML = html;
   const root = template.content;
-  for (const block of root.querySelectorAll("p, div")) {
-    if (block.closest("pre, code, blockquote, table") || block.querySelector("img, p, div, code")) continue;
-    const text = block.textContent?.trim() ?? "";
-    if (isAccessLabel(text) || /^(?:already a subscriber\?\s*(?:log|sign) in|(?:subscribe|log in|sign in) to (?:continue|keep) reading)\.?$/i.test(text))
-      block.remove();
-  }
   const photo = root.querySelector<HTMLImageElement>("img[src]");
   const image = photo?.getAttribute("src");
   const alt = photo?.alt;

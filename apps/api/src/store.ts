@@ -223,26 +223,20 @@ export class Store {
   }
 
   getBookmarkByNormalizedUrl(userId: string, normalizedUrl: string): BookmarkRecord | null {
-    const lookup = (url: string) => this.db.get<BookmarkRow>(
-      `${bookmarkSelectSql()} WHERE b.user_id = ? AND b.normalized_url = ? LIMIT 1`,
+    const row = this.db.get<BookmarkRow>(
+      `${bookmarkSelectSql()} WHERE b.user_id = ? AND b.normalized_url = ?`,
       userId,
-      url,
+      normalizedUrl,
     );
-    const row = lookup(normalizedUrl);
     if (row) return mapBookmark(row);
     const address = xAddress(normalizedUrl);
-    if (address) {
-      const legacy = this.db.get<{ bookmark_id: string }>(
-        "SELECT bookmark_id FROM x_saves WHERE user_id=? AND post_id=? ORDER BY rowid LIMIT 1",
-        userId, address.id,
-      );
-      return legacy ? this.getBookmarkById(userId, legacy.bookmark_id) : null;
-    }
-    // An existing phone share can be upgraded from a browser and vice versa.
-    // Keep the saved address and prefer an exact match if both already exist.
-    const story = /^(https:\/\/(?:www\.)?nytimes\.com\/\d{4}\/\d{2}\/\d{2}\/[^?#]+\.html)(\?smid=nytcore-ios-share)?$/.exec(normalizedUrl);
-    if (!story) return null;
-    return mapBookmark(lookup(story[2] ? story[1] : story[1] + "?smid=nytcore-ios-share"));
+    if (!address) return null;
+    // A native X article can have a different ID from its published post.
+    const article = this.db.get<{ bookmark_id: string }>(
+      "SELECT bookmark_id FROM x_saves WHERE user_id=? AND post_id=? AND article_ref IS NOT NULL LIMIT 1",
+      userId, address.id,
+    );
+    return article ? this.getBookmarkById(userId, article.bookmark_id) : null;
   }
 
   getBookmarkById(userId: string, id: string): BookmarkRecord | null {
@@ -254,8 +248,7 @@ export class Store {
     return mapBookmark(row);
   }
 
-  // Missing revisions can represent a group-wide change or a library predating the log.
-  // In either case the caller falls back to a complete snapshot.
+  // A change to an entire thread needs a complete snapshot.
   manifestChanges(userId: string, since: number, revision: number, limit: number) {
     if (since < 0 || since >= revision || revision - since > 512) return;
     const rows = this.db.all<{ bookmark_id: string }>(
@@ -312,7 +305,7 @@ export class Store {
         FROM bookmarks b
         LEFT JOIN video_metadata v ON v.bookmark_id = b.id
         LEFT JOIN article_content ac ON ac.bookmark_id = b.id AND ac.user_id = b.user_id
-        LEFT JOIN narrations n ON n.article_id = ac.id AND n.status = 'ready' AND n.stale = 0
+        LEFT JOIN narrations n ON n.article_id = ac.id AND n.status = 'ready'
         WHERE ${clauses.join(" AND ")}
         ORDER BY b.created_at DESC, b.id DESC
         LIMIT ?

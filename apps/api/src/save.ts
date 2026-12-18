@@ -64,8 +64,6 @@ export function saveBookmark(store: Store, userId: string, parsed: CreateBookmar
   }
 
   const existingContent = store.getArticleContentByBookmarkId(userId, existing.id);
-  if (existingContent?.extractionStatus === "complete" && classification.bucket === "videos")
-    return { bookmark: existing, content: existingContent, created: false };
   // Supply only the page's own fields. Displayed metadata can include temporary
   // provider results that must never be copied onto the underlying bookmark.
   const nextBookmark = {

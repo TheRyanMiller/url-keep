@@ -54,7 +54,7 @@ const client = {
     if (!server.reachable) throw new ApiError(503, "service_unavailable", "try later");
     return { revision: server.revision };
   }),
-  getManifest: vi.fn(async () => ({ items: [saved()], next_cursor: null })),
+  getManifest: vi.fn(async () => ({ revision: server.revision, items: [saved()], next_cursor: null })),
   getArticleBody: vi.fn(async () => "<p>Night ferries.</p>"),
   enableBookmarkShare: vi.fn(async () => {
     server.shareUrl = readerUrl;

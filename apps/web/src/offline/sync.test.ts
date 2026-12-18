@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type UrlKeepClient } from "@url-keep/api-client";
-import type { ManifestItem } from "@url-keep/shared";
+import type { ManifestItem, ManifestResponse } from "@url-keep/shared";
 import {
   bindPrivateStorage,
   clearOfflineData,
@@ -53,7 +53,7 @@ function item(title: string, ordinal = 1): ManifestItem {
 
 function client(options: {
   revisions: number[];
-  pages: Array<{ items: ManifestItem[]; next_cursor: string | null; revision?: number }>;
+  pages: ManifestResponse[];
   body?: (articleId: string) => Promise<string>;
 }) {
   const getSyncRevision = vi.fn();
@@ -90,7 +90,7 @@ describe("changes made on the phone", () => {
   const edited = { ...original, bookmark: { ...original.bookmark, title: "Edited", title_source: "user" as const } };
 
   function api() {
-    const read = client({ revisions: [1, 2, 2], pages: [{ items: [added, edited], next_cursor: null }] });
+    const read = client({ revisions: [1, 2], pages: [{ revision: 2, items: [added, edited], next_cursor: null }] });
     return Object.assign(read.api, {
       instance: vi.fn().mockResolvedValue(instance),
       saveBookmark: vi.fn().mockResolvedValue({ item: added, outcome: "queued" }),
@@ -405,7 +405,7 @@ describe("SyncManager", () => {
 
   it("falls back to a stable full list on inconsistent changes", async () => {
     await replaceOfflineManifest([item("Before")], 1);
-    const remote = client({ revisions: [], pages: [{ items: [item("Verified")], next_cursor: null }] });
+    const remote = client({ revisions: [], pages: [{ revision: 2, items: [item("Verified")], next_cursor: null }] });
     remote.getSyncRevision.mockResolvedValueOnce({
       revision: 2, changes: { since: 1, items: [item("Bad")], removed: [item("Bad").bookmark.id] },
     }).mockResolvedValueOnce({ revision: 2 });
@@ -424,8 +424,8 @@ describe("SyncManager", () => {
     });
     const current = item("Current");
     const remote = client({
-      revisions: [7, 7],
-      pages: [{ items: [current], next_cursor: null }],
+      revisions: [7],
+      pages: [{ revision: 7, items: [current], next_cursor: null }],
     });
     const manager = new SyncManager(remote.api);
 
@@ -445,7 +445,7 @@ describe("SyncManager", () => {
     const talk = item("Talk");
     talk.bookmark.bucket = "videos";
     talk.bookmark.video = { provider: "youtube", id: "AbCdEfGhI01", start: 30 };
-    const remote = client({ revisions: [1, 1], pages: [{ items: [talk], next_cursor: null }] });
+    const remote = client({ revisions: [1], pages: [{ revision: 1, items: [talk], next_cursor: null }] });
     const manager = new SyncManager(remote.api);
     await manager.syncOnce();
     expect((await manager.getBookmarks())[0]?.video).toEqual(talk.bookmark.video);
@@ -454,8 +454,8 @@ describe("SyncManager", () => {
   it("reconciles a late publish response after a different tab has synced a revoke", async () => {
     const story = item("Tides");
     await replaceOfflineManifest([story], 1);
-    const page = { items: [story], next_cursor: null };
-    const remote = client({ revisions: [3, 3, 3, 3], pages: [page, page] });
+    const page = { revision: 3, items: [story], next_cursor: null };
+    const remote = client({ revisions: [3, 3], pages: [page, page] });
     const publisher = new SyncManager(remote.api);
     await new SyncManager(remote.api).syncOnce();
     await publisher.setShareUrl(story.bookmark.id, story.article!.id, "https://example.com/expired");
@@ -477,8 +477,8 @@ describe("SyncManager", () => {
   it("checks a fresh revision when a save completes during foreground sync", async () => {
     await replaceOfflineManifest([], 1);
     const remote = client({
-      revisions: [1, 2, 2],
-      pages: [{ items: [item("From iPhone")], next_cursor: null }],
+      revisions: [1, 2],
+      pages: [{ revision: 2, items: [item("From iPhone")], next_cursor: null }],
     });
     const manager = new SyncManager(remote.api);
     await Promise.all([manager.syncOnce(), manager.syncAfterMutation()]);
@@ -491,7 +491,7 @@ describe("SyncManager", () => {
     const first = item("New");
     const remote = client({
       revisions: [2],
-      pages: [{ items: [first, { ...item("Other", 2), article: first.article }], next_cursor: null }],
+      pages: [{ revision: 2, items: [first, { ...item("Other", 2), article: first.article }], next_cursor: null }],
     });
     const manager = new SyncManager(remote.api);
     await expect(manager.syncOnce()).rejects.toThrow("duplicate article");
@@ -504,7 +504,7 @@ describe("SyncManager", () => {
     remote.getManifest.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
-          release = () => resolve({ items: [item("Private")], next_cursor: null });
+          release = () => resolve({ revision: 3, items: [item("Private")], next_cursor: null });
         }),
     );
     const manager = new SyncManager(remote.api);
@@ -534,10 +534,10 @@ describe("SyncManager", () => {
 
   it("restarts once when the revision changes during pagination", async () => {
     const remote = client({
-      revisions: [1, 2, 2, 2],
+      revisions: [1, 2],
       pages: [
-        { items: [item("Moving")], next_cursor: null },
-        { items: [item("Stable")], next_cursor: null },
+        { revision: 2, items: [item("Moving")], next_cursor: null },
+        { revision: 2, items: [item("Stable")], next_cursor: null },
       ],
     });
     const manager = new SyncManager(remote.api);
@@ -549,10 +549,10 @@ describe("SyncManager", () => {
   it("preserves the accepted snapshot after two unstable attempts", async () => {
     await replaceOfflineManifest([item("Existing")], 1);
     const remote = client({
-      revisions: [2, 3, 3, 4],
+      revisions: [2, 3],
       pages: [
-        { items: [item("Unstable one")], next_cursor: null },
-        { items: [item("Unstable two")], next_cursor: null },
+        { revision: 3, items: [item("Unstable one")], next_cursor: null },
+        { revision: 4, items: [item("Unstable two")], next_cursor: null },
       ],
     });
     const manager = new SyncManager(remote.api);
@@ -568,7 +568,7 @@ describe("SyncManager", () => {
     });
     const remote = client({
       revisions: [4],
-      pages: [{ items: [item("Single flight")], next_cursor: null }],
+      pages: [{ revision: 4, items: [item("Single flight")], next_cursor: null }],
     });
     remote.getSyncRevision
       .mockReset()
@@ -598,24 +598,24 @@ describe("SyncManager", () => {
     const first = Array.from({ length: 100 }, (_, index) => item(`Item ${index}`, index + 1));
     const second = [item("Item 100", 101)];
     const remote = client({
-      revisions: [9, 9],
+      revisions: [9],
       pages: [
-        { items: first, next_cursor: "page-2" },
-        { items: second, next_cursor: null },
+        { revision: 9, items: first, next_cursor: "page-2" },
+        { revision: 9, items: second, next_cursor: null },
       ],
     });
     const manager = new SyncManager(remote.api);
     await manager.syncOnce();
     expect(await manager.getBookmarks()).toHaveLength(101);
-    expect(remote.getManifest).toHaveBeenNthCalledWith(2, "page-2", 100);
+    expect(remote.getManifest).toHaveBeenNthCalledWith(2, "page-2", 500);
   });
 });
 
 it("keeps equal revisions, old bodies and late responses separate across accounts and restores", async () => {
   const first = item("A");
   const a = client({
-    revisions: [2, 2],
-    pages: [{ items: [first], next_cursor: null }],
+    revisions: [2],
+    pages: [{ revision: 2, items: [first], next_cursor: null }],
     body: async () => "<p>A only</p>",
   });
   const firstManager = new SyncManager(a.api);
@@ -623,8 +623,8 @@ it("keeps equal revisions, old bodies and late responses separate across account
   await firstManager.waitForHydrationForTests();
   bindPrivateStorage("second");
   const b = client({
-    revisions: [2, 2],
-    pages: [{ items: [item("B")], next_cursor: null }],
+    revisions: [2],
+    pages: [{ revision: 2, items: [item("B")], next_cursor: null }],
     body: async () => "<p>B only</p>",
   });
   const second = new SyncManager(b.api);
@@ -643,7 +643,7 @@ it("keeps equal revisions, old bodies and late responses separate across account
 
 it("stops the download queue when the network drops and retries on the next sync", async () => {
   const items = Array.from({ length: 8 }, (_, i) => item("Article", i + 1));
-  const remote = client({ revisions: [1, 1, 1], pages: [{ items, next_cursor: null }] });
+  const remote = client({ revisions: [1, 1], pages: [{ revision: 1, items, next_cursor: null }] });
   const error = new ApiError(0, "network_error", "unavailable");
   remote.getArticleBody.mockRejectedValueOnce(error).mockRejectedValueOnce(error);
   const partial = vi.fn();
@@ -785,10 +785,10 @@ it("limits automatic downloads to 20 across refreshes, fetches open articles and
   // Leave one older article to open on demand and one for full-library mode.
   const items = Array.from({ length: 22 }, (_, i) => item("Article", 22 - i));
   const pages = [
-    { items: items.slice(0, 12), next_cursor: "older" },
-    { items: items.slice(12), next_cursor: null },
+    { revision: 7, items: items.slice(0, 12), next_cursor: "older" },
+    { revision: 7, items: items.slice(12), next_cursor: null },
   ];
-  const remote = client({ revisions: [7, 7, 7], pages });
+  const remote = client({ revisions: [7, 7], pages });
   const manager = new SyncManager(remote.api);
   await manager.syncOnce();
   await manager.waitForHydrationForTests();
@@ -805,12 +805,12 @@ it("limits automatic downloads to 20 across refreshes, fetches open articles and
   expect(remote.getArticleBody).toHaveBeenLastCalledWith(items[21].article!.id);
 });
 
-it("downloads an X Article even if the older HTML extractor stored a failure", async () => {
-  const entry = item("Legacy");
+it("counts a downloaded X Article until its queued deletion", async () => {
+  const entry = item("X Article");
   const version = "30000000-0000-4000-8000-000000000001";
-  entry.article!.status = "failed";
+  entry.article = null;
   entry.bookmark.url = entry.bookmark.normalized_url = "https://x.com/i/article/17";
-  entry.bookmark.extraction_status = "failed";
+  entry.bookmark.extraction_status = null;
   entry.bookmark.x = {
     version, post_id: "17", status: "ready", article: true, count: 1, words: 300,
     partial: false, handle: null, name: null, group_id: "40000000-0000-4000-8000-000000000001",
@@ -824,10 +824,10 @@ it("downloads an X Article even if the older HTML extractor stored a failure", a
   await manager.waitForHydrationForTests();
   expect(getXThread).toHaveBeenCalledExactlyOnceWith(entry.bookmark.id, version);
   const library = await manager.getLibrary();
-  expect(library.items[0].articleId).toBe(entry.article!.id);
+  expect(library.items[0].articleId).toBeNull();
   expect(await getBodyCoverage(20, library)).toEqual({ stored: 1, total: 1, missing: [] });
   const removed = withQueuedChanges(library, [{
-    kind: "delete", id: entry.bookmark.id, articleId: entry.article!.id,
+    kind: "delete", id: entry.bookmark.id, articleId: null,
     original: entry.bookmark.title, queued: new Date().toISOString(),
   }]);
   expect(removed.copies.has(version)).toBe(false);

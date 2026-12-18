@@ -43,18 +43,17 @@ export async function verifyPassword(password: string, stored?: string) {
   return !!parts && timingSafeEqual(key, Buffer.from(parts[2], "hex"));
 }
 
-export function normalizePageUrl(input: string): string {
+export function normalizeUrl(input: string): string {
   const url = new URL(canonicalizeBookmarkUrl(input));
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new Error("URL must use http or https");
   }
   if (url.username || url.password) throw new Error("Remove credentials from the URL");
   url.hash = "";
-  return url.toString();
-}
-
-export function normalizeUrl(input: string): string {
-  const page = normalizePageUrl(input);
+  // Phone shares and browser saves of the same story use one lookup key.
+  if (/^(?:www\.)?nytimes\.com$/.test(url.hostname) && /^\/\d{4}\/\d{2}\/\d{2}\/.+\.html$/.test(url.pathname) &&
+      url.search === "?smid=nytcore-ios-share") url.search = "";
+  const page = url.toString();
   const x = xAddress(page);
   return x ? "https://x.com/i/status/" + x.id : videoIdentity(page) ?? page;
 }

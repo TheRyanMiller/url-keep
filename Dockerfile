@@ -10,7 +10,7 @@ RUN npm ci --no-audit --no-fund
 COPY apps/api apps/api
 COPY apps/web apps/web
 COPY packages packages
-RUN npm run build:app
+RUN npm run build:native
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libstdc++6 libatomic1 \

@@ -223,11 +223,7 @@ final class Library {
             if disconnected { syncProblem = "Offline"; return }
             do {
                 let before = shareChanges
-                // A library kept before recordings carried their length is fetched whole once more.
-                let dated = snapshot?.format == nil && snapshot?.entries.contains {
-                    $0.narration != nil && $0.narration?.duration_ms == nil
-                } == true
-                let next = try await api.sync(after: dated ? nil : snapshot) { [self] progress in
+                let next = try await api.sync(after: snapshot) { [self] progress in
                     // A prefix may only extend another prefix of the same revision.
                     guard !closed, before == shareChanges, let page = progress.firstPage,
                           snapshot == nil || snapshot?.firstPage?.revision == page.revision else { return }

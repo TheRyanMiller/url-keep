@@ -1,17 +1,16 @@
-# docker compose up -d --build
-# docker compose exec keep url-keep setup
-# Use the same prefix for other commands, e.g. backup /data/keep.sqlite
-# docker compose cp keep:/data/keep.sqlite ./keep.sqlite
-# Restore into a fresh volume before starting the server.
-# docker compose run --rm --no-deps -v "$PWD/keep.sqlite:/backup.sqlite:ro" keep restore /backup.sqlite
+# docker compose up --build --wait
+# docker compose exec keep url-keep setup --link
+# Optional settings and backups are covered in docs/self-hosting.md.
 services:
   keep:
     build: .
     restart: unless-stopped
+    stop_grace_period: 25s
     ports:
       - "127.0.0.1:${KEEP_PORT:-8788}:8788"
     environment:
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:${KEEP_PORT:-8788}}
+      X_THREADS: ${X_THREADS:-true}
       PUBLIC_SHARING: ${PUBLIC_SHARING:-false}
       TRUST_PROXY: ${TRUST_PROXY:-false}
       NARRATION_SERVICE_ORIGIN: ${NARRATION_SERVICE_ORIGIN:-}

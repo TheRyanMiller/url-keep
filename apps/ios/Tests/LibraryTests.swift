@@ -72,7 +72,7 @@ final class LibraryTests: XCTestCase {
     private let origin = URL(string: "https://library.example")!
     private let id = "12345678-1234-4234-8234-123456789abc"
     private let article = "22345678-1234-4234-8234-123456789abc"
-    private let info = Instance(capabilities: .init(narration: true, public_sharing: true),
+    private let info = Instance(capabilities: .init(narration: true, public_sharing: true, x_threads: true),
                                 id: String(repeating: "a", count: 32), epoch: String(repeating: "b", count: 32),
                                 protocol: 1, setup_required: false, limits: .init(capture_bytes: 5242880))
     private var session: Session {
@@ -206,8 +206,8 @@ final class LibraryTests: XCTestCase {
     func testSyncIgnoresChangesBasedOnTheWrongSnapshot() async throws {
         let before = LibrarySnapshot(revision: 2, entries: [entry], capabilities: info.capabilities)
         let changes = #"{"revision":4,"changes":{"since":3,"items":[],"removed":["\#(id)"]}}"#
-        let page = #"{"items":[\#(try json(entry))],"next_cursor":null}"#
-        let connection = api([try json(info), changes, page, #"{"revision":4}"#])
+        let page = #"{"revision":4,"items":[\#(try json(entry))],"next_cursor":null}"#
+        let connection = api([try json(info), changes, page])
         let next = try await connection.sync(after: before)
         XCTAssertEqual(next?.entries.map(\.id), [id])
         XCTAssertEqual(next?.revision, 4)
@@ -215,20 +215,20 @@ final class LibraryTests: XCTestCase {
 
     func testSyncDiscardsUnstablePagesAndSkipsUnchangedLibrary() async throws {
         let server = try json(info)
-        let page = try #"{"items":[\#(json(entry))],"next_cursor":"page+2"}"#
-        let empty = #"{"items":[],"next_cursor":null}"#
+        let page = try #"{"revision":2,"items":[\#(json(entry))],"next_cursor":"page+2"}"#
+        let empty = #"{"revision":2,"items":[],"next_cursor":null}"#
         let v1 = #"{"revision":1}"#
         let v2 = #"{"revision":2}"#
         var requests = [URLRequest]()
-        let api = api([server, v1, empty, v2, page, empty, v2, server, v2]) { requests.append($0) }
+        let api = api([server, v1, empty, page, empty, server, v2]) { requests.append($0) }
         let result = try await api.sync(after: nil)
         XCTAssertEqual(result?.revision, 2)
         XCTAssertNotNil(result?.entries.first?.savedDate)
         XCTAssertEqual(result?.entries.map(\.id), [id])
-        XCTAssertEqual(requests[5].url?.query, "cursor=page%2B2")
+        XCTAssertEqual(requests[4].url?.query, "cursor=page%2B2")
         let unchanged = try await api.sync(after: result)
         XCTAssertNil(unchanged)
-        XCTAssertEqual(requests.count, 9)
+        XCTAssertEqual(requests.count, 7)
         XCTAssertEqual(requests[2].value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
         XCTAssertNil(requests[0].value(forHTTPHeaderField: "Authorization"))
     }
@@ -242,12 +242,12 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(result?.revision, 2)
         XCTAssertEqual(result?.entries.count, 0)
         XCTAssertEqual(requests.map { $0.url?.lastPathComponent }, ["instance", "revision", "manifest", "manifest", "manifest"])
-        XCTAssertEqual(requests[3].url?.query, "cursor=next&batch=1")
+        XCTAssertEqual(requests[3].url?.query, "cursor=next")
         XCTAssertNil(requests[4].url?.query)
     }
 
     func testRepeatedCursorIsRejected() async throws {
-        let page = try #"{"items":[\#(json(entry))],"next_cursor":"again"}"#
+        let page = try #"{"revision":1,"items":[\#(json(entry))],"next_cursor":"again"}"#
         let api = api([try json(info), #"{"revision":1}"#, page, page])
         do { _ = try await api.sync(after: nil); XCTFail("Expected invalid cursor") }
         catch KeepError.incompatible {}
@@ -364,7 +364,7 @@ final class LibraryTests: XCTestCase {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let current = session
-        let files = LibraryFiles(id: current.libraryID, root: root)
+        let files = LibraryFiles(session: current, root: root)
         _ = try await files.open()
         try await files.install(.init(revision: 1, entries: [entry], capabilities: info.capabilities))
         try await files.saveArticle(Data("saved".utf8), id: article)
@@ -391,13 +391,11 @@ final class LibraryTests: XCTestCase {
         try await library.close()
     }
 
-    func testSavedPreviewKeepsItsPhotoAndProseWithoutTheAccessCheck() throws {
+    func testSavedPreviewKeepsItsPhotoAndProse() throws {
         let html = """
-        <p>You have a preview view of this article while we are checking your access.
-        When we have confirmed access, the full article content will load.</p>
-        <p>A <strong>real</strong> opening paragraph.</p><p>· 8:57 min</p>
+        <p>A <strong>real</strong> opening paragraph.</p>
         <figure><img src="https://news.test/ferry.jpg" alt="The ferry"><figcaption>The crossing</figcaption></figure>
-        <p>The remaining text.</p><p>Already a subscriber? Log in.</p>
+        <p>The remaining text.</p>
         <blockquote>Subscribe to keep reading.</blockquote>
         """
         let blocks = try ArticleText.parse(Data(html.utf8), base: origin)
@@ -406,7 +404,6 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(String(try XCTUnwrap(sample.excerpt).text.characters), "A real opening paragraph.")
         XCTAssertEqual(sample.remaining.map { String($0.text.characters) },
                        ["The crossing", "The remaining text.", "Subscribe to keep reading."])
-        XCTAssertTrue(String(blocks[0].text.characters).contains("checking your access"))
     }
 
     @MainActor
@@ -612,23 +609,6 @@ final class LibraryTests: XCTestCase {
         XCTAssertNil(requests[1].value(forHTTPHeaderField: "X-URL-Keep-Base"))
     }
 
-    func testUnknownEpochRequiresConfirmation() async throws {
-        let outbox = newOutbox()
-        try FileManager.default.createDirectory(at: outbox.folder, withIntermediateDirectories: true)
-        let name = UUID().uuidString
-        let old = #"{"id":"\#(name)","owner":"\#(Outbox.owner(session))","url":"https://news.test/old","title":"Old","html":"<p>Old</p>","queued":700000000}"#
-        try Data(old.utf8).write(to: outbox.folder.appending(path: name + ".json"))
-        let sent = await outbox.deliver(as: session, client: api([]).client)
-        XCTAssertEqual(sent, 0)
-        let left = await outbox.items(for: session)
-        XCTAssertEqual(left.map(\.held), [.restored])
-        XCTAssertEqual(left.first?.html, "<p>Old</p>")
-        await outbox.release(left[0], for: session)
-        let confirmed = await outbox.items(for: session)
-        XCTAssertNil(confirmed.first?.held)
-        XCTAssertEqual(confirmed.first?.epoch, session.instance.epoch)
-    }
-
     func testUploadTooLargeDoesNotBlockLaterSaves() async throws {
         let outbox = newOutbox()
         try outbox.add(page("large"), for: session, bookmark: "b")
@@ -697,14 +677,14 @@ final class LibraryTests: XCTestCase {
         try await library.close()
 
         requests = []
-        let online = api([server, version, #"{"items":[],"next_cursor":null}"#, version, saved("queued"), server, version]) {
+        let online = api([server, version, #"{"revision":1,"items":[],"next_cursor":null}"#, saved("queued"), server, version]) {
             requests.append($0)
         }
         library = Library(current, client: online.client, root: root, outbox: outbox)
         await library.refresh()
         XCTAssertEqual(library.waiting, 0)
         XCTAssertEqual(requests.map { $0.url!.path },
-                       ["/api/instance", "/api/sync/revision", "/api/sync/manifest", "/api/sync/revision",
+                       ["/api/instance", "/api/sync/revision", "/api/sync/manifest",
                         "/api/bookmarks", "/api/instance", "/api/sync/revision"])
         try await library.close()
     }
@@ -717,7 +697,7 @@ final class LibraryTests: XCTestCase {
     func testDeletingAGoneSaveSucceedsButAMissingRouteStillFails() async throws {
         let gone = #"{"error":{"code":"not_found","message":"Bookmark not found"}}"#
         try await LibraryAPI(session, client: replying404(gone)).remove(entry)
-        // An older server without the delete route must not look like a successful delete.
+        // A generic HTTP 404 must not look like a successful delete.
         do { try await LibraryAPI(session, client: replying404("404 Not Found")).remove(entry); XCTFail("Expected failure") }
         catch KeepError.unavailable {}
         // Other requests still report a missing copy.
@@ -754,9 +734,9 @@ final class LibraryTests: XCTestCase {
         let recording = try XCTUnwrap(copy.narration)
         let server = try json(info)
         let rev = #"{"revision":2}"#
-        let manifest = #"{"items":[\#(try json(copy))],"next_cursor":null}"#
-        let api = api([server, rev, manifest, rev, server, rev])
-        let files = LibraryFiles(id: api.session.libraryID, root: root)
+        let manifest = #"{"revision":2,"items":[\#(try json(copy))],"next_cursor":null}"#
+        let api = api([server, rev, manifest, server, rev])
+        let files = LibraryFiles(session: api.session, root: root)
         _ = try await files.open()
         try await files.install(.init(revision: 1, entries: [entry], capabilities: info.capabilities))
         try await files.saveArticle(Data("<p>Saved</p>".utf8), id: article)
@@ -810,7 +790,7 @@ final class LibraryTests: XCTestCase {
         defer { Narration.remembered = previous }
         let copy = narrated
         let id = try XCTUnwrap(copy.narration?.id)
-        let files = LibraryFiles(id: session.libraryID, root: root)
+        let files = LibraryFiles(session: session, root: root)
         _ = try await files.open()
         try await files.install(.init(revision: 1, entries: [copy], capabilities: info.capabilities))
         let url = root.appending(path: "test.mp3")
@@ -861,7 +841,7 @@ final class LibraryTests: XCTestCase {
         let recording = try XCTUnwrap(copy.narration)
         let session = session
         let offline = KeepClient(origin: origin) { _ in throw URLError(.notConnectedToInternet) }
-        let files = LibraryFiles(id: session.libraryID, root: root, audio: { try self.audioReply($0, bytes: self.mp3) })
+        let files = LibraryFiles(session: session, root: root, audio: { try self.audioReply($0, bytes: self.mp3) })
         _ = try await files.open()
         try await files.install(.init(revision: 1, entries: [copy], capabilities: info.capabilities))
         _ = try await files.audio(recording, bookmark: id, api: LibraryAPI(session, client: offline), prefetch: false)
@@ -980,46 +960,6 @@ final class LibraryTests: XCTestCase {
         XCTAssertNotNil(size)
     }
 
-    // A recording's length reached the app after recordings did. A library kept by a build from before
-    // then is fetched whole once more, though the server's revision has not moved, and then left alone.
-    @MainActor
-    func testALibraryKeptBeforeRecordingLengthsIsFetchedOnceMore() async throws {
-        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let previous = UserDefaults.standard.string(forKey: "downloads")
-        defer { UserDefaults.standard.set(previous, forKey: "downloads") }
-        let server = try json(info)
-        let revision = #"{"revision":1}"#
-        let timed = narrated
-        let recording = try XCTUnwrap(timed.narration)
-        let untimed = Entry(bookmark: entry.bookmark, article: entry.article,
-                            narration: .init(id: recording.id, article_id: article, byte_size: recording.byte_size,
-                                             sha256: recording.sha256))
-        let old = #"{"items":[\#(try json(untimed))],"next_cursor":null}"#
-        let new = #"{"items":[\#(try json(timed))],"next_cursor":null}"#
-        XCTAssertFalse(old.contains("duration_ms"))
-        let api = api([server, revision, old, revision, server, revision,
-                       server, revision, new, revision, server, revision])
-        let library = Library(api.session, client: api.client, root: root, outbox: nil)
-        library.policy = .opened
-        await library.refresh()
-        // A server may leave a length out, so a library this build kept is not fetched again for one.
-        await library.refresh()
-        XCTAssertNotNil(library.entries.first?.narration)
-        XCTAssertNil(library.entries.first?.narration?.minutes)
-        let index = root.appending(path: "\(api.session.libraryID.uuidString)/index")
-        var kept = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: index)) as? [String: Any])
-        XCTAssertNotNil(kept.removeValue(forKey: "format"))
-        try JSONSerialization.data(withJSONObject: kept).write(to: index)
-        let reopened = Library(api.session, client: api.client, root: root, outbox: nil)
-        reopened.policy = .opened
-        await reopened.refresh()
-        XCTAssertEqual(reopened.entries.first?.narration?.minutes, 1)
-        await reopened.refresh()
-        XCTAssertNil(reopened.syncProblem)
-        try await reopened.close()
-    }
-
     @MainActor
     func testPendingAudioSurvivesLeavingReaderAndFinishesOnNextSyncWithoutResubmission() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
@@ -1030,13 +970,13 @@ final class LibraryTests: XCTestCase {
         let before = #"{"revision":1}"#
         let after = #"{"revision":2}"#
         let copy = narrated
-        let old = #"{"items":[\#(try json(entry))],"next_cursor":null}"#
-        let ready = #"{"items":[\#(try json(copy))],"next_cursor":null}"#
+        let old = #"{"revision":1,"items":[\#(try json(entry))],"next_cursor":null}"#
+        let ready = #"{"revision":2,"items":[\#(try json(copy))],"next_cursor":null}"#
         var methods = [String]()
-        let api = api([server, before, old, before, "<p>Saved</p>",
+        let api = api([server, before, old, "<p>Saved</p>",
                        #"{"item":{"status":"pending","retryable":false}}"#,
                        server, before, #"{"item":{"status":"ready","retryable":false}}"#,
-                       server, after, ready, after]) { request in
+                       server, after, ready]) { request in
             if request.url?.lastPathComponent == "narration" { methods.append(request.httpMethod!) }
         }
         let library = Library(api.session, client: api.client, root: root, outbox: nil)
@@ -1068,9 +1008,9 @@ final class LibraryTests: XCTestCase {
         let previous = UserDefaults.standard.string(forKey: "downloads")
         defer { UserDefaults.standard.set(previous, forKey: "downloads") }
         let copy = narrated
-        let manifest = #"{"items":[\#(try json(copy))],"next_cursor":null}"#
+        let manifest = #"{"revision":1,"items":[\#(try json(copy))],"next_cursor":null}"#
         let rev = #"{"revision":1}"#
-        let api = api([try json(info), rev, manifest, rev, "<p>Text</p>"])
+        let api = api([try json(info), rev, manifest, "<p>Text</p>"])
         let started = expectation(description: "Started")
         let gate = AsyncStream<Void>.makeStream()
         let library = Library(api.session, client: api.client, root: root, outbox: nil, audio: { request in
@@ -1100,10 +1040,10 @@ final class LibraryTests: XCTestCase {
         let previous = UserDefaults.standard.string(forKey: "downloads")
         defer { UserDefaults.standard.set(previous, forKey: "downloads") }
         let copy = narrated
-        let manifest = #"{"items":[\#(try json(copy))],"next_cursor":null}"#
+        let manifest = #"{"revision":1,"items":[\#(try json(copy))],"next_cursor":null}"#
         let server = try json(info)
         let rev = #"{"revision":1}"#
-        let api = api([server, rev, manifest, rev, "<p>Story</p>", server, rev, server, rev, server, rev])
+        let api = api([server, rev, manifest, "<p>Story</p>", server, rev, server, rev, server, rev])
         var calls = 0
         let library = Library(api.session, client: api.client, root: root, outbox: nil, audio: { request in
             calls += 1
@@ -1144,7 +1084,7 @@ final class LibraryTests: XCTestCase {
         let other = UUID().uuidString
         let second = first.replacingOccurrences(of: id, with: UUID().uuidString)
             .replacingOccurrences(of: article, with: other)
-        let page = #"{"items":[\#(first),\#(second)],"next_cursor":null}"#
+        let page = #"{"revision":1,"items":[\#(first),\#(second)],"next_cursor":null}"#
         let server = try json(info)
         let version = #"{"revision":1}"#
         var bodies = [String]()
@@ -1200,7 +1140,7 @@ final class LibraryTests: XCTestCase {
             try JSONDecoder().decode(Entry.self, from: Data(first.replacingOccurrences(of: id, with: UUID().uuidString)
                 .replacingOccurrences(of: article, with: UUID().uuidString).utf8))
         }
-        let files = LibraryFiles(id: account.libraryID, root: root)
+        let files = LibraryFiles(session: account, root: root)
         _ = try await files.open()
         try await files.install(.init(revision: 1, entries: [entry] + items, capabilities: info.capabilities))
         try await files.saveArticle(Data("<p>Already here</p>".utf8), id: article)
@@ -1249,7 +1189,7 @@ final class LibraryTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let server = try json(info)
         let version = #"{"revision":1}"#
-        let api = api([server, version, #"{"items":[],"next_cursor":null}"#, version, "down",
+        let api = api([server, version, #"{"revision":1,"items":[],"next_cursor":null}"#, "down",
                        "<html>Captive portal</html>", "limit", server, version, server, "expired"])
         let library = Library(api.session, client: api.client, root: root)
         await library.refresh()
@@ -1317,17 +1257,15 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(ReadingPlace(block: -1, count: 2, atEnd: true).fraction, 1)
     }
 
-    func testSavedAndNewNotesStayOutsideTheSentence() throws {
-        let popup = #"<sup><a href="https://example.org/#fn-12">12</a><span><p>See <a href="https://books.example/title">the book</a>.</p></span></sup>"#
+    func testFootnotesStayOutsideTheSentence() throws {
         let marker = #"<sup><a data-keep-ref="12" href="https://example.org/#fn-12">12</a></sup>"#
         let note = #"<div data-keep-note="12"><p>See <a href="https://books.example/title">the book</a>.</p></div>"#
-        for html in ["<p>One\(popup) more\(popup).</p>", "<p>One\(marker) more\(marker).</p>\(note)"] {
-            let blocks = try ArticleText.parse(Data(html.utf8), base: origin)
-            XCTAssertEqual(blocks.map(\.kind), [.paragraph, .note("12")])
-            XCTAssertEqual(blocks.map { String($0.text.characters) }, ["One¹² more¹².", "See the book."])
-            XCTAssertEqual(blocks.first?.text.runs.compactMap(\.link).map(\.path), ["12", "12"])
-            XCTAssertEqual(blocks.last?.text.runs.compactMap(\.link).first?.host, "books.example")
-        }
+        let html = "<p>One\(marker) more\(marker).</p>\(note)"
+        let blocks = try ArticleText.parse(Data(html.utf8), base: origin)
+        XCTAssertEqual(blocks.map(\.kind), [.paragraph, .note("12")])
+        XCTAssertEqual(blocks.map { String($0.text.characters) }, ["One¹² more¹².", "See the book."])
+        XCTAssertEqual(blocks.first?.text.runs.compactMap(\.link).map(\.path), ["12", "12"])
+        XCTAssertEqual(blocks.last?.text.runs.compactMap(\.link).first?.host, "books.example")
     }
 
     func testNamedExplanationPreservesItsLabelAndOpensItsCitation() throws {
@@ -1349,23 +1287,6 @@ final class LibraryTests: XCTestCase {
         let blocks = try ArticleText.parse(Data(html.utf8), base: origin)
         XCTAssertEqual(blocks.map { String($0.text.characters) }, ["See example.org and example.org.", url])
         XCTAssertEqual(blocks.first?.text.runs.compactMap(\.link).map(\.absoluteString), [url, url])
-    }
-
-    func testLinkHintsInDownloadedArticles() throws {
-        let html = """
-            <p>See <a href="/docs"><code>mode</code>\u{2060}<span>(opens in a new window)</span></a>,
-            then <a href="/more">the notes <span>[opens in new tab]</span></a>.</p>
-            <p>Keep (opens in a new window), <a href="/only">(opens in a new tab)</a>
-            and <a href="/code"><code>example (opens in a new window)</code></a>.</p>
-            """
-        let blocks = try ArticleText.parse(Data(html.utf8), base: origin)
-        XCTAssertEqual(blocks.map { String($0.text.characters) }, [
-            "See mode, then the notes.",
-            "Keep (opens in a new window), (opens in a new tab) and example (opens in a new window)."
-        ])
-        XCTAssertTrue(blocks[0].text.runs.contains {
-            $0.link == origin.appending(path: "docs") && $0.inlinePresentationIntent == .code
-        })
     }
 
     func testNativeTextAndSafeLinks() throws {
@@ -1392,7 +1313,7 @@ final class LibraryTests: XCTestCase {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let current = session
-        let files = LibraryFiles(id: current.libraryID, root: root)
+        let files = LibraryFiles(session: current, root: root)
         _ = try await files.open()
         try await files.install(.init(revision: 1, entries: [entry], capabilities: info.capabilities))
         try await files.saveArticle(Data("<p>Story</p>".utf8), id: article)
@@ -1467,7 +1388,7 @@ final class LibraryTests: XCTestCase {
                               article: .init(id: "42345678-1234-4234-8234-123456789abc", status: "complete",
                                              word_count: 10, author: nil, published_date: nil, preview: false),
                               narration: nil)
-        let files = LibraryFiles(id: current.libraryID, root: root)
+        let files = LibraryFiles(session: current, root: root)
         _ = try await files.open()
         try await files.install(.init(revision: 1, entries: [entry, elsewhere], capabilities: info.capabilities))
         try await files.saveArticle(Data("<p>Story</p>".utf8), id: article)
@@ -1495,7 +1416,7 @@ final class LibraryTests: XCTestCase {
         let second = try JSONDecoder().decode(Entry.self, from: Data(try json(entry)
             .replacingOccurrences(of: id, with: UUID().uuidString)
             .replacingOccurrences(of: article, with: UUID().uuidString).utf8))
-        let files = LibraryFiles(id: account.libraryID, root: root)
+        let files = LibraryFiles(session: account, root: root)
         _ = try await files.open()
         try await files.install(.init(revision: 1, entries: [entry, second], capabilities: info.capabilities))
         try await files.saveArticle(Data("<p>Local copy</p>".utf8), id: article)
@@ -1523,10 +1444,10 @@ final class LibraryTests: XCTestCase {
         serverEntry.bookmark.title = "The local title"
         let server = try json(info)
         let revision = #"{"revision":4}"#
-        let updated = #"{"items":[\#(try json(serverEntry))],"next_cursor":null}"#
+        let updated = #"{"revision":4,"items":[\#(try json(serverEntry))],"next_cursor":null}"#
         var requests = [URLRequest]()
         let connection = api([server, #"{"revision":1}"#, saved("queued"), "ok", "ok",
-                              server, revision, updated, revision]) { requests.append($0) }
+                              server, revision, updated]) { requests.append($0) }
         let online = Library(account, client: connection.client, root: root, outbox: outbox)
         await online.refresh()
         await online.downloads?.value
@@ -1546,7 +1467,7 @@ final class LibraryTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let account = session, outbox = newOutbox()
         let initial = Entry(bookmark: entry.bookmark, article: nil, narration: nil)
-        let files = LibraryFiles(id: account.libraryID, root: root)
+        let files = LibraryFiles(session: account, root: root)
         _ = try await files.open()
         try await files.install(.init(revision: 1, entries: [initial], capabilities: info.capabilities))
         _ = try await files.changeEdits(adding: [LibraryEdit(initial, title: "My local title")])
@@ -1568,9 +1489,9 @@ final class LibraryTests: XCTestCase {
         let rev1 = #"{"revision":1}"#, rev2 = #"{"revision":2}"#
         var writes = [URLRequest]()
         let connection = api([
-            server, rev1, #"{"items":[\#(try json(initial))],"next_cursor":null}"#, rev1,
+            server, rev1, #"{"revision":1,"items":[\#(try json(initial))],"next_cursor":null}"#,
             #"{"item":\#(try json(renamed))}"#,
-            server, rev2, #"{"items":[\#(try json(renamed))],"next_cursor":null}"#, rev2
+            server, rev2, #"{"revision":2,"items":[\#(try json(renamed))],"next_cursor":null}"#
         ]) { if $0.httpMethod != "GET" { writes.append($0) } }
         let signedIn = Library(next, client: connection.client, root: root, outbox: outbox)
         await signedIn.refresh()
@@ -1614,7 +1535,7 @@ final class LibraryTests: XCTestCase {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let account = session, outbox = newOutbox()
-        let files = LibraryFiles(id: account.libraryID, root: root)
+        let files = LibraryFiles(session: account, root: root)
         _ = try await files.open()
         var initial = entry
         initial.bookmark.updated_at = "2026-12-12T00:00:00.000Z"
@@ -1628,7 +1549,7 @@ final class LibraryTests: XCTestCase {
             LibraryEdit(initial, title: renamed.title), LibraryEdit(renamed, title: nil)
         ])
         try outbox.add(SharedPage(initial.bookmark.url)!, for: account)
-        let server = try json(info), empty = #"{"items":[],"next_cursor":null}"#
+        let server = try json(info), empty = #"{"revision":3,"items":[],"next_cursor":null}"#
         let removed = #"{"revision":3}"#, latest = #"{"revision":4}"#
         let newID = UUID().uuidString
         let newItem = try json(Entry(bookmark: initial.bookmark, article: nil, narration: nil))
@@ -1636,8 +1557,8 @@ final class LibraryTests: XCTestCase {
         var writes = [URLRequest]()
         let connection = api([
             server, #"{"revision":1}"#, #"{"item":\#(try json(renamed))}"#, "ok",
-            server, removed, empty, removed, saved("queued", bookmark: newID),
-            server, latest, #"{"items":[\#(newItem)],"next_cursor":null}"#, latest
+            server, removed, empty, saved("queued", bookmark: newID),
+            server, latest, #"{"revision":4,"items":[\#(newItem)],"next_cursor":null}"#
         ]) { if $0.httpMethod != "GET" { writes.append($0) } }
         let phone = Library(account, client: connection.client, root: root, outbox: outbox)
         await phone.refresh()
@@ -1657,8 +1578,8 @@ final class LibraryTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let account = session, outbox = newOutbox()
         try outbox.add(page("paper"), for: account)
-        let server = try json(info), empty = #"{"items":[],"next_cursor":null}"#, v1 = #"{"revision":1}"#
-        let interrupted = api([server, v1, empty, v1, saved("queued"), saved("captured", copy: article), "down"])
+        let server = try json(info), empty = #"{"revision":1,"items":[],"next_cursor":null}"#, v1 = #"{"revision":1}"#
+        let interrupted = api([server, v1, empty, saved("queued"), saved("captured", copy: article), "down"])
         let phone = Library(account, client: interrupted.client, root: root, outbox: outbox)
         await phone.refresh()
         XCTAssertEqual(phone.unsent.first?.sent, true)
@@ -1668,7 +1589,7 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(reopened.unsent.first?.html, page("paper").html)
         let v2 = #"{"revision":2}"#
         let newItem = try json(Entry(bookmark: entry.bookmark, article: nil, narration: nil))
-        let restored = api([server, v2, #"{"items":[\#(newItem)],"next_cursor":null}"#, v2]) {
+        let restored = api([server, v2, #"{"revision":2,"items":[\#(newItem)],"next_cursor":null}"#]) {
             XCTAssertEqual($0.httpMethod, "GET")
         }
         let online = Library(account, client: restored.client, root: root, outbox: outbox)
@@ -1683,7 +1604,7 @@ final class LibraryTests: XCTestCase {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let account = session
-        let files = LibraryFiles(id: account.libraryID, root: root)
+        let files = LibraryFiles(session: account, root: root)
         _ = try await files.open()
         var items = [entry]
         for index in 1...1000 {
@@ -1780,7 +1701,7 @@ final class LibraryTests: XCTestCase {
         }
         let phone = Library(account, client: restored.client, root: root)
         await phone.refresh()
-        XCTAssertEqual(queries, ["cursor=next-page&batch=1", "cursor=third-page&batch=1"])
+        XCTAssertEqual(queries, ["cursor=next-page", "cursor=third-page"])
         XCTAssertEqual(phone.entries.count, 2)
         XCTAssertEqual(phone.articles, [article])
         XCTAssertNil(phone.snapshot?.revision)
@@ -1795,7 +1716,7 @@ final class LibraryTests: XCTestCase {
         let ready = Library(account, client: resumed.client, root: root)
         await ready.refresh()
         await ready.downloads?.value
-        XCTAssertEqual(queries, ["cursor=third-page&batch=1"])
+        XCTAssertEqual(queries, ["cursor=third-page"])
         XCTAssertEqual(ready.entries.count, 2)
         XCTAssertEqual(ready.articles, [article])
         XCTAssertEqual(ready.snapshot?.revision, 3)
@@ -1812,7 +1733,7 @@ final class LibraryTests: XCTestCase {
             try? FileManager.default.removeItem(at: root)
         }
         let account = session
-        let files = LibraryFiles(id: account.libraryID, root: root)
+        let files = LibraryFiles(session: account, root: root)
         _ = try await files.open()
         try await files.install(.init(revision: 1, entries: [entry], capabilities: info.capabilities))
         let disconnected = KeepClient(origin: origin) { _ in throw URLError(.notConnectedToInternet) }
@@ -1825,7 +1746,7 @@ final class LibraryTests: XCTestCase {
         let replacement = UUID().uuidString
         let changed = try json(entry).replacingOccurrences(of: article, with: replacement)
         let rev = #"{"revision":2}"#
-        let online = api([try json(info), rev, #"{"items":[\#(changed)],"next_cursor":null}"#, rev, "<p>On the phone</p>"])
+        let online = api([try json(info), rev, #"{"revision":2,"items":[\#(changed)],"next_cursor":null}"#, "<p>On the phone</p>"])
         let reopened = Library(account, client: online.client, root: root)
         await reopened.refresh()
         await reopened.downloads?.value
@@ -1852,7 +1773,7 @@ final class LibraryTests: XCTestCase {
             try? FileManager.default.removeItem(at: root)
         }
         let account = session
-        let files = LibraryFiles(id: account.libraryID, root: root)
+        let files = LibraryFiles(session: account, root: root)
         _ = try await files.open()
         try await files.install(.init(revision: 1, entries: [entry], capabilities: info.capabilities))
         let connected = api([try json(info), #"{"revision":1}"#])
@@ -1877,7 +1798,7 @@ final class LibraryTests: XCTestCase {
             try? FileManager.default.removeItem(at: root)
         }
         let account = session
-        let files = LibraryFiles(id: account.libraryID, root: root)
+        let files = LibraryFiles(session: account, root: root)
         _ = try await files.open()
         try await files.install(.init(revision: 1, entries: [entry], capabilities: info.capabilities))
         try await files.saveArticle(Data("<p>Already available</p>".utf8), id: article)
@@ -1886,7 +1807,7 @@ final class LibraryTests: XCTestCase {
         for version in 2...3 {
             let revision = #"{"revision":\#(version)}"#
             let next = try json(entry).replacingOccurrences(of: article, with: version == 2 ? UUID().uuidString : latest)
-            let lost = api([server, revision, #"{"items":[\#(next)],"next_cursor":null}"#, revision, "down"])
+            let lost = api([server, revision, #"{"revision":\#(version),"items":[\#(next)],"next_cursor":null}"#, "down"])
             let phone = Library(account, client: lost.client, root: root)
             phone.policy = .opened
             await phone.refresh()
@@ -1917,11 +1838,12 @@ final class LibraryTests: XCTestCase {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let account = session
-        let files = LibraryFiles(id: account.libraryID, root: root)
+        let files = LibraryFiles(session: account, root: root)
         _ = try await files.open()
         try await files.install(.init(revision: 1, entries: [entry], capabilities: info.capabilities))
         try await files.saveArticle(Data("<p>Still here</p>".utf8), id: article)
-        let path = root.appending(path: account.libraryID.uuidString + "/edits")
+        let path = files.editFile
+        try LibraryFiles.prepareDirectory(path.deletingLastPathComponent())
         let malformed = Data("[".utf8)
         try malformed.write(to: path)
         let disconnected = KeepClient(origin: origin) { _ in throw URLError(.notConnectedToInternet) }
@@ -1942,14 +1864,14 @@ final class LibraryTests: XCTestCase {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let account = session
-        let files = LibraryFiles(id: account.libraryID, root: root)
+        let files = LibraryFiles(session: account, root: root)
         _ = try await files.open()
         try await files.install(.init(revision: 1, entries: [entry], capabilities: info.capabilities))
         try await files.saveArticle(Data("<p>Keep on conflict</p>".utf8), id: article)
         _ = try await files.changeEdits(adding: [LibraryEdit(entry, title: nil)])
         let newer = try json(entry).replacingOccurrences(of: article, with: UUID().uuidString)
         let rev = #"{"revision":2}"#
-        let connection = api([try json(info), rev, #"{"items":[\#(newer)],"next_cursor":null}"#, rev])
+        let connection = api([try json(info), rev, #"{"revision":2,"items":[\#(newer)],"next_cursor":null}"#])
         let library = Library(account, client: connection.client, root: root)
         let previous = UserDefaults.standard.string(forKey: "downloads")
         defer { UserDefaults.standard.set(previous, forKey: "downloads") }
@@ -1975,7 +1897,7 @@ final class LibraryTests: XCTestCase {
         let second = first.replacingOccurrences(of: id, with: UUID().uuidString)
             .replacingOccurrences(of: article, with: other)
         let server = try json(info)
-        let manifest = #"{"items":[\#(first),\#(second)],"next_cursor":null}"#
+        let manifest = #"{"revision":1,"items":[\#(first),\#(second)],"next_cursor":null}"#
         let held = AsyncStream<Void>.makeStream()
         let photo = AsyncStream<Void>.makeStream()
         defer { held.continuation.finish(); photo.continuation.finish() }
@@ -2027,21 +1949,21 @@ final class LibraryTests: XCTestCase {
     func testOfflineLaunchReplacementAndSignOut() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let account = UUID()
-        let files = LibraryFiles(id: account, root: root)
+        let account = session
+        let files = LibraryFiles(session: account, root: root)
         _ = try await files.open()
         try await files.install(.init(revision: 1, entries: [entry], capabilities: info.capabilities))
         let data = Data("private".utf8)
         try await files.saveArticle(data, id: article)
         let place = ReadingPlace(block: 3, count: 15, atEnd: false)
         try await files.savePlaces([article: place])
-        let reopened = LibraryFiles(id: account, root: root)
+        let reopened = LibraryFiles(session: account, root: root)
         let local = try await reopened.open()
         XCTAssertEqual(local.articles, [article])
         XCTAssertEqual(local.places[article], place)
         let copy = await reopened.article(article)
         XCTAssertEqual(copy, data)
-        let other = LibraryFiles(id: UUID(), root: root)
+        let other = LibraryFiles(session: session, root: root)
         let otherLocal = try await other.open()
         XCTAssertTrue(otherLocal.articles.isEmpty)
         XCTAssertNil(otherLocal.snapshot)
@@ -2051,14 +1973,14 @@ final class LibraryTests: XCTestCase {
         try await reopened.close()
         do { try await reopened.saveArticle(data, id: article); XCTFail("Recreated deleted library") }
         catch is CancellationError {}
-        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appending(path: account.uuidString).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appending(path: account.libraryID.uuidString).path))
     }
 
     func testRecordingIntegrity() throws {
         let file = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
         let recording = Entry.Recording(id: id, article_id: article, byte_size: 3,
-            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", duration_ms: 1000)
         try Data("abc".utf8).write(to: file)
         try LibraryFiles.verify(file, recording)
         for corrupt in ["abd", "ab"] {
@@ -2106,13 +2028,6 @@ extension LibraryTests {
         for query in ["reader test", "@answer", "101", "My choice"] {
             XCTAssertEqual(Entry.grouped([tail, head], search: query).map(\.id), [tail.id])
         }
-        var old = tail
-        old.bookmark.x = nil
-        old.bookmark.title = "Georgios on X: \"THE DAWN OF LIQUID SOFTWARE When writing and rewriting code…\""
-        XCTAssertEqual(old.title, "THE DAWN OF LIQUID SOFTWARE")
-        XCTAssertNotNil(old.x)
-        XCTAssertFalse(old.pending)
-        XCTAssertNil(old.x?.copyID)
     }
 
     func testXReaderOffersAnOutlineForThreadsAndArticleHeadingsOnly() throws {
@@ -2156,11 +2071,11 @@ extension LibraryTests {
         defer { UserDefaults.standard.set(previous, forKey: "downloads") }
         let head = post("101")
         let tail = post("102")
-        let page = #"{"items":[\#(try json(tail)),\#(try json(head))],"next_cursor":null}"#
-        let server = try json(info).replacingOccurrences(of: #""narration":true"#, with: #""narration":true,"x_threads":true"#)
+        let page = #"{"revision":1,"items":[\#(try json(tail)),\#(try json(head))],"next_cursor":null}"#
+        let server = try json(info)
         let rev = #"{"revision":1}"#
         var requests = [URL]()
-        let api = api([server, rev, page, rev, xCopy, server, rev]) { request in
+        let api = api([server, rev, page, xCopy, server, rev]) { request in
             if request.url?.lastPathComponent == "x" { requests.append(request.url!) }
         }
         let library = Library(api.session, client: api.client, root: root, outbox: nil)

@@ -6,19 +6,24 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build:app && npm run build:extension",
+    "start": "node scripts/start.mjs",
+    "dev": "node --watch scripts/dev.mjs",
+    "dev:setup": "node scripts/dev.mjs setup",
+    "build": "npm run build:server && npm run build:extension",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "vitest run",
     "test:iphone": "bash scripts/test-iphone.sh",
-    "dev:web": "npm run dev --workspace @url-keep/web",
-    "dev:api": "npm run dev --workspace @url-keep/api",
+    "build:server": "npm run build:web && node apps/api/build.mjs --node",
+    "build:native": "npm run build:web && node apps/api/build.mjs",
     "build:web": "npm run build --workspace @url-keep/web",
     "build:extension": "npm run build --workspace @url-keep/extension",
-    "typecheck:api": "npm run typecheck --workspace @url-keep/api",
     "test:portable": "node scripts/portable-test.mjs",
+    "test:node": "node scripts/portable-test.mjs --node",
+    "test:setup": "node scripts/setup-test.mjs",
     "test:offline": "node scripts/offline-test.mjs",
-    "build:app": "npm run build:web && npm run build -w @url-keep/api",
-    "package": "node scripts/package.mjs",
+    "prepack": "npm run build:server",
+    "package:node": "npm run build:server && node scripts/package.mjs --node",
+    "package:native": "node scripts/package.mjs",
     "package:chrome": "node scripts/package.mjs --chrome",
     "package:iphone": "bash scripts/archive-iphone.sh",
     "package:brew": "node scripts/homebrew.mjs",
@@ -35,7 +40,20 @@
     "vitest": "^5.1.2"
   },
   "engines": {
-    "node": ">=26.14.0"
+    "node": "^24.15.0 || >=26.0.0"
   },
-  "version": "1.0.0"
+  "version": "2.0.0",
+  "description": "A private, self-hosted reading list with a web reader and SQLite storage",
+  "bin": {
+    "url-keep": "apps/api/dist/node/cli.mjs"
+  },
+  "files": [
+    "apps/api/dist/node/cli.mjs",
+    "apps/api/schema.sql",
+    "apps/api/restore.sql",
+    "apps/web/dist",
+    "docs/*.md",
+    "CONTRIBUTING.md",
+    ".env.example"
+  ]
 }

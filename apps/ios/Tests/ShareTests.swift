@@ -69,7 +69,7 @@ private final class FixturePage: BackgroundPage {
 class ShareTestCase: XCTestCase {
     let session = Session(
         origin: URL(string: "https://keep.example")!,
-        instance: Instance(capabilities: .init(narration: false, public_sharing: false),
+        instance: Instance(capabilities: .init(narration: false, public_sharing: false, x_threads: false),
                            id: String(repeating: "a", count: 32), epoch: String(repeating: "e", count: 32),
                            protocol: 1, setup_required: false, limits: .init(capture_bytes: 5_242_880)),
         libraryID: UUID(), token: "fixture", user: .init(id: "u", email: "reader@example.com"))
@@ -690,7 +690,7 @@ extension ShareTests {
     }
 
     func testALinkAlreadyOnTheServerIsNotSentAgain() async throws {
-        var item = QueuedSave(id: UUID(), owner: "o", url: url, title: nil, html: nil, queued: .now, bookmark: "b")
+        var item = QueuedSave(id: UUID(), owner: "o", url: url, title: nil, html: nil, queued: .now, epoch: session.instance.epoch, bookmark: "b")
         let client = KeepClient(origin: URL(string: "https://keep.example")!) { _ in
             XCTFail("Unexpected request")
             throw KeepError.server
@@ -1214,7 +1214,7 @@ extension ShareTests {
         let third = entry(late, story("sso"), copy: short, words: 230, preview: false)
         // And a preview of the first site's, saved some other way before any of this.
         let fourth = entry(older, story("token"), copy: teaser, words: 200, preview: true)
-        let files = LibraryFiles(id: session.libraryID, root: root)
+        let files = LibraryFiles(session: session, root: root)
         _ = try await files.open()
         try await files.install(.init(revision: 1, entries: [first, second, third, fourth],
                                       capabilities: session.instance.capabilities))
@@ -1512,7 +1512,7 @@ extension WebKitTests {
         }
         let cut = entry(publishers.story("cookie"), preview: true)
         let whole = entry(publishers.story("served"), preview: false)
-        let files = LibraryFiles(id: session.libraryID, root: root)
+        let files = LibraryFiles(session: session, root: root)
         _ = try await files.open()
         try await files.install(.init(revision: 1, entries: [cut, whole], capabilities: session.instance.capabilities))
         var uploads = [URLRequest]()

@@ -234,7 +234,7 @@ it("saves alternate URLs once and merges verified saves without double charging 
 });
 
 it("links a raw article ID only after the publisher post proves it, retaining the article title and reading time", async () => {
-  const { save, process, summary, copy } = setup();
+  const { save, process, summary, copy, store, user } = setup();
   const draft = save("i/article/99");
   await process();
   expect(summary(draft.id).status).toBe("unavailable");
@@ -254,6 +254,8 @@ it("links a raw article ID only after the publisher post proves it, retaining th
   expect(summary(draft.id).group_id).toBe(summary(bookmark.id).group_id);
   expect(summary(draft.id).post_id).toBe("1");
   expect(save("writer/status/1").id).toBe(bookmark.id);
+  store.deleteBookmark(user, bookmark.id);
+  expect(save("writer/status/1").id).toBe(draft.id);
 });
 
 it("holds the best copy across a short response, limits retries, and purges when the server disables lookups or the copy expires", async () => {
@@ -314,7 +316,7 @@ it("refuses mismatched IDs, malformed payloads, and oversized replies without fo
   await expect(lookupThread("../", fixture())).rejects.toBeInstanceOf(LookupFailure);
 });
 
-it("loads a legacy link on demand, enforces versioned access, deletion and limited tokens", async () => {
+it("loads a saved link on demand after lookups are enabled, enforces versioned access, deletion and limited tokens", async () => {
   const { db, user, store, save, process } = setup(false);
   const app = api();
   const env = {

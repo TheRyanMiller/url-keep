@@ -620,17 +620,16 @@ describe("api", () => {
         );
       }
     });
-    const page = async (cursor: string | null, batch = true) => {
+    const page = async (cursor: string | null) => {
       const params = new URLSearchParams();
       if (cursor) params.set("cursor", cursor);
-      if (batch) params.set("batch", "1");
       return json<ManifestResponse>(await request("http://localhost/sync/manifest?" + params, { headers }));
     };
     const first = await page(null);
     expect(first.revision).toBe(store.getSyncRevision(user.id));
     expect(first.items).toHaveLength(100);
-    expect((await page(first.next_cursor, false)).items).toHaveLength(100);
     const next = await page(first.next_cursor);
+    expect(next.revision).toBe(first.revision);
     expect(next.items).toHaveLength(500);
     const last = await page(next.next_cursor);
     expect(last.next_cursor).toBeNull();
@@ -689,15 +688,6 @@ describe("api", () => {
         })
       ).status,
     ).toBe(400);
-  });
-
-  it("removes the legacy list, status, bundle, and JSON body read routes", async () => {
-    const token = deviceToken();
-    const headers = { Authorization: `Bearer ${token}` };
-    expect((await request("http://localhost/bookmarks", { headers })).status).toBe(404);
-    expect((await request("http://localhost/offline/status", { headers })).status).toBe(404);
-    expect((await request("http://localhost/offline/bundle", { headers })).status).toBe(404);
-    expect((await request("http://localhost/bookmarks/unknown/content", { headers })).status).toBe(404);
   });
 
   it("publishes metadata and HTML separately, idempotently, and revokes on replacement", async () => {

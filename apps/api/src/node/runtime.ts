@@ -11,8 +11,14 @@ export const databaseFile = resolve(directory, "keep.sqlite");
 export const port = Number(process.env.PORT || 8788);
 export const host = process.env.HOST || "127.0.0.1";
 
+export function setupLink(origin: string, code: string) {
+  // Fragments stay in the browser, out of requests and reverse proxy access logs.
+  return origin + "/login#setup=" + code;
+}
+
 export function settings(create = false) {
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid PORT");
+  if (!Number.isInteger(port) || port < 1 || port > 65535)
+    throw new Error("Invalid PORT. Choose a number between 1 and 65535.");
   if (process.env.TRUST_PROXY && !["true", "false"].includes(process.env.TRUST_PROXY))
     throw new Error("Invalid TRUST_PROXY");
   const path = resolve(directory, "pepper");
@@ -27,7 +33,7 @@ export function settings(create = false) {
   };
   env.PUBLIC_ORIGIN = configuration(env).origin;
   if (fresh) {
-    if (!create) throw new Error("Missing credential secret in " + directory);
+    if (!create || existsSync(databaseFile)) throw new Error("Missing credential secret in " + directory);
     mkdirSync(directory, { recursive: true });
     writeFileSync(path, env.TOKEN_PEPPER, { flag: "wx" });
   }

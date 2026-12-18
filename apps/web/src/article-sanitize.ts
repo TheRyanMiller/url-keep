@@ -3,13 +3,11 @@ import {
   ARTICLE_ALLOWED_ATTRIBUTES,
   ARTICLE_SANITIZER_POLICY,
   forEachFootnote,
-  removeLinkHint,
-  separateSavedNotes,
   webAddresses,
 } from "@url-keep/shared";
 
 function cleanArticle(contentHtml: string, apiOrigin: string) {
-  const sanitized = DOMPurify.sanitize(separateSavedNotes(contentHtml), {
+  const sanitized = DOMPurify.sanitize(contentHtml, {
     ALLOWED_TAGS: [...ARTICLE_SANITIZER_POLICY.allowedTags],
     ALLOWED_ATTR: ARTICLE_ALLOWED_ATTRIBUTES,
     ALLOW_ARIA_ATTR: false,
@@ -36,7 +34,6 @@ function cleanArticle(contentHtml: string, apiOrigin: string) {
   }
 
   for (const link of template.content.querySelectorAll("a")) {
-    removeLinkHint(link);
     const href = link.getAttribute("href");
     if (href && !hasAllowedScheme(href, apiOrigin)) {
       link.removeAttribute("href");

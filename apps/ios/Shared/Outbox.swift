@@ -156,8 +156,7 @@ struct QueuedSave: Codable, Equatable, Identifiable {
     var title: String?
     var html: String?
     let queued: Date
-    // An unknown epoch also requires a fresh decision.
-    var epoch: String?
+    var epoch: String
     // The bookmark, and the copy it had, when the first request reached the server.
     var bookmark: String?
     var base: String?

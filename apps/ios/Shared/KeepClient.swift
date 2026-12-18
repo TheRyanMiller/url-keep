@@ -4,7 +4,7 @@ struct Instance: Codable {
     struct Capabilities: Codable, Equatable {
         let narration: Bool
         let public_sharing: Bool
-        var x_threads: Bool? = nil
+        let x_threads: Bool
     }
     let capabilities: Capabilities
     struct Limits: Codable { let capture_bytes: Int }
@@ -339,8 +339,7 @@ struct KeepClient {
         return data
     }
 
-    // Only a route that exists answers with this error body. A route an older
-    // server lacks answers a plain 404, which must still fail.
+    // Only the API can confirm a bookmark is gone. A proxy can also return a plain 404.
     private static func reportsMissing(_ response: URLResponse, _ data: Data) -> Bool {
         struct Failure: Decodable {
             struct Detail: Decodable { let code: String }

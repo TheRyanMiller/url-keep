@@ -687,7 +687,7 @@ private struct ListenStrip: View {
                 .buttonStyle(.plain).disabled(waiting)
                 .accessibilityLabel(current ? (player.playing ? "Pause" : "Play") : pending ? "Check audio" : retry ? "Retry narration" : "Listen")
                 .accessibilityValue(waiting ? (entry.narration == nil ? "Preparing audio" : "Downloading audio")
-                                    : current ? "" : entry.narration?.minutes.map { "\($0) minutes" } ?? "")
+                                    : current ? "" : entry.narration.map { "\($0.minutes) minutes" } ?? "")
                 .accessibilityHint(current ? "" : hint)
                 if waiting {
                     Button { playing = false } label: {

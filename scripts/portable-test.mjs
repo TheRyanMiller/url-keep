@@ -1,19 +1,21 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { writeFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import pkg from "../package.json" with { type: "json" };
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 
 const dir = mkdtempSync(join(tmpdir(), "keep-"));
 const filename = process.platform === "win32" ? "url-keep.exe" : "url-keep";
-const binary = join(dir, filename);
-const swiftClient = process.platform === "darwin" ? join(dir, "keep-client") : null;
+const nodePackage = process.argv[2] === "--node";
+const binary = nodePackage ? process.execPath : join(dir, filename);
+const prefix = nodePackage ? [join(dir, "node_modules", pkg.name, pkg.bin["url-keep"])] : [];
+const swiftClient = !nodePackage && process.platform === "darwin" ? join(dir, "keep-client") : null;
 const cwd = join(dir, "empty working directory");
 mkdirSync(cwd);
-copyFileSync(process.argv[2] || join("apps", "api", "dist", filename), binary);
 const env = {
   HOME: dir,
   USERPROFILE: dir,
@@ -37,10 +39,10 @@ async function connect() {
 }
 await connect();
 const cli = (...args) =>
-  execFileSync(binary, args, { env, cwd, encoding: "utf8", stdio: "pipe" }).trim();
+  execFileSync(binary, [...prefix, ...args], { env, cwd, encoding: "utf8", stdio: "pipe" }).trim();
 let server;
 async function start(...args) {
-  server = spawn(binary, args, { env, cwd, stdio: ["ignore", "pipe", "inherit"] });
+  server = spawn(binary, [...prefix, ...args], { env, cwd, stdio: ["ignore", "pipe", "inherit"] });
   let output = "";
   server.stdout.on("data", (data) => {
     output += data;
@@ -104,6 +106,16 @@ async function read(cookie) {
   assert.doesNotMatch(body, /script/);
 }
 try {
+  if (nodePackage) {
+    const tarball = resolve("dist", `${pkg.name}-${pkg.version}.tgz`);
+    execFileSync(process.execPath, [
+      process.env.npm_execpath, "install", "--offline", "--ignore-scripts", "--no-audit",
+      "--no-fund", "--prefix", dir, tarball,
+    ], { cwd: dir, stdio: "inherit" });
+    assert.ok(existsSync(join(dir, "node_modules", ".bin", process.platform === "win32" ? "url-keep.cmd" : "url-keep")));
+  } else {
+    copyFileSync(process.argv[2] || join("apps", "api", "dist", filename), binary);
+  }
   if (swiftClient) {
     execFileSync("swiftc", [
       "apps/ios/Shared/KeepClient.swift",
@@ -156,7 +168,15 @@ try {
   assert.equal(logo.headers.get("Content-Type")?.split(";")[0], "image/svg+xml");
   const before = await info();
   assert.equal(before.setup_required, true);
-  assert.equal((await post("/auth/redeem", { ...credentials, code: cli("setup") })).status, 204);
+  const oldCode = cli("setup");
+  const link = new URL(cli("setup", "--link"));
+  assert.equal(link.origin, origin);
+  assert.equal(link.pathname, "/login");
+  assert.equal(link.search, "");
+  assert.match(link.hash, /^#setup=uk_[0-9a-f]{64}$/);
+  assert.equal((await post("/auth/redeem", { ...credentials, code: oldCode })).status, 400);
+  const code = link.hash.slice("#setup=".length);
+  assert.equal((await post("/auth/redeem", { ...credentials, code })).status, 204);
   assert.throws(() => cli("setup"), /Already initialized/);
   const cookie = await login();
   const member = { ...credentials, email: "member@example.com" };
@@ -238,6 +258,17 @@ try {
   assert.throws(() => cli("restore", file), /already exists/);
   assert.throws(() => cli("backup", file), /already exists/);
   assert.deepEqual(readdirSync(cwd), []);
+  env.DATA_DIR = join(dir, "streamed");
+  const restoreInput = (input) => execFileSync(binary, [...prefix, "restore", "-"], {
+    input, env, cwd, stdio: "pipe", encoding: "utf8",
+  });
+  assert.throws(() => restoreInput("not a database"));
+  assert.deepEqual(readdirSync(env.DATA_DIR), []);
+  assert.match(restoreInput(readFileSync(file)), /Restore verified/);
+  assert.match(cli("doctor"), /integrity OK/);
+  assert.ok(readdirSync(env.DATA_DIR).every(name => !name.includes(".tmp")));
+  assert.throws(() => restoreInput(""), /already exists/);
+
   env.DATA_DIR = join(dir, "restored");
   await connect();
   cli("restore", file);
@@ -260,7 +291,8 @@ try {
   assert.equal((await post("/auth/redeem", { ...credentials, code: reset })).status, 204);
   await read(await login());
   console.log(
-    "Verified embedded reader, setup, invite, isolation, capture, publication, import, private export, restart, backup, clean restore, revocation and recovery",
+    "Verified", nodePackage ? "npm package" : "executable",
+    "reader, setup, invite, isolation, capture, publication, import, private export, restart, backup, clean restore, revocation and recovery",
   );
 } finally {
   await stop();

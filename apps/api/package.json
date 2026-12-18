@@ -3,8 +3,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "DATA_DIR=./data PUBLIC_ORIGIN=http://localhost:5173 tsx watch src/node/cli.ts",
-    "build": "node build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

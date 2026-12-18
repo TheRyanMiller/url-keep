@@ -5,7 +5,7 @@
 !apps/api/tsconfig.json
 !apps/api/build.mjs
 !apps/api/restore.sql
-!apps/api/migrations/**
+!apps/api/schema.sql
 !apps/api/src/**
 !apps/extension/package.json
 !apps/web/package.json
