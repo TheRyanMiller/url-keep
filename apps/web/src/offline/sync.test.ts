@@ -782,11 +782,12 @@ it("opens recent rows with live offline edits without treating them as the entir
 });
 
 it("limits automatic downloads to 20 across refreshes, fetches open articles and supports full coverage", async () => {
-  const items = Array.from({ length: 1000 }, (_, i) => item("Article", i + 1));
-  const pages = Array.from({ length: 10 }, (_, i) => ({
-    items: items.slice(i * 100, i * 100 + 100),
-    next_cursor: i < 9 ? String(i + 1) : null,
-  }));
+  // Leave one older article to open on demand and one for full-library mode.
+  const items = Array.from({ length: 22 }, (_, i) => item("Article", 22 - i));
+  const pages = [
+    { items: items.slice(0, 12), next_cursor: "older" },
+    { items: items.slice(12), next_cursor: null },
+  ];
   const remote = client({ revisions: [7, 7, 7], pages });
   const manager = new SyncManager(remote.api);
   await manager.syncOnce();
@@ -794,12 +795,15 @@ it("limits automatic downloads to 20 across refreshes, fetches open articles and
   await manager.syncOnce();
   await manager.waitForHydrationForTests();
   expect(remote.getArticleBody).toHaveBeenCalledTimes(20);
-  await manager.hydrateArticle(items[999].article!.id);
+  const downloaded = new Set(remote.getArticleBody.mock.calls.map(([id]) => id));
+  expect(downloaded).toEqual(new Set(items.slice(0, 20).map(item => item.article!.id)));
+  await manager.hydrateArticle(items[20].article!.id);
   expect(remote.getArticleBody).toHaveBeenCalledTimes(21);
   manager.setFullLibrary(true);
   await manager.waitForHydrationForTests();
-  expect(remote.getArticleBody).toHaveBeenCalledTimes(1000);
-}, 20000);
+  expect(remote.getArticleBody).toHaveBeenCalledTimes(items.length);
+  expect(remote.getArticleBody).toHaveBeenLastCalledWith(items[21].article!.id);
+});
 
 it("downloads an X Article even if the older HTML extractor stored a failure", async () => {
   const entry = item("Legacy");
