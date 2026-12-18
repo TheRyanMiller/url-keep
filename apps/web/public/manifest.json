@@ -1,12 +1,12 @@
 {
-  "name": "url-keep",
-  "short_name": "url-keep",
+  "name": "URL Keep",
+  "short_name": "URL Keep",
   "description": "Your private reading list",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#fcfcfb",
-  "theme_color": "#fcfcfb",
+  "background_color": "#fdfdfd",
+  "theme_color": "#fdfdfd",
   "icons": [
     {
       "src": "/icons/icon-192.png",

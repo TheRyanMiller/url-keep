@@ -23,23 +23,23 @@ afterEach(() => {
 
 it("selects the style’s font and remembers a later font choice independently", () => {
   const settings = render(<AppearanceSettings />);
-  expect(option("classic")).toHaveAttribute("aria-pressed", "true");
-  expect(option("mono")).toHaveAttribute("aria-pressed", "true");
-  expect(root.dataset.typeface).toBe("mono");
+  expect(option("press")).toHaveAttribute("aria-pressed", "true");
+  expect(option("serif")).toHaveAttribute("aria-pressed", "true");
+  expect(root.dataset.typeface).toBe("serif");
   expect(compact()).not.toBeChecked();
 
   fireEvent.click(option("dark"));
   fireEvent.click(compact());
-  fireEvent.click(option("press"));
-  expect(option("serif")).toHaveAttribute("aria-pressed", "true");
-  expect(root.dataset).toMatchObject({ style: "press", typeface: "serif", theme: "dark" });
+  fireEvent.click(option("classic"));
+  expect(option("mono")).toHaveAttribute("aria-pressed", "true");
+  expect(root.dataset).toMatchObject({ style: "classic", typeface: "mono", theme: "dark" });
 
-  fireEvent.click(option("mono"));
-  expect(root.dataset).toMatchObject({ style: "press", typeface: "mono" });
+  fireEvent.click(option("serif"));
+  expect(root.dataset).toMatchObject({ style: "classic", typeface: "serif" });
   settings.unmount();
   render(<AppearanceSettings />);
-  expect(root.dataset).toMatchObject({ style: "press", typeface: "mono", theme: "dark" });
-  expect(option("mono")).toHaveAttribute("aria-pressed", "true");
+  expect(root.dataset).toMatchObject({ style: "classic", typeface: "serif", theme: "dark" });
+  expect(option("serif")).toHaveAttribute("aria-pressed", "true");
   expect(compact()).toBeChecked();
 
   fireEvent.click(option("calm"));
@@ -52,12 +52,12 @@ it("selects the style’s font and remembers a later font choice independently",
   expect(compact()).toBeChecked();
 });
 
-it("starts every style on graphite and remembers a palette chosen apart from the style", () => {
+it("starts every style on Paper and remembers a palette chosen apart from the style", () => {
   localStorage.setItem("url_keep_style", "press");
   const settings = render(<AppearanceSettings />);
-  expect(option("graphite")).toHaveAttribute("aria-pressed", "true");
+  expect(option("paper")).toHaveAttribute("aria-pressed", "true");
   fireEvent.click(option("calm"));
-  expect(option("graphite")).toHaveAttribute("aria-pressed", "true");
+  expect(option("paper")).toHaveAttribute("aria-pressed", "true");
   expect(localStorage.getItem("url_keep_palette")).toBeNull();
   fireEvent.click(option("atlantic"));
   fireEvent.click(option("dark"));
@@ -79,14 +79,14 @@ it("responds to other tabs and falls back safely for unknown values", () => {
   localStorage.setItem("url_keep_typeface", "other");
   localStorage.setItem("url_keep_palette", "unknown");
   render(<AppearanceSettings />);
-  expect(root.dataset).toMatchObject({ style: "classic", typeface: "mono", palette: "graphite" });
+  expect(root.dataset).toMatchObject({ style: "press", typeface: "serif", palette: "paper" });
 
-  localStorage.setItem("url_keep_style", "press");
+  localStorage.setItem("url_keep_style", "classic");
   localStorage.setItem("url_keep_compact", "true");
   fireEvent(window, new StorageEvent("storage", { key: "url_keep_style" }));
-  expect(option("press")).toHaveAttribute("aria-pressed", "true");
-  expect(option("serif")).toHaveAttribute("aria-pressed", "true");
-  expect(root.dataset.typeface).toBe("serif");
+  expect(option("classic")).toHaveAttribute("aria-pressed", "true");
+  expect(option("mono")).toHaveAttribute("aria-pressed", "true");
+  expect(root.dataset.typeface).toBe("mono");
   expect(compact()).toBeChecked();
   localStorage.setItem("url_keep_palette", "plum");
   fireEvent(window, new StorageEvent("storage", { key: "url_keep_palette" }));
@@ -94,8 +94,8 @@ it("responds to other tabs and falls back safely for unknown values", () => {
 
   localStorage.clear();
   fireEvent(window, new StorageEvent("storage"));
-  expect(option("classic")).toHaveAttribute("aria-pressed", "true");
-  expect(option("graphite")).toHaveAttribute("aria-pressed", "true");
+  expect(option("press")).toHaveAttribute("aria-pressed", "true");
+  expect(option("paper")).toHaveAttribute("aria-pressed", "true");
   expect(compact()).not.toBeChecked();
 });
 

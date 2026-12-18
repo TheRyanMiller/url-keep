@@ -13,7 +13,7 @@ npm ci
 npm start
 ```
 
-Open the **private setup link** printed in your terminal. Enter your email and a password of at least 8 characters. You’re the owner. Choose **add a url** to save your first link.
+Open the **private setup link** printed in your terminal. Enter your email and a password of at least 8 characters. You’re the owner. Choose **Add link** to save your first link.
 
 Return to [localhost:8788](http://localhost:8788) any time the server is running. Stop with Ctrl+C and run `npm start` to resume. Your library lives in `.url-keep` in your home directory. The server creates its own secret and SQLite database on first start. You can leave every setting at its default.
 

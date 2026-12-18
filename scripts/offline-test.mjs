@@ -192,6 +192,15 @@ async function test(engine) {
     await page.goto(origin + "/", { waitUntil: "commit" });
     await story("From elsewhere").waitFor();
     record("offline_list_ms");
+    // Find the article we left halfway through, even with no connection.
+    await page.getByRole("link", { name: /^Reading \d/ }).click();
+    await button("in progress").click();
+    await story("Story 2").waitFor({ state: "hidden" });
+    await story("From elsewhere").waitFor();
+    await button("unread").click();
+    await story("From elsewhere").waitFor({ state: "hidden" });
+    await story("Story 2").waitFor();
+    await page.getByRole("link", { name: /^All \d/ }).click();
     // Search beyond the recently opened rows while the server is unreachable.
     await button("open search").click();
     const search = page.getByRole("textbox", { name: "search" });

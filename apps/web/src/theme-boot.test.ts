@@ -11,8 +11,8 @@ const bars = () => [...document.querySelectorAll("meta")].map((bar) => bar.conte
 beforeEach(() => {
   localStorage.clear();
   document.head.innerHTML =
-    '<meta name="theme-color" media="(prefers-color-scheme: light)" content="#fcfcfb" />' +
-    '<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0e0f11" />';
+    '<meta name="theme-color" media="(prefers-color-scheme: light)" content="#fdfdfd" />' +
+    '<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#101010" />';
 });
 
 afterEach(() => {
@@ -22,15 +22,15 @@ afterEach(() => {
   delete root.dataset.typeface;
 });
 
-it("starts in the classic style with light bars when nothing is saved", () => {
+it("starts in the Press style with light bars when nothing is saved", () => {
   new Function(boot)();
   expect(root.dataset).toMatchObject({
     theme: "light",
-    style: "classic",
-    typeface: "mono",
-    palette: "graphite",
+    style: "press",
+    typeface: "serif",
+    palette: "paper",
   });
-  expect(bars()).toEqual(["#fcfcfb", "#fcfcfb"]);
+  expect(bars()).toEqual(["#fdfdfd", "#fdfdfd"]);
 });
 
 it("paints both browser bars with the selected palette in either mode before React starts", () => {
@@ -55,10 +55,10 @@ it("keeps a typeface chosen apart from the style and ignores values it does not 
   localStorage.setItem("url_keep_palette", "constructor");
   localStorage.setItem("url_keep_typeface", "mono");
   new Function(boot)();
-  expect(root.dataset).toMatchObject({ style: "calm", typeface: "mono", palette: "graphite" });
+  expect(root.dataset).toMatchObject({ style: "calm", typeface: "mono", palette: "paper" });
 
   localStorage.setItem("url_keep_style", "other");
   localStorage.setItem("url_keep_typeface", "other");
   new Function(boot)();
-  expect(root.dataset).toMatchObject({ style: "classic", typeface: "mono" });
+  expect(root.dataset).toMatchObject({ style: "press", typeface: "serif" });
 });

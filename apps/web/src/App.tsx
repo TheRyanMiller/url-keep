@@ -184,7 +184,7 @@ function LoginPage() {
       </header>
       <form className="stack" onSubmit={onSubmit}>
         <h1 className="page-title">
-          {setup ? "Create owner account" : usingCode ? "Set a password" : "Sign in"}
+          {setup ? "Create owner account" : usingCode ? "Set a password" : "Sign in to your library"}
         </h1>
         {setup && (
           <p className="muted">

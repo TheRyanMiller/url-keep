@@ -15,7 +15,7 @@ struct Brand: View {
                 .foregroundStyle(colors.ink)
                 .accessibilityLabel("URL Keep")
         } else {
-            Text("url-keep").font(.title2.bold())
+            Text("URL Keep").font(.title2.bold())
         }
     }
 }

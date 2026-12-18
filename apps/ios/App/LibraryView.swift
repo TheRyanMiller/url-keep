@@ -9,7 +9,8 @@ private enum Shelf: String, CaseIterable {
     // The marks the web library uses for the same tabs.
     var symbol: String? {
         switch self {
-        case .all, .x: nil
+        case .all: "bookmark"
+        case .x: nil
         case .reading: "book"
         case .videos: "play.square"
         case .downloaded: "checkmark.icloud"
@@ -34,7 +35,8 @@ struct LibraryView: View {
     let signOut: () -> Void
     @State private var path = [String]()
     @State private var shelf = Shelf.all
-    @State private var videoFilter = "All videos"
+    @State private var videoFilter = "All"
+    @State private var readingFilter = "All"
     @State private var query = ""
     private struct Search: Equatable {
         let text: String
@@ -163,10 +165,17 @@ struct LibraryView: View {
         // One extra match is enough to know whether scrolling should reveal another page.
         let shown = shelf == .all ? matches : rows.filtered(limit: visibleCount + 1) { entry in
             if shelf == .downloaded { return library.downloaded(entry) }
-            if shelf == .reading { return !entry.video && entry.x == nil }
+            if shelf == .reading {
+                guard !entry.video, entry.x == nil else { return false }
+                if readingFilter == "All" { return true }
+                guard let article = entry.readable, !article.preview else { return false }
+                let fraction = library.places[article.id]?.fraction ?? 0
+                if readingFilter == "In progress" { return fraction > 0 && fraction < 1 }
+                return readingFilter == "Read" ? fraction == 1 : fraction == 0
+            }
             if shelf == .x { return entry.x != nil }
             guard entry.video else { return false }
-            if videoFilter == "All videos" { return true }
+            if videoFilter == "All" { return true }
             let point = library.videos.point(entry.id)
             switch videoFilter {
             case "Unwatched": return !point.watched
@@ -177,8 +186,14 @@ struct LibraryView: View {
         }
         return VStack(spacing: 0) {
             libraryHeader
-            filters(rows, searching: !search.isEmpty)
-            if shelf == .videos, videoFilter != "All videos" || matches.contains(where: started) { videoChoices }
+            if !library.entries.isEmpty || shelf != .all || searching {
+                filters(rows, searching: !search.isEmpty)
+            }
+            if shelf == .videos, videoFilter != "All" || matches.contains(where: started) {
+                progressChoices(["All", "Unwatched", "In progress", "Watched"], choice: $videoFilter)
+            } else if shelf == .reading, readingFilter != "All" || !library.places.isEmpty {
+                progressChoices(["All", "Unread", "In progress", "Read"], choice: $readingFilter)
+            }
             if let error = library.videos.error {
                 Button { library.videos.error = nil } label: {
                     Label(error, systemImage: "exclamationmark.circle").font(Keep.meta).padding(12)
@@ -219,8 +234,10 @@ struct LibraryView: View {
                 List(Line.grouped(Array(shown.prefix(visibleCount)))) { line in
                     switch line {
                     case .group(let title, let first, _):
-                        Text(title).groupLabel(colors)
-                            .accessibilityAddTraits(.isHeader)
+                        HStack(spacing: 14) {
+                            Text(title).groupLabel(colors).accessibilityAddTraits(.isHeader)
+                            Hairline(strong: true)
+                        }
                             .listRowBackground(colors.page).listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: first ? 18 : 26, leading: Keep.margin, bottom: 3, trailing: Keep.margin))
                     case .entry(let entry, let last):
@@ -259,11 +276,12 @@ struct LibraryView: View {
                 .animation(animateRemoval ? .smooth(duration: 0.25) : nil, value: matches.count)
                 .environment(\.defaultMinListRowHeight, 1)
                 .refreshable { await library.refresh(retryDownloads: true) }
-                .id(shelf)
+                .id("\(shelf)-\(readingFilter)-\(videoFilter)")
             }
         }
         .onChange(of: shelf) { visibleCount = 120 }
         .onChange(of: videoFilter) { visibleCount = 120 }
+        .onChange(of: readingFilter) { visibleCount = 120 }
         .onChange(of: search) { visibleCount = 120 }
         .task(id: pendingEdits) {
             showPendingEdits = false
@@ -297,7 +315,7 @@ struct LibraryView: View {
                     .keyboardShortcut(.escape, modifiers: [])
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").foregroundStyle(colors.faint).accessibilityHidden(true)
-                    TextField("Search library", text: $query)
+                    TextField("Title, author or site", text: $query)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .focused($focused).submitLabel(.search)
                         .onAppear { focused = true }
@@ -311,7 +329,7 @@ struct LibraryView: View {
                 .background(colors.sunken, in: RoundedRectangle(cornerRadius: style.radius))
                 .padding(.trailing, 6)
             } else {
-                Brand(width: 116)
+                Brand(width: showPendingEdits ? 112 : 130)
                 Spacer(minLength: 0)
                 if showPendingEdits {
                     Button { sheet = .waiting } label: { BarIcon("clock.arrow.circlepath") }
@@ -345,14 +363,14 @@ struct LibraryView: View {
         return point.watched || point.position > 0
     }
 
-    // Which videos to show, on a line of their own so the tabs above never move.
-    private var videoChoices: some View {
+    // Keep progress filters on a separate line so the tabs above stay in place.
+    private func progressChoices(_ names: [String], choice: Binding<String>) -> some View {
         ScrollView(.horizontal) {
             HStack(spacing: 2) {
-                ForEach(["All videos", "Unwatched", "In progress", "Watched"], id: \.self) { name in
-                    let chosen = name == videoFilter
-                    Button { videoFilter = name } label: {
-                        Text(name == "All videos" ? "All" : name)
+                ForEach(names, id: \.self) { name in
+                    let chosen = name == choice.wrappedValue
+                    Button { choice.wrappedValue = name } label: {
+                        Text(name)
                             .font(Keep.meta).fontWeight(chosen ? .semibold : .medium).lineLimit(1)
                             .padding(.horizontal, 10).frame(minHeight: 34)
                             .foregroundStyle(chosen ? colors.accent : colors.muted)
@@ -360,11 +378,12 @@ struct LibraryView: View {
                             .frame(minHeight: 48).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(name).accessibilityAddTraits(chosen ? .isSelected : [])
+                    .accessibilityLabel(name == "All" ? (shelf == .videos ? "All videos" : "All articles") : name)
+                    .accessibilityAddTraits(chosen ? .isSelected : [])
                 }
             }
             .padding(.horizontal, Keep.margin)
-        }.scrollIndicators(.hidden).sensoryFeedback(.selection, trigger: videoFilter)
+        }.scrollIndicators(.hidden).sensoryFeedback(.selection, trigger: choice.wrappedValue)
     }
 
     private func filters(_ rows: LibraryRows, searching: Bool) -> some View {
@@ -379,9 +398,8 @@ struct LibraryView: View {
                 shelfMenu(counts)
             } else {
                 ViewThatFits(in: .horizontal) {
-                    tabs(counts, labels: true)
-                    tabs(counts, labels: false)
-                    tabs(counts, labels: false, compact: true)
+                    tabs(counts, stacked: false)
+                    tabs(counts, stacked: true)
                     shelfMenu(counts)
                 }
             }
@@ -411,34 +429,35 @@ struct LibraryView: View {
         }.accessibilityHint("Filter library")
     }
 
-    private func tabs(_ counts: [Shelf: Int], labels: Bool, compact: Bool = false) -> some View {
+    private func tabs(_ counts: [Shelf: Int], stacked: Bool) -> some View {
         HStack(spacing: 0) {
             ForEach(Shelf.allCases, id: \.self) { tab in
-                if tab != .all { Spacer(minLength: labels ? 24 : compact ? 4 : 6) }
-                chip(tab, counts[tab, default: 0], labels: labels, compact: compact)
+                if tab != .all { Spacer(minLength: stacked ? 6 : 24) }
+                chip(tab, counts[tab, default: 0], stacked: stacked)
             }
         }
     }
 
-    private func chip(_ tab: Shelf, _ count: Int, labels: Bool, compact: Bool) -> some View {
+    private func chip(_ tab: Shelf, _ count: Int, stacked: Bool) -> some View {
         let chosen = tab == shelf
+        let name = tab == .x ? "Posts" : tab.label
         return Button { shelf = tab } label: {
-            HStack(spacing: compact ? 4 : 6) {
-                if tab == .x {
-                    XMark().frame(width: 15, height: 15)
-                } else if let symbol = tab.symbol {
-                    Image(systemName: symbol).font(.body.weight(.medium))
-                    if labels { Text(tab.label) }
-                } else {
-                    Text("All")
+            VStack(spacing: 4) {
+                HStack(spacing: 5) {
+                    if tab == .x {
+                        XMark().frame(width: 14, height: 14)
+                    } else if let symbol = tab.symbol {
+                        Image(systemName: symbol).font(.subheadline.weight(.medium))
+                    }
+                    if !stacked { Text(name) }
+                    Text(stacked ? count.formatted(.number.notation(.compactName)) : String(count))
+                        .font(Keep.meta)
                 }
-                Text(compact ? count.formatted(.number.notation(.compactName)) : String(count))
-                    .font(Keep.meta)
+                if stacked { Text(name) }
             }
-            .font(Keep.control.weight(chosen ? .semibold : .medium)).lineLimit(1)
+            .font((stacked ? Keep.label : Keep.control).weight(chosen ? .semibold : .medium)).lineLimit(1)
             .foregroundStyle(chosen ? colors.accent : colors.muted)
-            .frame(minWidth: 44, minHeight: 46)
-            .padding(.horizontal, compact ? 0 : 3)
+            .frame(minWidth: 44, minHeight: stacked ? 58 : 46)
             .fixedSize()
             .overlay(alignment: .bottom) {
                 if chosen { Capsule().fill(colors.accent).frame(height: 2) }
@@ -456,10 +475,14 @@ struct LibraryView: View {
                 Label("Library unavailable", systemImage: "wifi.exclamationmark")
             } description: { Text(library.syncProblem ?? "Connect to your server to download your library.") }
             actions: { Button("Try again") { Task { await library.refresh(retryDownloads: true) } } }
-        } else if shelf == .videos && videoFilter != "All videos" {
+        } else if shelf == .videos && videoFilter != "All" {
             ContentUnavailableView {
                 Label("No matching videos", systemImage: "play.rectangle")
-            } actions: { Button("Show all videos") { videoFilter = "All videos" } }
+            } actions: { Button("Show all videos") { videoFilter = "All" } }
+        } else if shelf == .reading && readingFilter != "All" {
+            ContentUnavailableView {
+                Label("No matching articles", systemImage: "book")
+            } actions: { Button("Show all articles") { readingFilter = "All" } }
         } else if !search.isEmpty {
             ContentUnavailableView {
                 Label("No results", systemImage: "magnifyingglass")
@@ -495,6 +518,9 @@ struct LibraryView: View {
     }
 
     @ViewBuilder private func menu(_ entry: Entry) -> some View {
+        if let date = entry.savedDate {
+            Text("Saved \(date.formatted(date: .abbreviated, time: .omitted))")
+        }
         Link(destination: entry.bookmark.url) { Label("Open original", systemImage: "arrow.up.right.square") }
         if entry.video {
             let watched = library.videos.point(entry.id).watched

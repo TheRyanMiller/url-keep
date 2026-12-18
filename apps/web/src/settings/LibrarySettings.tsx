@@ -163,6 +163,7 @@ export function LibraryTransfer() {
   return (
     <Section
       info="Exports hold your saved text and links, so keep the file private. Images and audio stay on their original servers. Import reads a URL Keep .ndjson export and skips URLs you already have."
+      id="transfer"
       title="library transfer"
     >
       <button

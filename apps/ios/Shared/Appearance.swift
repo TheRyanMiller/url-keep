@@ -1,10 +1,10 @@
 import SwiftUI
 
-// A new install opens in the Classic style with the Graphite palette, in the system's light or dark.
+// A new install opens in the Press style with the Paper palette, in the system's light or dark.
 enum ReadingStyle: String, CaseIterable {
-    case classic = "Classic", press = "Press", calm = "Calm"
+    case press = "Press", classic = "Classic", calm = "Calm"
 
-    static let standard = ReadingStyle.classic
+    static let standard = ReadingStyle.press
 
     var typeface: Typeface {
         switch self {
@@ -21,7 +21,7 @@ enum ReadingStyle: String, CaseIterable {
 }
 
 enum Typeface: String, CaseIterable {
-    case mono = "Mono", serif = "Serif", sans = "Sans"
+    case serif = "Serif", mono = "Mono", sans = "Sans"
 
     var design: Font.Design {
         switch self {
@@ -33,17 +33,17 @@ enum Typeface: String, CaseIterable {
 }
 
 enum Palette: String, CaseIterable {
-    case graphite = "Graphite", paper = "Paper", sage = "Sage", atlantic = "Atlantic", plum = "Plum"
+    case paper = "Paper", graphite = "Graphite", sage = "Sage", atlantic = "Atlantic", plum = "Plum"
 
-    static let standard = Palette.graphite
+    static let standard = Palette.paper
 
     // The web app's values, in the same order: page, raised, sunken, ink, muted, faint, accent.
     private var values: (light: [Int], dark: [Int]) {
         switch self {
         case .graphite: ([0xfcfcfb, 0xffffff, 0xf1f1ef, 0x111317, 0x50545b, 0x686c74, 0x0a5fd0],
                          [0x0e0f11, 0x18191d, 0x09090b, 0xf4f5f6, 0xa3a7ae, 0x7f838b, 0x5aa2ff])
-        case .paper: ([0xfaf9f5, 0xffffff, 0xf0eee8, 0x131311, 0x555450, 0x6c6a66, 0x131311],
-                      [0x121110, 0x1d1c1a, 0x0b0a09, 0xf0eee9, 0xa9a6a0, 0x8a8782, 0xf0eee9])
+        case .paper: ([0xfdfdfd, 0xffffff, 0xf2f2f2, 0x111111, 0x505050, 0x686868, 0x111111],
+                      [0x101010, 0x1c1c1c, 0x090909, 0xf5f5f5, 0xa8a8a8, 0x888888, 0xf5f5f5])
         case .sage: ([0xf5f7f5, 0xffffff, 0xeaeeea, 0x161a19, 0x535956, 0x656b68, 0x007a3c],
                      [0x101413, 0x191e1c, 0x0b0e0d, 0xf2f5f4, 0xa8afab, 0x808784, 0x4ed894])
         case .atlantic: ([0xf3f6f9, 0xffffff, 0xe7edf3, 0x1c2024, 0x51575d, 0x646a71, 0x0f62c4],

@@ -6,7 +6,7 @@ logo=apps/web/public/url-keep-logo.svg
 kit=dist/brand
 mkdir -p "$kit"
 
-magick -background none -density 576 "MSVG:$logo" -resize 888x -strip PNG32:apps/ios/Shared/url-keep-logo.png
+magick -background none -density 576 "MSVG:$logo" -resize 1000x -strip PNG32:apps/ios/Shared/url-keep-logo.png
 
 # The globe occupies the first 100 x 100 units of the lockup.
 globe() {
@@ -48,3 +48,4 @@ globe "-18 -18 136 136" | magick -background white -density 1536 MSVG:- -strip \
   \( +clone -resize 192x -write PNG24:apps/web/public/icons/icon-192.png +delete \) \
   \( +clone -resize 512x -write PNG24:apps/web/public/icons/icon-512.png +delete \) \
   -resize 1024x PNG24:apps/ios/App/Assets.xcassets/AppIcon.appiconset/Icon.png
+cp apps/ios/App/Assets.xcassets/AppIcon.appiconset/Icon.png apps/ios/App/Assets.xcassets/Cover.imageset/Cover.png

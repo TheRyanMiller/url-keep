@@ -8,6 +8,16 @@ For phone access, use an HTTPS address reachable from the phone. See [Connect a 
 
 Safari and Chrome can send the loaded page, including personalized or subscriber text. The server operator can read stored content. Other apps can share a link. URL Keep saves the link first and tries the public page if a loaded copy never arrives.
 
+## Find a save
+
+Search by title, author, site or URL. On the web, press `/` to focus search. Choose **Reading**, **Videos**, **Posts** or **Downloaded** to narrow the results. **All** searches across your library.
+
+Once you’ve started reading, choose **Reading → In progress** to pick up where you left off on this device. **Unread** shows full articles you haven’t started and **Read** shows those you’ve finished. Use **All** within Reading to include links and previews.
+
+## Adjust the reading view
+
+URL Keep starts with the **Press** style and the black-and-white **Paper** palette. To change the typeface, colors or list density, open **Settings → Appearance** on the web or **Settings → Reading** on iPhone.
+
 ## Offline reading
 
 The iPhone app and web reader keep the latest 20 articles and X reads by default, plus copies you open. Use the **Downloaded** filter (cloud with a checkmark) to see what you can read. To bring an older item with you, choose **Download** from its menu. If you open an undownloaded article offline, the app queues it for your next connection. When a new edition is arriving, you can keep reading the previous download.
@@ -28,7 +38,7 @@ If the new page has at least 30% less readable text, URL Keep keeps your origina
 
 ## X posts, threads and Articles
 
-Share a public X post or Article, or paste its link. Open the **X** tab to see your saves. Saving a post in the middle of a thread keeps your place in it. If you save several posts along the same reply chain, the reader marks each one and the library shows one row. Use **Check for more** when an author adds posts. A **partial** label flags known gaps.
+Share a public X post or Article, or paste its link. Open the **Posts** tab to see your saves. Saving a post in the middle of a thread keeps your place in it. If you save several posts along the same reply chain, the reader marks each one and the library shows one row. Use **Check for more** when an author adds posts. A **partial** label flags known gaps.
 
 The server automatically requests public post IDs from [FxEmbed](https://docs.fxembed.com/api/introduction/) and downloads images from X. Opening an imported link triggers its first lookup. No X sign-in is needed. Text and available photos work offline after download. X copies need revalidation within 30 days. Videos play on X. If an internal Article link opens only a sign-in page, save the author’s public post to match it to the Article.
 

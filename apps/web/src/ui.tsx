@@ -107,8 +107,8 @@ export function estimateReadMinutes(wordCount: number) {
 
 export function BrandLogo() {
   return (
-    <Link aria-label="url-keep home" className="brand-mark" to="/">
-      <img alt="URL Keep" height={100} src="/url-keep-logo.svg" width={444} />
+    <Link aria-label="URL Keep home" className="brand-mark" to="/">
+      <img alt="URL Keep" height={100} src="/url-keep-logo.svg" width={500} />
     </Link>
   );
 }

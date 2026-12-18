@@ -339,8 +339,8 @@ export function SettingsPage() {
 
   const { hash } = useLocation();
   useEffect(() => {
-    if (hash !== "#connect") return;
-    const target = document.getElementById("connect");
+    if (hash !== "#connect" && hash !== "#transfer") return;
+    const target = document.getElementById(hash.slice(1));
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: "center" });
   }, [hash]);

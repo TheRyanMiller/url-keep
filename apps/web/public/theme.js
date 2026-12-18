@@ -6,7 +6,7 @@
   // Page colors before the stylesheet loads. Keep in sync with styles.css.
   const pages = {
     graphite: ["#fcfcfb", "#0e0f11"],
-    paper: ["#faf9f5", "#121110"],
+    paper: ["#fdfdfd", "#101010"],
     sage: ["#f5f7f5", "#101413"],
     atlantic: ["#f3f6f9", "#0e1218"],
     plum: ["#f9f4f6", "#120f11"],
@@ -21,8 +21,8 @@
   if (theme !== "dark" && theme !== "light") {
     theme = window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   }
-  if (!Object.hasOwn(faces, style)) style = "classic";
-  if (!Object.hasOwn(pages, palette)) palette = "graphite";
+  if (!Object.hasOwn(faces, style)) style = "press";
+  if (!Object.hasOwn(pages, palette)) palette = "paper";
   root.dataset.theme = theme;
   root.dataset.palette = palette;
   root.dataset.style = style;

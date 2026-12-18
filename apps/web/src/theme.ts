@@ -1,10 +1,10 @@
 import { useSyncExternalStore } from "react";
 
 // Each style and the typeface it comes with.
-export const styles = { classic: "mono", press: "serif", calm: "sans" } as const;
+export const styles = { press: "serif", classic: "mono", calm: "sans" } as const;
 export type Style = keyof typeof styles;
 export type Typeface = (typeof styles)[Style];
-export const palettes = ["graphite", "paper", "sage", "atlantic", "plum"] as const;
+export const palettes = ["paper", "graphite", "sage", "atlantic", "plum"] as const;
 export type Palette = (typeof palettes)[number];
 export type ThemePreference = "system" | "light" | "dark";
 
@@ -31,12 +31,12 @@ function read(): Appearance {
   try {
     const mode = localStorage.getItem(keys.preference);
     const preset = localStorage.getItem(keys.style);
-    const style = preset === "press" || preset === "calm" ? preset : "classic";
+    const style = preset === "classic" || preset === "calm" ? preset : "press";
     const palette = localStorage.getItem(keys.palette);
     const face = localStorage.getItem(keys.typeface);
     return {
       preference: mode === "light" || mode === "dark" ? mode : "system",
-      palette: palettes.find((name) => name === palette) ?? "graphite",
+      palette: palettes.find((name) => name === palette) ?? "paper",
       style,
       typeface: face === "mono" || face === "serif" || face === "sans" ? face : styles[style],
       compact: localStorage.getItem(keys.compact) === "true",
@@ -44,9 +44,9 @@ function read(): Appearance {
   } catch {
     return {
       preference: "system",
-      palette: "graphite",
-      style: "classic",
-      typeface: styles.classic,
+      palette: "paper",
+      style: "press",
+      typeface: styles.press,
       compact: false,
     };
   }

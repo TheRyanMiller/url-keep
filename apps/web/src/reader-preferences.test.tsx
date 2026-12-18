@@ -106,7 +106,7 @@ describe("reader preferences", () => {
     renderReader();
     const article = screen.getByRole("article");
     fireEvent.click(screen.getByRole("button", { name: "Reading preferences" }));
-    expect(screen.getByRole("button", { name: "graphite" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "paper" })).toHaveAttribute(
       "aria-pressed",
       "true",
     );

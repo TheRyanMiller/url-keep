@@ -75,6 +75,8 @@ async function test(browser, dev) {
     assert.throws(() => cli("setup"), /Already initialized/);
     await page.reload();
     await page.getByText("nothing saved yet").waitFor();
+    await page.getByRole("link", { name: "Import library" }).click();
+    await page.locator("#transfer:focus").getByRole("button", { name: /Import library/ }).waitFor();
     assert.deepEqual(errors, []);
     assert.equal(output.split("URL Keep ready").length, 2, "Unexpected server restart");
     console.log("Verified", dev ? "development and replaced-code fallback" : "source startup and private link");

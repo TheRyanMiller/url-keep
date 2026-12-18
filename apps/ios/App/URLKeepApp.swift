@@ -126,7 +126,7 @@ private struct ConnectionView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                Brand(width: 132).padding(.top, 22).padding(.bottom, 14)
+                Brand(width: 150).padding(.top, 22).padding(.bottom, 14)
                 if let server {
                     HStack {
                         Text(server.client.origin.absoluteString).lineLimit(1).truncationMode(.middle)
@@ -262,7 +262,7 @@ private struct ConnectionView: View {
     }
 
     private func heading(_ text: String) -> some View {
-        Text(text).font(.system(.title2, weight: .bold)).tracking(-0.4)
+        Text(text).font(.system(.title2, design: style.design(nil), weight: .bold)).tracking(-0.4)
     }
 
     private func label(_ text: String) -> some View {

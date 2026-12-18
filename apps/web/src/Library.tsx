@@ -7,6 +7,7 @@ import {
 } from "@url-keep/shared";
 import {
   ArrowLeft,
+  ArrowUpFromLine,
   ArrowUpRight,
   Bookmark as BookmarkIcon,
   BookOpen,
@@ -24,6 +25,7 @@ import {
   SearchX,
   Settings,
   Share2,
+  Smartphone,
   SquarePlay,
   Trash2,
   WifiOff,
@@ -62,16 +64,17 @@ import {
 // Rows render in pages so a library of thousands stays quick to open and search.
 const PAGE_SIZE = 80;
 const videoFilters = ["all", "unwatched", "in progress", "watched"];
+const readingFilters = ["all", "unread", "in progress", "read"];
 const compactCount = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 let lastListPosition: { key: string; top: number; count: number } | undefined;
-const savedDate = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", year: "numeric" });
+const savedDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
 const tabs = ["all", "reading", "videos", "x", "downloaded"] as const;
-const tabLabels = { all: "All", reading: "Reading", videos: "Videos", x: "X", downloaded: "Downloaded" };
-const bucketIcons = { reading: BookOpen, videos: SquarePlay, x: XMark, downloaded: CloudCheck };
+const tabLabels = { all: "All", reading: "Reading", videos: "Videos", x: "Posts", downloaded: "Downloaded" };
+const bucketIcons = { all: BookmarkIcon, reading: BookOpen, videos: SquarePlay, x: XMark, downloaded: CloudCheck };
 const sources = {
-  web: "web",
-  mobile_web: "mobile web",
-  extension: "browser extension",
+  web: "Web",
+  mobile_web: "Mobile web",
+  extension: "Extension",
   ios_share: "iPhone",
 };
 
@@ -292,11 +295,8 @@ function BookmarkRow({
   const read = video ? watch.watched : timed && finished && !progress;
   const watching = video && !watch.watched && watch.duration > 0 && watch.position > 0;
   const date = new Date(bookmark.created_at);
-  const saved =
-    "saved " +
-    (Number.isFinite(date.getTime()) ? savedDate.format(date) : "") +
-    " via " +
-    sources[bookmark.saved_via];
+  const saved = [Number.isFinite(date.getTime()) && savedDate.format(date), sources[bookmark.saved_via]]
+    .filter(Boolean).join(" · ");
 
   async function retry() {
     if (busy || !offline.online) return;
@@ -330,7 +330,7 @@ function BookmarkRow({
           {bookmark.title}
           {destination.kind === "source" && <ArrowUpRight aria-label="opens original" size={14} />}
         </span>
-        <span className="bookmark-meta" title={saved}>
+        <span className="bookmark-meta" title={`Saved ${saved}`}>
           {live ? (
             <Listening live={live} />
           ) : (
@@ -363,6 +363,9 @@ function BookmarkRow({
                 </span>
               )}
               {bookmark.video?.provider === "youtube" && bookmark.site_name && <span className="meta-provider">YouTube</span>}
+              {timed && bookmark.author && (
+                <span className="meta-author"><span dir="auto">{bookmark.author}</span></span>
+              )}
               {timed && (
                 <span className="meta-duration">
                   {!!progress && <RowProgress fraction={progress} />}
@@ -485,6 +488,8 @@ function BookmarkRow({
         </button>
         {menu.open && (
           <div {...menu.panel} aria-label="bookmark actions" className="menu">
+            <p className="save-details" role="presentation"><span className="visually-hidden">Saved </span>{saved}</p>
+            <div className="menu-separator" role="separator" />
             {video && (
               <button className="menu-item" role="menuitem" type="button"
                 onClick={() => history.set(bookmark.id, 0, watch.duration, !watch.watched)}>
@@ -637,13 +642,13 @@ function LibrarySearch({ input, query, onSearch, onClose }: {
       <Search aria-hidden="true" size={17} />
       <input
         ref={input}
-        aria-label="search"
+        aria-label="Search library"
         aria-keyshortcuts="/"
         autoCapitalize="none"
         autoComplete="off"
         autoCorrect="off"
         enterKeyHint="search"
-        placeholder="Search library"
+        placeholder="Title, author or site"
         spellCheck={false}
         value={value}
         onChange={(event) => edit(event.target.value)}
@@ -716,7 +721,9 @@ export function Library() {
     }
     return counts;
   }, [matches, readable]);
-  const videoFilter = activeTab === "videos" ? videoFilters.find(value => value === params.get("show")) ?? "all" : "all";
+  const [{ positions, finished }] = useState(readProgress);
+  const choices = activeTab === "videos" ? videoFilters : activeTab === "reading" ? readingFilters : [];
+  const filter = choices.find(value => value === params.get("show")) ?? "all";
   // Download progress and player updates can arrive several times per second. A filter
   // only needs to run again when its rows or its own selection criteria change.
   const downloaded = activeTab === "downloaded" ? readable : undefined;
@@ -725,20 +732,30 @@ export function Library() {
     return matches.filter((b) => {
       if (downloaded) return downloaded.has(b.id);
       if (shelf(b) !== activeTab) return false;
-      switch (videoFilter) {
+      if (activeTab === "reading" && filter !== "all") {
+        // Only full reader copies have a reading position on this device.
+        const id = b.articleId;
+        if (!id || b.preview || b.extraction_status !== "complete") return false;
+        if (filter === "in progress") return !!positions[id];
+        return filter === "read" ? finished.has(id) : !positions[id] && !finished.has(id);
+      }
+      switch (filter) {
         case "watched": return history.get(b.id).watched;
         case "unwatched": return !history.get(b.id).watched;
         case "in progress": return history.get(b.id).position > 0;
         default: return true;
       }
     });
-  }, [activeTab, matches, downloaded, videoFilter, history, activeTab === "videos" && watchVersion]);
-  const showVideoFilter = useMemo(() => activeTab === "videos" && (videoFilter !== "all" ||
-    matches.some(item => {
+  }, [activeTab, matches, downloaded, filter, positions, finished, history, activeTab === "videos" && watchVersion]);
+  const showFilters = useMemo(() => {
+    if (filter !== "all") return true;
+    if (activeTab === "reading") return finished.size > 0 || Object.keys(positions).length > 0;
+    return activeTab === "videos" && matches.some(item => {
       if (item.bucket !== "videos") return false;
       const state = history.get(item.id);
       return state.sequence || state.watched || state.position;
-    })), [activeTab, matches, videoFilter, history, watchVersion]);
+    });
+  }, [activeTab, matches, filter, positions, finished, history, watchVersion]);
   const pending = loading || !offline.initialized;
   // A playable video gets its title and channel from the provider shortly after it is saved.
   const pollUntil = useMemo(() => {
@@ -750,10 +767,9 @@ export function Library() {
     }
     return until;
   }, [bookmarks]);
-  const [{ positions, finished }] = useState(readProgress);
 
   // The page count belongs to one view of the list and starts over when it changes.
-  const view = activeTab + "\n" + videoFilter + "\n" + needle;
+  const view = activeTab + "\n" + filter + "\n" + needle;
   const [page, setPage] = useState(() => ({
     view,
     count: lastListPosition?.key === location.key ? lastListPosition.count : PAGE_SIZE,
@@ -784,6 +800,10 @@ export function Library() {
     }, 5000);
     return () => window.clearInterval(timer);
   }, [pollUntil, offline.online, offline.refresh]);
+
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0);
+  }, [activeTab, filter]);
 
   useLayoutEffect(() => {
     if (!loading && lastListPosition?.key === location.key) {
@@ -927,75 +947,76 @@ export function Library() {
     }
   }
 
-  const EmptyIcon = needle ? SearchX : activeTab === "all" ? BookmarkIcon : bucketIcons[activeTab];
+  const EmptyIcon = needle ? SearchX : bucketIcons[activeTab];
+  const firstSave = !pending && !rows.length && !query && activeTab === "all" && !changes.length && !error;
+  const kind = activeTab === "videos" ? "videos" : "articles";
   const today = new Date();
   let group = "";
 
   return (
     <div className="page library-page">
-      <header className={`page-header library-header${searchOpen || query ? " searching" : ""}`}>
-        <BrandLogo />
-        <button
-          aria-label="Close search"
-          className="icon-button search-back"
-          onClick={closeSearch}
-          type="button"
-        >
-          <ArrowLeft aria-hidden="true" size={21} />
-        </button>
-        <LibrarySearch
-          input={search}
-          query={query}
-          onSearch={(value) => {
-            setSearchOpen(true);
-            setQuery(value);
-          }}
-          onClose={closeSearch}
-        />
-        <nav className="nav" aria-label="Main">
-          {!offline.online && (
-            <span className="offline-indicator" title="Offline">
-              <WifiOff aria-label="Offline" role="img" size={17} />
-            </span>
-          )}
-          <StandaloneControls />
+      <header className="library-header" data-empty={firstSave || undefined}>
+        <div className={`page-header library-toolbar${searchOpen || query ? " searching" : ""}`}>
+          <BrandLogo />
           <button
-            aria-label="open search"
-            className="icon-button search-toggle"
-            onClick={openSearch}
-            ref={searchToggle}
-            title="Search"
+            aria-label="Close search"
+            className="icon-button search-back"
+            onClick={closeSearch}
             type="button"
           >
-            <Search aria-hidden="true" size={21} />
+            <ArrowLeft aria-hidden="true" size={21} />
           </button>
-          <Link
-            aria-label="settings"
-            className="icon-button"
-            onClick={rememberList}
-            state={{ from: "/" + location.search }}
-            title="Settings"
-            to="/settings"
-          >
-            <Settings aria-hidden="true" size={20} />
-          </Link>
-          <Link
-            aria-label="Add link"
-            className="icon-button add-link"
-            data-haptic="light"
-            state={{ modal: true }}
-            title="Add link"
-            to={{ pathname: "/add", search: location.search }}
-          >
-            <Plus aria-hidden="true" size={22} />
-          </Link>
-        </nav>
-      </header>
-      <main>
-        <h1 className="visually-hidden">Library</h1>
-        <nav aria-label="bookmark filters" className="chips">
+          <LibrarySearch
+            input={search}
+            query={query}
+            onSearch={(value) => {
+              setSearchOpen(true);
+              setQuery(value);
+            }}
+            onClose={closeSearch}
+          />
+          <nav className="nav" aria-label="Main">
+            {!offline.online && (
+              <span className="offline-indicator" title="Offline">
+                <WifiOff aria-label="Offline" role="img" size={17} />
+              </span>
+            )}
+            <StandaloneControls />
+            <button
+              aria-label="open search"
+              className="icon-button search-toggle"
+              onClick={openSearch}
+              ref={searchToggle}
+              title="Search"
+              type="button"
+            >
+              <Search aria-hidden="true" size={21} />
+            </button>
+            <Link
+              aria-label="settings"
+              className="icon-button"
+              onClick={rememberList}
+              state={{ from: "/" + location.search }}
+              title="Settings"
+              to="/settings"
+            >
+              <Settings aria-hidden="true" size={20} />
+            </Link>
+            <Link
+              aria-label="Add link"
+              className="icon-button add-link"
+              data-haptic="light"
+              state={{ modal: true }}
+              title="Add link"
+              to={{ pathname: "/add", search: location.search }}
+            >
+              <Plus aria-hidden="true" size={22} />
+            </Link>
+          </nav>
+        </div>
+        {!firstSave && <nav aria-label="bookmark filters" className="chips">
           {tabs.map((tab) => {
-            const Icon = tab === "all" ? null : bucketIcons[tab];
+            const Icon = bucketIcons[tab];
             const next = new URLSearchParams(shared ? undefined : params);
             next.delete("show");
             if (tab === "all") next.delete("tab");
@@ -1012,23 +1033,25 @@ export function Library() {
                 title={tab === "x" ? "X posts, threads and articles" : tabLabels[tab]}
                 to={{ pathname: "/", search: next.toString() }}
               >
-                {Icon && <Icon aria-hidden="true" size={tab === "x" ? 15 : 18} />}
-                {tab !== "x" && <span className="chip-name">{tabLabels[tab]}</span>}{" "}
+                <Icon aria-hidden="true" size={tab === "x" ? 15 : 18} />
+                <span className="chip-name">{tabLabels[tab]}</span>{" "}
                 <span className="chip-count" data-short={typeof total === "number" && total >= 1000 ? compactCount.format(total) : undefined}>
                   {total}
                 </span>
               </Link>
             );
           })}
-        </nav>
-        {showVideoFilter && (
-          <div aria-label="filter videos" className="video-filter" role="group">
-            {videoFilters.map((choice) => (
+        </nav>}
+      </header>
+      <main>
+        <h1 className="visually-hidden">Library</h1>
+        {showFilters && (
+          <div aria-label={`Filter ${kind}`} className="progress-filter" role="group">
+            {choices.map((choice) => (
               <button
                 key={choice}
-                aria-label={choice === "all" ? "all videos" : choice}
-                aria-pressed={videoFilter === choice}
-                className="video-filter-choice"
+                aria-label={choice === "all" ? `all ${kind}` : choice}
+                aria-pressed={filter === choice}
                 data-haptic="selection"
                 onClick={() => {
                   const next = new URLSearchParams(params);
@@ -1054,6 +1077,9 @@ export function Library() {
             {offline.online ? "Loading older saves…" : "Reconnect to finish downloading older saves."}
           </p>
         )}
+        <span className="visually-hidden" role="status">
+          {!pending && filtered.length > 0 && needle && `${filtered.length} ${filtered.length === 1 ? "result" : "results"}`}
+        </span>
         <section aria-busy={pending} aria-label="bookmarks">
           {shown.map((bookmark) => {
             // The list is already newest first, so a new heading starts wherever the label changes.
@@ -1101,7 +1127,7 @@ export function Library() {
                   <EmptyIcon aria-hidden="true" className="empty-icon" size={32} strokeWidth={1.6} />
                   {needle ? (
                     <>
-                      <h2>No results</h2>
+                      <h2>{matches.length ? "No matches in this view" : "No results"}</h2>
                       {matches.length > 0 && activeTab !== "all" ? (
                         <Link className="text-action" to={{ search: new URLSearchParams({ q: query }).toString() }}>
                           Search all saves
@@ -1112,10 +1138,10 @@ export function Library() {
                         </button>
                       )}
                     </>
-                  ) : videoFilter !== "all" ? (
+                  ) : filter !== "all" ? (
                     <>
-                      <h2>No videos in this view</h2>
-                      <Link className="text-action" to="/?tab=videos">Show all videos</Link>
+                      <h2>No {kind} in this view</h2>
+                      <Link className="text-action" to={`/?tab=${activeTab}`}>Show all {kind}</Link>
                     </>
                   ) : activeTab === "downloaded" ? (
                     <>
@@ -1126,15 +1152,21 @@ export function Library() {
                     <>
                       <h2>{activeTab === "all" ? "Nothing saved yet" : activeTab === "videos" ?
                         "No videos yet" : activeTab === "x" ? "No X posts yet" : "No articles yet"}</h2>
+                      {firstSave && <p>Save articles, videos and X posts in your private library.</p>}
                       {changes.length === 0 && (
                         <Link className="button" state={{ modal: true }} to={"/add" + location.search}>
                           <Plus aria-hidden="true" size={17} /> Add link
                         </Link>
                       )}
-                      {activeTab === "all" && (
-                        <Link className="text-action" state={{ from: "/" + location.search }} to="/settings#connect">
-                          Connect a phone or browser
-                        </Link>
+                      {firstSave && (
+                        <div className="library-setup">
+                          <Link state={{ from: "/" }} to="/settings#connect">
+                            <Smartphone aria-hidden size={16} /> Connect a device
+                          </Link>
+                          <Link state={{ from: "/" }} to="/settings#transfer">
+                            <ArrowUpFromLine aria-hidden size={16} /> Import library
+                          </Link>
+                        </div>
                       )}
                     </>
                   )}
