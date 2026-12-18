@@ -1,7 +1,7 @@
 import { ApiError, UrlKeepClient } from "@url-keep/api-client";
 import { instanceSchema, userSchema, type Instance, type User } from "@url-keep/shared";
 import { RefreshCw, ServerOff, WifiOff } from "lucide-react";
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { activeScope, bindPrivateStorage, clearDetachedStorage, storageScope } from "./offline/db";
 import { Unavailable } from "./ui";
 
@@ -85,13 +85,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setState({ ...identity, client, controller, verify });
     return controller;
   }
+  // A reconnect can arrive as soon as the error screen is visible.
+  useLayoutEffect(() => {
+    if (failure !== "connection") return;
+    const retry = () => setFailure(undefined);
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [failure]);
   useEffect(() => {
-    if (failure) {
-      if (failure !== "connection") return;
-      const retry = () => setFailure(undefined);
-      window.addEventListener("online", retry);
-      return () => window.removeEventListener("online", retry);
-    }
+    if (failure) return;
     const saved = cached();
     if (saved && (saved.user || !navigator.onLine)) {
       const controller = activate(saved, "restored");

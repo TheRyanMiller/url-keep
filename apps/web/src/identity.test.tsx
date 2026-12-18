@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import "fake-indexeddb/auto";
+import { Profiler } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AuthProvider, OfflineProvider, useAuth, useOffline } from "./session";
@@ -59,6 +60,24 @@ it.each(["reconnect", "retry"])("recovers from a failed first connection on %s",
   expect(screen.queryByText("Failed to fetch")).toBeNull();
   if (action === "reconnect") fireEvent(window, new Event("online"));
   else fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText("signed out");
+  expect(network).toHaveBeenCalledTimes(2);
+});
+
+it("handles a reconnect as soon as the connection message appears", async () => {
+  localStorage.removeItem(sessionKey);
+  const network = vi.fn().mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    .mockResolvedValueOnce(Response.json(instance));
+  vi.stubGlobal("fetch", network);
+  // React can paint the message before running passive effects.
+  const reconnect = () => {
+    if (screen.queryByText("Can’t reach URL Keep")) window.dispatchEvent(new Event("online"));
+  };
+  render(
+    <Profiler id="startup" onRender={reconnect}>
+      <AuthProvider><OfflineProvider><Status /></OfflineProvider></AuthProvider>
+    </Profiler>,
+  );
   await screen.findByText("signed out");
   expect(network).toHaveBeenCalledTimes(2);
 });
