@@ -26,10 +26,9 @@ extension LibraryAPI {
     }
 }
 
-// The lock screen shows the app's icon beside the title.
-private let cover: MPMediaItemArtwork? = UIImage(named: "Cover").map { image in
-    MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-}
+// The app's mark. The lock screen shows it alone when the article has no picture.
+private let mark = UIImage(named: "Cover")
+private let plain = mark.map(Narration.item)
 
 // AVAudioPlayer tells an NSObject when a recording ends.
 private final class Ending: NSObject, AVAudioPlayerDelegate {
@@ -72,6 +71,8 @@ final class Narration {
     private var interrupted = false
     // When the sound stopped without a pause from the reader. The reason usually follows.
     private var silenced: Date?
+    // What the lock screen shows beside the title.
+    private var cover = plain
     private(set) var recordingID: String?
     private(set) var entry: Entry?
     private(set) var elapsed = 0.0
@@ -110,6 +111,7 @@ final class Narration {
         self.ending = ending
         self.files = files
         self.entry = entry
+        cover = plain
         source = url
         recordingID = id
         audio = player
@@ -226,10 +228,11 @@ final class Narration {
     // Save the last good position even if the file can't be reopened right now.
     private func reopen() {
         guard let source, let entry, let files else { return }
-        let position = elapsed
+        let position = elapsed, shown = cover
         persist()
         detachPlayer()
         try? start(source, entry: entry, from: position, files: files, paused: true)
+        cover = shown
     }
 
     private func persist() {
@@ -255,6 +258,43 @@ final class Narration {
         ]
         if let cover { info[MPMediaItemPropertyArtwork] = cover }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    /// The article's picture, for the lock screen. The library brings it once it has it.
+    func show(_ picture: UIImage, for entry: Entry) {
+        guard self.entry?.id == entry.id else { return }
+        cover = Self.item(Self.artwork(picture, mark: mark))
+        update()
+    }
+
+    // Made off the main actor, because the system asks for the image on a thread of its own.
+    nonisolated static func item(_ image: UIImage) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+    }
+
+    /// The picture cropped square, with the app's mark on a small tile in its bottom corner.
+    nonisolated static func artwork(_ picture: UIImage, mark: UIImage?, side: CGFloat = 600) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { context in
+            let fill = max(side / picture.size.width, side / picture.size.height)
+            let drawn = CGSize(width: picture.size.width * fill, height: picture.size.height * fill)
+            picture.draw(in: CGRect(x: (side - drawn.width) / 2, y: (side - drawn.height) / 2,
+                                    width: drawn.width, height: drawn.height))
+            guard let mark else { return }
+            // Clear of the corner the lock screen rounds off.
+            let tile = CGRect(x: side * 0.72, y: side * 0.72, width: side * 0.22, height: side * 0.22)
+            let shape = UIBezierPath(roundedRect: tile, cornerRadius: tile.width * 0.225)
+            context.cgContext.saveGState()
+            context.cgContext.setShadow(offset: CGSize(width: 0, height: side * 0.006), blur: side * 0.03,
+                                        color: UIColor.black.withAlphaComponent(0.35).cgColor)
+            UIColor.white.setFill()
+            shape.fill()
+            context.cgContext.restoreGState()
+            shape.addClip()
+            mark.draw(in: tile)
+        }
     }
 
     private func installControls() {

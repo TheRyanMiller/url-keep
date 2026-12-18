@@ -1,5 +1,6 @@
 import AVFoundation
 import CryptoKit
+import MediaPlayer
 import SwiftUI
 import XCTest
 
@@ -882,6 +883,41 @@ final class LibraryTests: XCTestCase {
 
         try await first.close()
         try await second.close()
+    }
+
+    func testLockScreenArtworkIsThePictureWithTheMarkInItsCorner() async throws {
+        func flat(_ color: UIColor, _ size: CGSize) -> UIImage {
+            UIGraphicsImageRenderer(size: size).image { context in
+                color.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+            }
+        }
+        let image = Narration.artwork(flat(.red, CGSize(width: 300, height: 200)),
+                                      mark: flat(.blue, CGSize(width: 64, height: 64)), side: 200)
+        XCTAssertEqual(image.size, CGSize(width: 200, height: 200))
+        XCTAssertEqual(image.scale, 1)
+
+        func color(_ x: Int, _ y: Int) throws -> [UInt8] {
+            let dot = try XCTUnwrap(image.cgImage?.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
+            var bytes = [UInt8](repeating: 0, count: 4)
+            let context = try XCTUnwrap(CGContext(data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                                  space: CGColorSpaceCreateDeviceRGB(),
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(dot, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return bytes
+        }
+        // The picture fills the square, and the mark's tile sits inside the bottom right corner.
+        for point in [(100, 100), (4, 4), (195, 4), (4, 195)] {
+            let found = try color(point.0, point.1)
+            XCTAssertTrue(found[0] > 200 && found[2] < 60, "\(point): \(found)")
+        }
+        let tile = try color(166, 166)
+        XCTAssertTrue(tile[2] > 200 && tile[0] < 60, "\(tile)")
+
+        // The system asks for the image on a thread of its own.
+        let item = Narration.item(image)
+        let size = await Task.detached { item.image(at: CGSize(width: 100, height: 100))?.size }.value
+        XCTAssertNotNil(size)
     }
 
     // A recording's length reached the app after recordings did. A library kept by a build from before

@@ -204,6 +204,86 @@ const mediaActions: Array<[MediaSessionAction, MediaSessionActionHandler]> = [
   ],
 ];
 
+// The article's picture for the lock screen, once the list has found it.
+let cover: { bookmarkId: string; url: string; src: string } | null = null;
+
+function describeMetadata(track: Track) {
+  if (!("mediaSession" in navigator) || !("MediaMetadata" in window)) return;
+  const picture = cover?.bookmarkId === track.bookmarkId ? cover : null;
+  navigator.mediaSession.metadata = new MediaMetadata({
+    title: track.title.trim() || "Article audio",
+    artist: track.artist?.trim() || "url-keep",
+    album: "url-keep",
+    artwork: picture
+      ? [{ src: picture.src, ...(picture.src === picture.url ? {} : { sizes: "512x512", type: "image/jpeg" }) }]
+      : [192, 512].map((size) => ({
+          src: new URL(`/icons/icon-${size}.png`, window.location.origin).href,
+          sizes: `${size}x${size}`,
+          type: "image/png",
+        })),
+  });
+}
+
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.crossOrigin = "anonymous";
+    image.referrerPolicy = "no-referrer";
+    image.onload = () => resolve(image);
+    image.onerror = reject;
+    image.src = src;
+  });
+}
+
+// The picture cropped square, with the app's mark on a small tile in its lower corner. A picture
+// its site won't let the page draw is shown as it is.
+async function compose(url: string): Promise<string> {
+  try {
+    const [picture, mark] = await Promise.all([loadImage(url), loadImage("/icons/icon-192.png")]);
+    const side = 512;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = side;
+    const context = canvas.getContext("2d");
+    if (!context || !picture.naturalWidth || !picture.naturalHeight) return url;
+    const fill = Math.max(side / picture.naturalWidth, side / picture.naturalHeight);
+    const width = picture.naturalWidth * fill;
+    const height = picture.naturalHeight * fill;
+    context.drawImage(picture, (side - width) / 2, (side - height) / 2, width, height);
+    // Clear of the corner the lock screen rounds off.
+    const tile = side * 0.22;
+    const at = side * 0.72;
+    const shape = () => {
+      context.beginPath();
+      context.roundRect(at, at, tile, tile, tile * 0.225);
+    };
+    context.save();
+    context.shadowColor = "rgba(0, 0, 0, 0.35)";
+    context.shadowBlur = side * 0.03;
+    context.shadowOffsetY = side * 0.006;
+    shape();
+    context.fillStyle = "#fff";
+    context.fill();
+    context.restore();
+    shape();
+    context.clip();
+    context.drawImage(mark, at, at, tile, tile);
+    return canvas.toDataURL("image/jpeg", 0.86);
+  } catch {
+    return url;
+  }
+}
+
+/** The article's picture on the lock screen, with the app's mark in its corner. */
+export function showPicture(bookmarkId: string, url: string) {
+  if (cover?.bookmarkId === bookmarkId && cover.url === url) return;
+  void compose(url).then((src) => {
+    const track = state.track;
+    if (track?.bookmarkId !== bookmarkId) return;
+    cover = { bookmarkId, url, src };
+    describeMetadata(track);
+  });
+}
+
 // The lock screen, headphones and the system media controls drive the same player.
 function describeTrack(track: Track | null) {
   if (!("mediaSession" in navigator)) return;
@@ -216,22 +296,12 @@ function describeTrack(track: Track | null) {
     }
   }
   if (!track) {
+    cover = null;
     session.metadata = null;
     session.playbackState = "none";
     return;
   }
-  if ("MediaMetadata" in window) {
-    session.metadata = new MediaMetadata({
-      title: track.title.trim() || "Article audio",
-      artist: track.artist?.trim() || "url-keep",
-      album: "url-keep",
-      artwork: [192, 512].map((size) => ({
-        src: new URL(`/icons/icon-${size}.png`, window.location.origin).href,
-        sizes: `${size}x${size}`,
-        type: "image/png",
-      })),
-    });
-  }
+  describeMetadata(track);
   session.playbackState = "paused";
 }
 

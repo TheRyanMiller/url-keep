@@ -2376,6 +2376,19 @@ kbd {
   color: var(--faint);
 }
 
+/* Skip, play and skip sit close together, as one control, and the close keeps apart from them. */
+.mini-player-transport {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.mini-player .mini-player-transport .icon-button {
+  width: 36px;
+  color: var(--fg);
+}
+
 /* The bar's lower edge is the timeline. */
 .mini-player-progress {
   position: absolute;

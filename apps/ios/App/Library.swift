@@ -1274,6 +1274,15 @@ final class Library {
         try Task.checkCancellation()
         guard !closed, recordings.contains(audio.id) else { return }
         try player.start(file, entry: entry, from: time, files: files)
+        showCover(entry)
+    }
+
+    // The lock screen shows the article's picture as soon as it is at hand.
+    private func showCover(_ entry: Entry) {
+        guard let url = entry.picture else { return }
+        Task {
+            if case .ready(let image) = await picture(url) { player.show(image, for: entry) }
+        }
     }
 
     // The recording in the player when the app last closed waits there again, paused at its place.
@@ -1284,6 +1293,7 @@ final class Library {
         guard time > 0, let file = try? await recording(entry, prefetch: true),
               !closed, player.entry == nil, recordings.contains(id) else { return }
         try? player.start(file, entry: entry, from: time, files: files, paused: true)
+        showCover(entry)
     }
 
     private func stopDownloads() {

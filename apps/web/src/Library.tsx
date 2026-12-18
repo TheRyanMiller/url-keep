@@ -947,18 +947,25 @@ export function Library() {
           </div>
         </div>
         {showVideoFilter && (
-          <div className="video-filter">
-            <select aria-label="filter videos" value={videoFilter} onChange={e=>{
-              const next = new URLSearchParams(params);
-              if (e.target.value==="all") next.delete("show");
-              else next.set("show",e.target.value);
-              setParams(next, {replace:true});
-            }}>
-              <option value="all">all videos</option>
-              <option>unwatched</option>
-              <option>in progress</option>
-              <option>watched</option>
-            </select>
+          <div aria-label="filter videos" className="video-filter" role="group">
+            {["all", "unwatched", "in progress", "watched"].map((choice) => (
+              <button
+                key={choice}
+                aria-label={choice === "all" ? "all videos" : choice}
+                aria-pressed={videoFilter === choice}
+                className="video-filter-choice"
+                data-haptic="selection"
+                onClick={() => {
+                  const next = new URLSearchParams(params);
+                  if (choice === "all") next.delete("show");
+                  else next.set("show", choice);
+                  setParams(next, { replace: true });
+                }}
+                type="button"
+              >
+                {choice}
+              </button>
+            ))}
           </div>
         )}
         {error && (

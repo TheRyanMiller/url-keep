@@ -212,22 +212,9 @@ struct LibraryView: View {
                 }
                 Spacer(minLength: 0)
                 chip(.downloaded, nil)
-                if shelf == .videos {
-                    Menu {
-                        Picker("Show", selection: $videoFilter) {
-                            ForEach(["All videos", "Unwatched", "In progress", "Watched"], id: \.self) { Text($0) }
-                        }
-                    } label: {
-                        icon(videoFilter == "All videos" ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
-                    }.tint(colors.ink).accessibilityLabel("Filter videos, " + videoFilter)
-                }
             }
-            .padding(.leading, Keep.margin).padding(.trailing, shelf == .videos ? 9 : Keep.margin)
-            if shelf == .videos && videoFilter != "All videos" {
-                Button { videoFilter = "All videos" } label: {
-                    Label(videoFilter, systemImage: "xmark.circle").font(Keep.meta(style)).frame(minHeight: 36)
-                }.tint(colors.muted)
-            }
+            .padding(.horizontal, Keep.margin)
+            if shelf == .videos, videoFilter != "All videos" || matches.contains(where: started) { videoChoices }
             if let error = library.videos.error {
                 Button { library.videos.error = nil } label: {
                     Label(error, systemImage: "exclamationmark.circle").font(Keep.meta(style)).padding(12)
@@ -314,6 +301,36 @@ struct LibraryView: View {
     }
 
     private func icon(_ name: String) -> some View { BarIcon(name) }
+
+    // A video that has been opened: only then is there anything to tell watched from unwatched.
+    private func started(_ entry: Entry) -> Bool {
+        guard entry.video else { return false }
+        let point = library.videos.point(entry.id)
+        return point.watched || point.position > 0
+    }
+
+    // Which videos to show, on a line of their own so the tabs above never move.
+    private var videoChoices: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 2) {
+                ForEach(["All videos", "Unwatched", "In progress", "Watched"], id: \.self) { name in
+                    let chosen = name == videoFilter
+                    Button { videoFilter = name } label: {
+                        Text(name == "All videos" ? "All" : name)
+                            .font(Keep.meta(style)).fontWeight(chosen ? .semibold : .medium).lineLimit(1)
+                            .padding(.horizontal, 13).frame(minHeight: 28)
+                            .foregroundStyle(chosen ? colors.ink : colors.muted)
+                            .background(chosen ? colors.sunken : .clear, in: RoundedRectangle(cornerRadius: style.radius))
+                            .frame(minHeight: 40).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(name).accessibilityAddTraits(chosen ? .isSelected : [])
+                }
+            }
+            // The chosen one's fill lines up with the tabs' own.
+            .padding(.horizontal, Keep.margin)
+        }.scrollIndicators(.hidden)
+    }
 
     private func tabs(total: Int, videos: Int, x: Int, compact: Bool = false) -> some View {
         HStack(spacing: compact ? 1 : 6) {
@@ -450,23 +467,26 @@ struct LibraryView: View {
     private func miniPlayer(_ current: Entry) -> some View {
         let player = library.player
         let shape = RoundedRectangle(cornerRadius: style.radius * 1.5)
-        return HStack(spacing: 2) {
+        // The four controls sit the same distance apart, so the skips read as one group with play.
+        return HStack(spacing: 0) {
             Button { path = [current.id] } label: {
                 NowPlaying(entry: current, library: library)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            }.buttonStyle(.plain).padding(.trailing, 4)
+            skip("gobackward.15", "Back 15 seconds") { player.seek(player.elapsed - Narration.skip) }
             Button { player.toggle() } label: {
                 Image(systemName: player.playing ? "pause.fill" : "play.fill")
                     .font(.system(size: 15, weight: .bold)).foregroundStyle(colors.onAccent)
                     .frame(width: 38, height: 38).background(colors.accent, in: style.button)
                     .frame(width: 46, height: 46).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityLabel(player.playing ? "Pause" : "Play")
+            skip("goforward.15", "Forward 15 seconds") { player.seek(player.elapsed + Narration.skip) }
             Button { player.stop() } label: {
-                Image(systemName: "xmark").font(.system(size: 15, weight: .medium))
-                    .frame(width: 40, height: 46).contentShape(Rectangle())
+                Image(systemName: "xmark").font(.system(size: 14, weight: .medium))
+                    .frame(width: 42, height: 46).contentShape(Rectangle())
             }.tint(colors.faint).accessibilityLabel("Close player")
         }
-        .padding(.leading, 10).padding(.trailing, 2).frame(height: 60)
+        .padding(.leading, 10).frame(height: 60)
         .background(colors.raised)
         .overlay(alignment: .bottomLeading) {
             // How far the recording has come, along the bar's bottom edge.
@@ -483,6 +503,13 @@ struct LibraryView: View {
             LinearGradient(colors: [colors.page.opacity(0), colors.page], startPoint: .top, endPoint: .center)
                 .ignoresSafeArea().allowsHitTesting(false)
         }
+    }
+
+    private func skip(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 19, weight: .medium))
+                .frame(width: 40, height: 46).contentShape(Rectangle())
+        }.tint(colors.ink).accessibilityLabel(label)
     }
 }
 

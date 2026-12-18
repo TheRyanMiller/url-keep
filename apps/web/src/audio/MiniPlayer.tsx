@@ -1,4 +1,4 @@
-import { X } from "lucide-react";
+import { RotateCcw, RotateCw, X } from "lucide-react";
 import { useEffect, useState, type CSSProperties } from "react";
 import { Link, type Location } from "react-router-dom";
 import { useAuth, useOffline } from "../session";
@@ -10,6 +10,9 @@ import {
   getPlayback,
   pause,
   restore,
+  showPicture,
+  skip,
+  SKIP_SECONDS,
   trackIdentity,
   usePlayback,
   usePlaybackTime,
@@ -79,6 +82,7 @@ export function MiniPlayer({ location }: { location: Location }) {
           return;
         }
         const url = article.bookmark?.image_url;
+        if (url) showPicture(track.bookmarkId, url);
         setPicture((shown) =>
           !url ? null : shown?.of === track.bookmarkId && shown.url === url ? shown : { of: track.bookmarkId, url, loaded: false },
         );
@@ -132,7 +136,35 @@ export function MiniPlayer({ location }: { location: Location }) {
             <Remaining duration={playback.duration} />
           </span>
         </span>
-        <PlayButton playback={playback} />
+        <span className="mini-player-transport">
+          <button
+            aria-label={`Skip back ${SKIP_SECONDS} seconds`}
+            className="icon-button article-audio-skip-button"
+            data-haptic="light"
+            disabled={playback.status !== "ready"}
+            onClick={() => skip(-SKIP_SECONDS)}
+            type="button"
+          >
+            <RotateCcw aria-hidden="true" size={21} strokeWidth={1.8} />
+            <span aria-hidden="true" className="article-audio-skip-label">
+              {SKIP_SECONDS}
+            </span>
+          </button>
+          <PlayButton playback={playback} />
+          <button
+            aria-label={`Skip forward ${SKIP_SECONDS} seconds`}
+            className="icon-button article-audio-skip-button"
+            data-haptic="light"
+            disabled={playback.status !== "ready"}
+            onClick={() => skip(SKIP_SECONDS)}
+            type="button"
+          >
+            <RotateCw aria-hidden="true" size={21} strokeWidth={1.8} />
+            <span aria-hidden="true" className="article-audio-skip-label">
+              {SKIP_SECONDS}
+            </span>
+          </button>
+        </span>
         <button
           aria-label="Close audio player"
           className="icon-button"
