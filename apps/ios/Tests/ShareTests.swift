@@ -56,8 +56,8 @@ final class ShareTests: XCTestCase {
             "/paper.pdf": (200, ["Content-Type": "application/pdf"], "%PDF-1.4\n" + String(repeating: "% filler\n", count: 300)),
         ])
         // The simulator takes seconds to start its first web view, so these wait longer than the app does.
+        let capture = PageCapture(sites: .nonPersistent())
         for start in ["/story", "/story?ref=mail"] {
-            let capture = PageCapture(sites: .nonPersistent())
             capture.open(site.url(start))
             let loaded = await capture.page(at: site.url(start), within: 40)
             let page = try XCTUnwrap(loaded, start)
@@ -70,7 +70,6 @@ final class ShareTests: XCTestCase {
         // Sent on to another address, by the site or by the page, or to another item at the same
         // one: not the page that was shared, so nothing is sent as it. What loaded can still be read.
         for (start, end) in [("/short", "/story"), ("/written", "/story"), ("/item?id=1", "/item?id=2")] {
-            let capture = PageCapture(sites: .nonPersistent())
             capture.open(site.url(start))
             let loaded = await capture.page(at: site.url(start), within: 40)
             XCTAssertNil(loaded, start)
@@ -80,22 +79,20 @@ final class ShareTests: XCTestCase {
             XCTAssertEqual(shown?.title, "Loaded story")
         }
         // A site that answers with an error is not read, until the person has seen to it.
-        let wall = PageCapture(sites: .nonPersistent())
-        wall.open(site.url("/wall"))
-        let unread = await wall.page(at: site.url("/wall"), within: 40)
+        capture.open(site.url("/wall"))
+        let unread = await capture.page(at: site.url("/wall"), within: 40)
         XCTAssertNil(unread)
-        XCTAssertTrue(wall.refused)
+        XCTAssertTrue(capture.refused)
         // Automatic capture stops at the 403 headers. The person can only read the document
         // after WebKit has committed it and rendered the challenge.
-        for _ in 0..<400 where wall.web.isLoading {
+        for _ in 0..<400 where capture.web.isLoading {
             try await Task.sleep(for: .milliseconds(50))
         }
-        XCTAssertFalse(wall.web.isLoading)
-        let shown = await wall.capture()
+        XCTAssertFalse(capture.web.isLoading)
+        let shown = await capture.capture()
         XCTAssertEqual(shown?.title, "Check")
         // A file stays a link, and so does an address nothing answers at.
         for address in [site.url("/paper.pdf"), URL(string: "http://127.0.0.1:9/")!] {
-            let capture = PageCapture(sites: .nonPersistent())
             capture.open(address)
             let nothing = await capture.page(at: address, within: 40)
             XCTAssertNil(nothing, address.path)
@@ -726,9 +723,11 @@ private final class Publishers {
                     """
                     setTimeout(async () => {
                         const headers = \(headers);
-                        if (!(await (await fetch("/\(kind)/access", { headers })).json()).granted) return;
-                        document.getElementById("text").innerHTML =
-                            await (await fetch("/\(kind)/rest", { headers })).text();
+                        const text = document.getElementById("text");
+                        if ((await (await fetch("/\(kind)/access", { headers })).json()).granted) {
+                            text.innerHTML = await (await fetch("/\(kind)/rest", { headers })).text();
+                        }
+                        text.dataset.checked = "yes";
                     }, \(Int(checking * 1000)));
                     """
                 }
@@ -792,16 +791,19 @@ extension ShareTests {
         await signIns.adopt(into: sites, watching: true)
         let browser = PageCapture(sites: sites)
         browser.open(url)
-        for _ in 0..<100 {
+        for _ in 0..<300 {
             try? await Task.sleep(for: .milliseconds(100))
-            if await browser.capture()?.html?.contains("Signed in.") == true { break }
+            if await browser.capture()?.html?.contains("Signed in.") == true {
+                await signIns.publish(from: browser)
+                return
+            }
         }
-        await signIns.publish(from: browser)
+        XCTFail("The publisher did not finish signing in at \(url.path)")
     }
 
     @MainActor
     func testASignInInTheReaderServesTheShareSheetHoweverTheSiteKeepsIt() async throws {
-        let publishers = try await Publishers()
+        let publishers = try await Publishers(checking: 0)
         let name = "share-tests-\(UUID().uuidString)"
         let inApp = try XCTUnwrap(UserDefaults(suiteName: name + "-app"))
         let inSheet = try XCTUnwrap(UserDefaults(suiteName: name + "-sheet"))
@@ -815,41 +817,47 @@ extension ShareTests {
         let place = SiteSignIns.Place(read: { carried }, write: { carried = $0 })
         let library = UUID()
 
-        // One share of a story: the page sent at once, and the fuller one when the rest arrives.
-        func share(_ kind: String, wait: TimeInterval) async -> (first: SharedPage?, fuller: SharedPage?) {
+        // Test the transfer between stores here. The delayed opening and subsequent upload
+        // have their own test. Wait for the local publisher's actual answer in either case.
+        func checkStories(signedIn: Bool) async throws {
             await SiteSignIns(for: library, place: place, seen: inSheet).adopt(into: sheet)
             let capture = PageCapture(sites: sheet)
-            capture.open(publishers.story(kind))
-            let first = await capture.page(at: publishers.story(kind), within: 30)
-            return (first, await capture.fuller(at: publishers.story(kind), within: wait))
+            for kind in Publishers.kinds {
+                let url = publishers.story(kind)
+                capture.open(url)
+                var checked = false
+                for _ in 0..<600 {
+                    try await Task.sleep(for: .milliseconds(50))
+                    guard capture.web.url == url, !capture.web.isLoading else { continue }
+                    if kind == "served" {
+                        checked = true
+                    } else {
+                        let state = try? await capture.web.evaluateJavaScript("document.getElementById('text')?.dataset.checked")
+                        checked = state as? String == "yes"
+                    }
+                    if checked { break }
+                }
+                guard checked else { return XCTFail("No access decision for \(kind)") }
+                let loaded = await capture.page(at: url, within: 0)
+                let page = try XCTUnwrap(loaded, kind)
+                XCTAssertEqual(whole(page), signedIn, kind)
+                if !signedIn {
+                    XCTAssertTrue(page.html?.contains("Opening paragraph 6.") == true, kind)
+                    let first = try XCTUnwrap(capture.first, kind)
+                    XCTAssertTrue(first.paid, kind)
+                    XCTAssertEqual(first.part, 0, kind)
+                    XCTAssertGreaterThan(first.words, 200, kind)
+                }
+            }
         }
 
-        // Before any sign-in, the sheet is a stranger to every site and is sent the opening only.
-        for kind in Publishers.kinds {
-            let read = await share(kind, wait: 4)
-            XCTAssertNotNil(read.first, kind)
-            XCTAssertFalse(whole(read.first), kind)
-            XCTAssertNil(read.fuller, kind)
-        }
-        // What such a page says of itself: paid, and the part it names as paid is not there.
-        let stranger = PageCapture(sites: sheet)
-        stranger.open(publishers.story("served"))
-        _ = await stranger.page(at: publishers.story("served"), within: 30)
-        XCTAssertEqual(stranger.first, PageCapture.Showing(paid: true, words: stranger.first?.words ?? 0, part: 0))
-        XCTAssertGreaterThan(stranger.first?.words ?? 0, 200)
+        try await checkStories(signedIn: false)
         // The reader signs in to each site once, in the app's reader.
         for kind in Publishers.kinds {
             await signIn(at: publishers.login(kind), in: app, giving: SiteSignIns(for: library, place: place, seen: inApp))
         }
         XCTAssertNotNil(carried)
-        // From then on a share is read as that reader, with nobody watching.
-        for kind in Publishers.kinds {
-            let read = await share(kind, wait: 12)
-            XCTAssertNotNil(read.first, kind)
-            XCTAssertTrue(whole(read.fuller ?? read.first), kind)
-            // A site that sends everything in the page has nothing to wait for.
-            if kind == "served" { XCTAssertTrue(whole(read.first)) }
-        }
+        try await checkStories(signedIn: true)
         for store in [app, sheet] { try? await WKWebsiteDataStore.remove(forIdentifier: store.identifier!) }
     }
 
