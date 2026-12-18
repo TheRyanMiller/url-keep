@@ -36,12 +36,14 @@ async function test(browser, dev) {
   const requests = [];
   page.on("request", req => requests.push(req.url()));
   try {
-    for (let i = 0; i < 600 && !output.includes("URL Keep ready"); i++) {
+    // The setup command follows the address and can arrive in a separate stdout chunk.
+    const setupCommand = dev ? "npm run dev:setup" : "npm start -- setup";
+    for (let i = 0; i < 600 && !output.includes(setupCommand); i++) {
       if (server.exitCode !== null || server.signalCode) throw new Error("Server exited");
       await delay(100);
     }
     assert.ok(output.includes("URL Keep ready at " + origin), "Missing startup address");
-    assert.ok(output.includes(dev ? "npm run dev:setup" : "npm start -- setup"));
+    assert.ok(output.includes(setupCommand), "Missing setup command");
     assert.doesNotMatch(output, /uk_[a-f0-9]{64}/);
     assert.equal(existsSync(join(dir, ".url-keep", "keep.sqlite")), !dev);
     const info = await (await fetch(origin + "/api/instance")).json();
