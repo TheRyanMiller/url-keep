@@ -288,6 +288,19 @@ it("marks multiple saves only in the outline and jumps to the chosen post", asyn
   await waitFor(() => expect(body.lastElementChild).toHaveFocus());
 });
 
+it("lands below the sticky toolbar when the offline notice scrolls out of view", async () => {
+  const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+  await renderReader();
+  const toolbar = screen.getByRole("banner");
+  const target = screen.getAllByRole("article")[1];
+  vi.spyOn(toolbar, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 61, 402, 55));
+  vi.spyOn(target, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 800, 402, 260));
+
+  fireEvent.click(screen.getByRole("button", { name: "Jump to a post or section" }));
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("img", { name: "Saved post" }));
+  await waitFor(() => expect(scroll).toHaveBeenCalledWith(0, 800 - 55 - 14));
+});
+
 it("keeps reading time, partial status and download state together on the first post", async () => {
   const { bookmark } = item("2");
   bookmark.x = { ...bookmark.x!, partial: true, article: true, words: 450 };

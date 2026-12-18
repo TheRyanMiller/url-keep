@@ -6,8 +6,9 @@ import {
 } from "../offline/db";
 
 type Place = { post: string; offset: number };
-const header = () =>
-  (document.querySelector(".reader-page-header")?.getBoundingClientRect().bottom ?? 60) + 14;
+// The sync notice above the sticky toolbar scrolls away when we jump.
+const readingInset = () =>
+  (document.querySelector(".reader-page-header")?.getBoundingClientRect().height ?? 60) + 14;
 
 export function jumpTo(id: string) {
   if (!id) {
@@ -17,7 +18,7 @@ export function jumpTo(id: string) {
   const node = document.getElementById(id);
   if (!node) return;
   node.focus({ preventScroll: true });
-  window.scrollTo(0, window.scrollY + node.getBoundingClientRect().top - header());
+  window.scrollTo(0, window.scrollY + node.getBoundingClientRect().top - readingInset());
 }
 
 function places(key: string): Record<string, Place> {
@@ -46,7 +47,7 @@ export function useXPosition(
     if (hash.startsWith("#post-")) jumpTo(hash.slice(1));
     else if (target && Number.isFinite(saved.offset)) {
       const rect = target.getBoundingClientRect();
-      window.scrollTo(0, window.scrollY + rect.top + rect.height * saved.offset - header());
+      window.scrollTo(0, window.scrollY + rect.top + rect.height * saved.offset - readingInset());
     }
     let pending = 0;
     function flush() {
@@ -54,7 +55,7 @@ export function useXPosition(
       pending = 0;
       if (!group || !isPrivateStorageGenerationCurrent(generation)) return;
       const all = places(key);
-      const y = header();
+      const y = readingInset();
       const node = nodes.find((n) => n.getBoundingClientRect().bottom >= y);
       if (!node || !node.isConnected) return;
       const rect = node.getBoundingClientRect();
