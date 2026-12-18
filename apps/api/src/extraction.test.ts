@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { parseHTML } from "linkedom";
 import { testDatabase } from "./test-database";
 import {
+  countWords,
+  decodeArticleSource,
   extractReadableSnapshot,
   runBookmarkExtraction,
   scopeDocumentToSingleArticle,
@@ -29,6 +31,276 @@ function makeBookmark(): BookmarkRecord {
 }
 
 describe("runBookmarkExtraction", () => {
+  it("decodes split server responses using the declared encoding without changing browser captures", async () => {
+    const store = testDatabase();
+    const bookmark = makeBookmark();
+    store.insertBookmark(bookmark);
+    const html = '<html><head><!-- <meta charset="utf-8"> --><meta charset="windows-1252"></head><body>' +
+      '<article><h1>Le café</h1><p>' + "Le café du port est ouvert du lundi au samedi. ".repeat(8) +
+      '</p></article></body></html>';
+    const bytes = Buffer.from(html, "latin1");
+    const result = await runBookmarkExtraction({
+      store, bookmark,
+      fetchImpl: async () => new Response(new ReadableStream({
+        start(controller) {
+          for (let i = 0; i < bytes.length; i += 17) controller.enqueue(bytes.subarray(i, i + 17));
+          controller.close();
+        },
+      }), { headers: { "Content-Type": "text/html" } }),
+    });
+    expect(result.contentHtml).toContain("Le café du port");
+    expect(extractReadableSnapshot({ documentHtml: html, baseUrl: bookmark.url }).contentHtml).toBe(result.contentHtml);
+  });
+
+  it("uses a byte order mark before the header and the header before a meta declaration", () => {
+    const line = '<meta charset="iso-8859-1">Café — 東京';
+    expect(decodeArticleSource(Buffer.from(line), "text/html")).toBe(line);
+    expect(decodeArticleSource(Buffer.from(line), 'text/html; Charset="utf-8"')).toBe(line);
+    expect(decodeArticleSource(Buffer.from("\uFEFF" + line, "utf16le"), "text/html; charset=utf-8")).toBe(line);
+    expect(decodeArticleSource(Buffer.from("\uFEFF" + line), "text/html; charset=latin1")).toBe(line);
+    expect(decodeArticleSource(Buffer.from('<meta charset="unknown">東京'), "text/html; charset=unknown")).toContain("東京");
+    const meta = '<meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1">';
+    expect(decodeArticleSource(Buffer.from(meta + "Grüße", "latin1"), "text/html")).toBe(meta + "Grüße");
+    const legacy = meta.toUpperCase();
+    expect(decodeArticleSource(Buffer.from(legacy + "Grüße", "latin1"), "text/html")).toBe(legacy + "Grüße");
+  });
+
+  it("counts words in unspaced prose when deciding whether an article could be a teaser", () => {
+    const line = "港では毎日多くの船が出発します。";
+    expect(countWords(line)).toBeGreaterThan(3);
+    const result = extractReadableSnapshot({
+      baseUrl: "https://example.org/ships",
+      documentHtml: '<html><head><script type="application/ld+json">{"@type":"Article","isAccessibleForFree":false}</script></head>' +
+        '<body><article><h1>船の運航</h1><p>' + line.repeat(55) + "</p></article></body></html>",
+    });
+    expect(result.wordCount).toBeGreaterThan(100);
+    expect(result.preview).toBe(false);
+  });
+
+  it("isolates a single marked story from a feed of linked headline cards", () => {
+    const story = '<article><h2 itemprop="headline">Ferry service</h2>' +
+      ("<p>" + "Sailings return when the tide falls. ".repeat(5) + "</p>").repeat(4) + "</article>";
+    const cards = '<article><h2><a href="/item">Other news</a></h2><p>One sentence.</p></article>'.repeat(12);
+    const { document } = parseHTML("<html><body>" + cards + story + cards + "</body></html>");
+    expect(scopeDocumentToSingleArticle(document)).toBe(true);
+    expect(document.body.textContent).not.toContain("Other news");
+    expect(document.body.querySelectorAll("p")).toHaveLength(4);
+    const multiple = parseHTML("<html><body>" + story + story + cards + "</body></html>").document;
+    expect(scopeDocumentToSingleArticle(multiple)).toBe(false);
+  });
+
+  it("prefers a short report matching the page metadata to longer account dialogs marked as articles", () => {
+    const summary = "The ferry plan passed by one vote. The port will post the revised route and timetable tomorrow afternoon.";
+    const modal = '<article><form><input type="email">' +
+      '<p>There was a problem with this registration. Please try another email address.</p>'.repeat(13) + "</form></article>";
+    const result = extractReadableSnapshot({
+      baseUrl: "https://example.org/",
+      documentHtml: `<html><head><meta property="og:title" content="Ferry vote">
+        <meta name="description" content="${summary}"></head><body>
+        <main><article><h1>Ferry vote</h1><article><p>${summary}</p></article></article></main>
+        ${modal}${modal}</body></html>`,
+    });
+    expect(result.textContent).toBe(summary);
+    const other = parseHTML(`<html><head><meta property="og:title" content="Ferry vote">
+      <meta name="description" content="${summary}"></head><body>
+      <main><article><h1>Ferry vote</h1><p>A different story.</p></article></main>${modal}</body></html>`);
+    expect(scopeDocumentToSingleArticle(other.document)).toBe(false);
+  });
+
+  it("uses a publisher's no-script edition only for an otherwise empty body", () => {
+    const prose = (word: string) => ("<p>" + (word + " service will continue on the harbor route. ").repeat(4) + "</p>").repeat(3);
+    const read = (visible: string) => extractReadableSnapshot({
+      baseUrl: "https://example.org/",
+      documentHtml: `<html><body><article><h1>Sailing times</h1><div itemprop="articleBody">
+        <script type="text/template">${prose("Template")}</script>
+        <noscript>${prose("Fallback")}</noscript>${visible}</div></article></body></html>`,
+    });
+    const fallback = read("");
+    expect(fallback.textContent.match(/Fallback/g)).toHaveLength(12);
+    expect(fallback.textContent).not.toContain("Template");
+    const article = read(prose("Visible"));
+    expect(article.textContent.match(/Visible/g)).toHaveLength(12);
+    expect(article.textContent).not.toMatch(/Template|Fallback/);
+  });
+
+  it("finds a labeled article body with an external headline without promoting hidden or script-padded cards", () => {
+    const body = "<p>" + "The harbor district approved new evening ferry service. ".repeat(12) + "</p>";
+    const hidden = "<div hidden><article><h1>Hidden draft</h1>" + body + "</article></div>";
+    const padded = "<article><h1>Promotion</h1><script>" + "placeholder".repeat(70) + "</script></article>";
+    const story = '<main><h1>Ferry service</h1><aside><article><div itemprop="articleBody">' + body + '</div></article></aside></main>';
+    const { document } = parseHTML("<html><body>" + hidden + story + padded + "</body></html>");
+    expect(scopeDocumentToSingleArticle(document)).toBe(true);
+    expect(document.body.textContent).toContain("harbor district");
+    expect(document.body.textContent).not.toMatch(/Promotion|draft/);
+  });
+
+  it("keeps the introduction, data and conclusion when a long table would win the article score", () => {
+    const rows = Array.from({ length: 135 }, (_, i) =>
+      `<tr><td>Stop number ${i} on the route to the outer harbor.</td><td>${i} boats</td></tr>`).join("");
+    const prose = "<p>" + "The board spent its last meeting reviewing the feasibility of the five different route options. ".repeat(2) + "</p>";
+    const result = extractReadableSnapshot({
+      baseUrl: "https://example.org/report",
+      documentHtml: `<html><body><article><h1>Ferry report</h1><p>Opening summary.</p>${prose.repeat(6)}
+        <div><table><thead><tr><th>Stop</th><th>Fleet</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <p>The final vote will be held in June.</p></article></body></html>`,
+    });
+    expect(result.textContent).toContain("Opening summary.");
+    expect(result.textContent).toContain("Stop number 134");
+    expect(result.textContent).toContain("final vote");
+    expect(result.contentHtml.match(/<td>/g)).toHaveLength(270);
+  });
+
+  it("keeps the body when metadata precedes the head or the source is just a fragment", () => {
+    const body = "<p>First sailing.</p><p>" + "The new tug arrived in harbor this morning. ".repeat(14) +
+      "</p><p>Last sailing.</p>";
+    for (const documentHtml of [
+      '<html><meta name="author" content="Ada Lee"><head><title>Harbor update</title></head><body>' +
+        body + "</body></html>",
+      body,
+      "<html><body><article><h1>Harbor update</h1><html><body>" + body + "</body></html></article></body></html>",
+    ]) {
+      const result = extractReadableSnapshot({ documentHtml, baseUrl: "https://example.org/report" });
+      expect(result.textContent).toMatch(/First sailing\..+Last sailing\./);
+      expect(result.textContent.match(/new tug/g)).toHaveLength(14);
+      if (documentHtml.includes("author")) expect(result.author).toBe("Ada Lee");
+    }
+  });
+
+  it("recovers a visible introduction once, without promoting metadata, photo descriptions or hidden text", () => {
+    const description = "The early boat makes its first public crossing the morning after the July holiday.";
+    const body = "<p>" + "The crew spent two weeks testing the new design. ".repeat(12) + "</p>";
+    const snapshot = (header: string, extra = "") => extractReadableSnapshot({
+      baseUrl: "https://example.org/update",
+      documentHtml: `<html><head><meta name="description" content="${description}"></head>
+        <body><article><header><h1>Summer ferry timetable</h1>${header}</header>
+        <main>${body}${extra}</main></article></body></html>`,
+    });
+    const lead = "<p>" + description + "</p>";
+    for (const extra of ["", lead]) {
+      expect(snapshot(lead, extra).textContent.split(description)).toHaveLength(2);
+    }
+    expect(snapshot("").textContent).not.toContain(description);
+    expect(snapshot('<div style="display:none">' + lead + "</div>").textContent).not.toContain(description);
+    const photo = '<figure><img src="/img"><figcaption itemprop="description">' + description + "</figcaption></figure>";
+    expect(snapshot(photo).contentHtml).not.toContain(lead);
+    const teaser = snapshot(lead, "<p>Sign in to continue reading.</p>");
+    expect(teaser.preview).toBe(true);
+    expect(teaser.textContent).not.toContain(description);
+  });
+
+  it("drops sibling job listings outside a marked story, leaving in-story examples alone", () => {
+    const listings = (label: string) => '<div class="jobs-list"><ul>' +
+      ('<li><h3><a href="/a">' + label + '</a></h3><p>' + "Join the crew on our next voyage. ".repeat(5) +
+        '</p></li>').repeat(6) + '</ul></div>';
+    const body = "<p>" + "Ghost ships can sail on without a crew. ".repeat(12) + "</p>";
+    const article = '<article><h1>Ships</h1><div itemprop="articleBody">' + body + listings("Featured vessel") +
+      body + "</div>" + listings("Vacancies") + "</article>";
+    const result = extractReadableSnapshot({ baseUrl: "https://example.org/", documentHtml: article });
+    expect(result.textContent).toContain("Ghost ships");
+    expect(result.textContent).toContain("Featured vessel");
+    expect(result.textContent).not.toContain("Vacancies");
+  });
+
+  it("does not save consent controls, a repeated title and a menu as the story of an empty page", () => {
+    const prompt = '<div class="consent-dialog"><p>' + "This site uses cookies to customize services. ".repeat(8) +
+      '</p><button>Accept</button><button>Settings</button></div>';
+    const heading = "The harbor authority announces a new service for the islands";
+    const source = (text: string) => extractReadableSnapshot({
+      baseUrl: "https://example.org/",
+      documentHtml: `<html><body>${prompt}<p>${heading}</p><h1>${heading}</h1>
+        <div itemprop="articleBody"></div><nav>${'<a href="/">News</a>'.repeat(40)}</nav>${text}</body></html>`,
+    });
+    expect(() => source("")).toThrow(/article body was empty/);
+    const story = "<p>" + "The first boats will arrive at the islands tomorrow. ".repeat(8) + "</p>";
+    const full = source(story);
+    expect(full.textContent).toContain("first boats");
+    expect(full.textContent).not.toContain("cookies");
+  });
+
+  it("finds the short entry beside a tag sidebar and keeps substantive side material", () => {
+    const menu = '<div class="recent-posts"><h2>Recent posts</h2><ul>' +
+      '<li><a href="/past">Other news from the port authority</a> - June 1</li>'.repeat(6) + '</ul></div>';
+    const note = "The crew replaced the diesel with a quieter motor after successfully completing the winter trial. " +
+      "We will post the technical report in the morning.";
+    const source = (extra: string) => extractReadableSnapshot({
+      baseUrl: "https://example.org/",
+      documentHtml: `<html><body><div id="primary"><div><p>${note}</p></div>${menu}</div>
+        <div id="secondary"><a href="/a" rel="tag">ferries 102</a><a href="/b" rel="tag">motors 765</a>
+        <p>Monthly digest of the latest shipping news. Sponsor our newsletter.</p>${extra}</div></body></html>`,
+    });
+    const result = source("");
+    expect(result.textContent).toContain(note);
+    expect(result.textContent).not.toMatch(/ferries 102|Other news|Monthly digest/);
+    expect(source("<p>" + "This is another chapter in the technical report. ".repeat(10) + "</p>").textContent)
+      .toContain("another chapter");
+  });
+
+  it("identifies a clipped summary beside a feed, but never cuts a later conclusion", () => {
+    const summary = "港を出たフェリーは東側の航路を通って島に向かいます。".repeat(3) + "船は…";
+    const feed = "<ul>" + '<li><a href="/other"><p>Other stories from the harbor</p><time>16:00</time></a></li>'.repeat(12) + "</ul>";
+    const source = (extra: string) => extractReadableSnapshot({
+      baseUrl: "https://example.org/",
+      documentHtml: `<html><head><meta property="og:title" content="港のニュース | 港">
+        <meta name="description" content="${summary}"></head><body><main>
+        <div><h1>港のニュース</h1><p>${summary}</p></div>${feed}${extra}</main></body></html>`,
+    });
+    expect(source("")).toMatchObject({ preview: true, textContent: summary });
+    const complete = source("<p>" + "This is the continuation of the report, after the list of links. ".repeat(8) + "</p>");
+    expect(complete.textContent).toContain("continuation of the report");
+    expect(complete.preview).toBe(false);
+  });
+
+  it("keeps only a matching expandable description and leaves unrelated hidden material alone", () => {
+    const lead = "New engineering research suggests an alternative to the existing designs for the river bridges. ".repeat(3);
+    const result = extractReadableSnapshot({
+      baseUrl: "https://example.org/",
+      documentHtml: `<html><head><meta name="description" content="${lead.slice(0, 152)}">
+        <meta property="og:title" content="River bridges"></head><body><main>
+        <div><h1>River bridges</h1>
+          <div class="clamped"><div aria-hidden="true"><p>${lead}</p><p>Hidden widget</p></div><button aria-expanded="false">More</button></div>
+        </div><nav>${'<a href="/">Home</a>'.repeat(6)}</nav></main></body></html>`,
+    });
+    expect(result.textContent).toContain(lead.trim());
+    expect(result.textContent).not.toContain("Hidden widget");
+  });
+
+  it("retains a short report and its notes above a much longer navigation footer", () => {
+    const body = "Sailings were canceled because of thick fog across the east channel. ".repeat(6);
+    const result = extractReadableSnapshot({
+      baseUrl: "https://example.org/report",
+      documentHtml: `<html><body><article><h1>Ferry report</h1><section><p>${body}<sup><a href="#fn2">2</a></sup></p></section>
+        <footer><div id="fn2"><p>The captain confirmed it.</p></div>
+        <nav>${'<a href="/other">Other sections</a>'.repeat(20)}</nav><p>${"Join the mailing list today. ".repeat(25)}</p></footer>
+        </article></body></html>`,
+    });
+    expect(result.contentHtml).toContain("thick fog");
+    expect(result.contentHtml).toContain('data-keep-note="2"');
+    expect(result.contentHtml).toContain("The captain confirmed it.");
+    expect(result.contentHtml).not.toContain("Join the mailing list");
+  });
+
+  it("keeps ruby pronunciation markup for display without doubling words in prose", () => {
+    const result = extractReadableSnapshot({
+      baseUrl: "https://example.org/",
+      documentHtml: '<html><body><article><h1>Harbor</h1><p>海と<ruby>港<rp>(</rp><rt>みなと</rt><rp>)</rp></ruby>。' +
+        'The new trans&shy;port plan. ' + "A few more words for our short news item. ".repeat(10) +
+        "</p></article></body></html>",
+    });
+    expect(result.contentHtml).toContain("<ruby>港<rp>(</rp><rt>みなと</rt><rp>)</rp></ruby>");
+    expect(result.textContent).toContain("海と港。The new transport plan.");
+  });
+
+  it("still marks a preview when its prompt is separated only by paragraph and line breaks", () => {
+    const result = extractReadableSnapshot({
+      baseUrl: "https://example.org/story",
+      documentHtml: "<html><body><article><h1>Harbor plans</h1><p>" +
+        "The bridge project includes a larger landing for passenger ferries. ".repeat(7) +
+        "</p><p>Subscribe to<br>continue reading.</p></article></body></html>",
+    });
+    expect(result.preview).toBe(true);
+    expect(result.contentHtml).toContain("The bridge project");
+  });
+
   it("scopes extraction to one substantial headline article", () => {
     const snapshot = extractReadableSnapshot({
       baseUrl: "https://www.espn.example/story",

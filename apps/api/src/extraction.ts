@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
+import { isUtf8 } from "node:buffer";
 import { publicHost } from "./network";
-import { Readability } from "@mozilla/readability";
 import {
   type ArticleFailureCode,
   ARTICLE_AUTHOR_MAX_CHARS,
@@ -13,32 +13,22 @@ import {
 } from "@url-keep/shared";
 import { parseHTML } from "linkedom";
 import { extractMarkdownTitle, renderMarkdownToHtml } from "./markdown";
-import { appendFootnotes, collectFootnotes, readingText } from "./footnotes";
+import { appendFootnotes, blockText, readingText } from "./footnotes";
 import { sanitizeClientHtml } from "./sanitize";
-import { isPreviewCopy, readAccessMarkers, type AccessMarkers } from "./completeness";
-import { cleanArticleHtml, preparePage } from "./article-cleanup";
+import { isPreviewCopy } from "./completeness";
+import { cleanArticleHtml } from "./article-cleanup";
+import { cleanOptionalText, ExtractionFailure, parseReadableDocument } from "./readable-page";
 import { makeId, nowIso } from "./utils";
 import type { Store } from "./store";
 import type { ArticleContentRecord, BookmarkRecord } from "./types";
+
+export { ExtractionFailure, scopeDocumentToSingleArticle } from "./readable-page";
 
 const ARTICLE_FETCH_TIMEOUT_MS = 10_000;
 const ARTICLE_BODY_LIMIT_BYTES = CAPTURE_REQUEST_MAX_BYTES;
 const MAX_EXTERNAL_FETCHES = 4;
 const MAX_REDIRECTS = 2;
-const SCOPED_ARTICLE_MIN_TEXT_CHARS = 500;
 const USER_AGENT = "url-keep/1.0";
-const NON_BODY_ROOT_TAGS = new Set([
-  "BASE",
-  "HEAD",
-  "BODY",
-  "LINK",
-  "META",
-  "NOSCRIPT",
-  "SCRIPT",
-  "STYLE",
-  "TITLE",
-]);
-
 type RunBookmarkExtractionOptions = {
   store: Store;
   bookmark: BookmarkRecord;
@@ -46,257 +36,23 @@ type RunBookmarkExtractionOptions = {
   fetchImpl?: typeof fetch;
 };
 
-type ExtractionMetadata = {
-  author: string | null;
-  imageUrls: string[];
-  publishedDate: string | null;
-  siteName: string | null;
-  access: AccessMarkers;
-  // Runs a script but carries none of the marks of a published page.
-  gate: boolean;
-};
-
-// Any of these says a document is a published page. A bot check or sign-in gate that stands
-// in for the page has none of them: only a script and a line or two of instructions. Sites
-// that refuse with a 401 or 403 status are caught before extraction.
-const PAGE_MARKS = [
-  'meta[property^="og:"]',
-  'meta[name^="twitter:"]',
-  'meta[property^="article:"]',
-  'meta[name="description"]',
-  'link[rel~="canonical"]',
-  'script[type="application/ld+json"]',
-  "h1",
-  "article",
-  "main",
-  "time",
-].join(", ");
 const GATE_MAX_WORDS = 100;
 
-export class ExtractionFailure extends Error {
-  constructor(
-    readonly reason: ArticleFailureCode,
-    message: string,
-  ) {
-    super(message);
-    this.name = "ExtractionFailure";
-  }
-}
-
-function cleanOptionalText(
-  value: string | null | undefined,
-  maxChars = Number.POSITIVE_INFINITY,
-): string | null {
-  const trimmed = value?.trim();
-  return trimmed ? trimmed.slice(0, maxChars) : null;
-}
-
-function stripHtml(value: string): string {
-  return value.replace(/<[^>]*>/g, " ");
-}
-
+const wordSegmenter = new Intl.Segmenter("und", { granularity: "word" });
 export function countWords(value: string): number {
   const trimmed = value.trim();
+  // In writing systems without spaces between words, counting spaces
+  // alone can make a complete article look like a very short teaser.
+  if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u.test(trimmed)) {
+    let count = 0;
+    for (const item of wordSegmenter.segment(trimmed)) if (item.isWordLike) count++;
+    return count;
+  }
   return trimmed ? trimmed.split(/\s+/).length : 0;
 }
 
 export function utf8ByteLength(value: string): number {
   return new TextEncoder().encode(value).byteLength;
-}
-
-function firstMetaContent(document: Document, selectors: string[]): string | null {
-  for (const selector of selectors) {
-    const element = document.querySelector(selector);
-    const value = cleanOptionalText(element?.getAttribute("content") ?? null);
-    if (value) {
-      return value;
-    }
-  }
-  return null;
-}
-
-function readPublishedDate(document: Document): string | null {
-  return (
-    firstMetaContent(document, [
-      'meta[property="article:published_time"]',
-      'meta[name="article:published_time"]',
-      'meta[property="og:published_time"]',
-      'meta[name="pubdate"]',
-      'meta[name="publish-date"]',
-      'meta[name="date"]',
-    ]) ?? cleanOptionalText(document.querySelector("time[datetime]")?.getAttribute("datetime") ?? null)
-  );
-}
-
-function isJsonObject(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-function readJsonLdImageValue(value: unknown): string | null {
-  if (typeof value === "string") {
-    return cleanOptionalText(value);
-  }
-
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const image = readJsonLdImageValue(item);
-      if (image) return image;
-    }
-    return null;
-  }
-
-  if (!isJsonObject(value)) {
-    return null;
-  }
-
-  return cleanOptionalText(
-    typeof value.url === "string"
-      ? value.url
-      : typeof value.contentUrl === "string"
-        ? value.contentUrl
-        : null,
-  );
-}
-
-function readJsonLdArticleImage(value: unknown): string | null {
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const image = readJsonLdArticleImage(item);
-      if (image) return image;
-    }
-    return null;
-  }
-
-  if (!isJsonObject(value)) {
-    return null;
-  }
-
-  const rawTypes = Array.isArray(value["@type"]) ? value["@type"] : [value["@type"]];
-  const isArticle = rawTypes.some(
-    (type) => typeof type === "string" && (type === "BlogPosting" || type.endsWith("Article")),
-  );
-
-  if (isArticle) {
-    const image = readJsonLdImageValue(value.image ?? value.thumbnailUrl);
-    if (image) return image;
-  }
-
-  return readJsonLdArticleImage(value["@graph"]);
-}
-
-function readJsonLdImage(document: Document): string | null {
-  for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
-    try {
-      const image = readJsonLdArticleImage(JSON.parse(script.textContent ?? ""));
-      if (image) return image;
-    } catch {
-      // Ignore malformed publisher metadata and continue to the next block.
-    }
-  }
-  return null;
-}
-
-function readExtractionImageUrls(document: Document): string[] {
-  const selectors = [
-    'meta[property="og:image:secure_url"]',
-    'meta[property="og:image"]',
-    'meta[name="og:image"]',
-    'meta[name="twitter:image"]',
-    'meta[property="twitter:image"]',
-  ];
-  const candidates = selectors.flatMap((selector) => {
-    const value = firstMetaContent(document, [selector]);
-    return value ? [value] : [];
-  });
-  const jsonLdImage = readJsonLdImage(document);
-  if (jsonLdImage) candidates.push(jsonLdImage);
-  return candidates;
-}
-
-function readExtractionMetadata(document: Document): ExtractionMetadata {
-  return {
-    author: firstMetaContent(document, [
-      'meta[name="author"]',
-      'meta[property="author"]',
-      'meta[name="parsely-author"]',
-    ]),
-    imageUrls: readExtractionImageUrls(document),
-    publishedDate: readPublishedDate(document),
-    siteName: firstMetaContent(document, [
-      'meta[property="og:site_name"]',
-      'meta[name="application-name"]',
-    ]),
-    access: readAccessMarkers(document),
-    gate:
-      !document.querySelector(PAGE_MARKS) &&
-      !!document.querySelector('script:not([type="application/ld+json"])'),
-  };
-}
-
-// Prefer an unambiguous semantic article boundary over scoring the entire page shell.
-// Ambiguous and short documents keep the existing whole-document Readability path.
-export function scopeDocumentToSingleArticle(document: Document): boolean {
-  const candidates = [...document.querySelectorAll("article")].filter(
-    (article) =>
-      article.querySelector("h1") &&
-      (article.textContent?.replace(/\s+/g, " ").trim().length ?? 0) >= SCOPED_ARTICLE_MIN_TEXT_CHARS,
-  );
-
-  if (candidates.length !== 1 || !document.body) {
-    return false;
-  }
-
-  document.body.replaceChildren(candidates[0].cloneNode(true));
-  return true;
-}
-
-function shouldMoveTopLevelNodeToBody(node: ChildNode): boolean {
-  if (node.nodeType === 1) {
-    return !NON_BODY_ROOT_TAGS.has((node as Element).tagName);
-  }
-
-  if (node.nodeType === 3) {
-    return Boolean(node.textContent?.trim());
-  }
-
-  return false;
-}
-
-// Some pages parse with content attached directly under <html> instead of <body>.
-// Hoist those stray nodes so Readability sees a sane ancestor chain.
-function normalizeDocumentForReadability(document: Document) {
-  const { documentElement, body } = document;
-  if (!documentElement || !body) return;
-  for (const node of [...documentElement.childNodes]) {
-    if (shouldMoveTopLevelNodeToBody(node)) body.appendChild(node);
-  }
-}
-
-function parseReadableDocument(html: string, cleanup: boolean, base: URL): {
-  notes: ReturnType<typeof collectFootnotes>;
-  metadata: ExtractionMetadata;
-  readable: ReturnType<Readability["parse"]>;
-} {
-  let document: Document;
-
-  try {
-    ({ document } = parseHTML(html));
-    normalizeDocumentForReadability(document);
-  } catch {
-    throw new ExtractionFailure("parse_error", "HTML parse failed");
-  }
-
-  const metadata = readExtractionMetadata(document);
-  if (cleanup) preparePage(document);
-  const notes = cleanup ? collectFootnotes(document, base) : new Map();
-  scopeDocumentToSingleArticle(document);
-
-  try {
-    const readable = new Readability(document).parse();
-    return { metadata, readable, notes };
-  } catch {
-    throw new ExtractionFailure("readability_error", "Readability parse failed");
-  }
 }
 
 export type ExtractedSnapshot = {
@@ -375,29 +131,37 @@ export function extractReadableSnapshot(input: {
 }): ExtractedSnapshot {
   const baseUrl = validateBaseUrl(input.baseUrl);
   const cleanup = input.cleanup ?? true;
-  const { metadata, readable, notes } = parseReadableDocument(input.documentHtml, cleanup, baseUrl);
-  const textContent = cleanOptionalText(readable?.textContent) ?? "";
+  const { metadata, readable, notes, introduction } = parseReadableDocument(input.documentHtml, cleanup, baseUrl);
+  const textContent = readable?.content ? blockText(readable.content) : "";
 
-  if (metadata.gate && countWords(textContent) < GATE_MAX_WORDS) {
+  const words = countWords(textContent);
+  if (metadata.gate && words < GATE_MAX_WORDS) {
     throw new ExtractionFailure("access_denied", "The site answered with a gate instead of the page");
   }
-  if (!readable?.content || textContent.length < 100) {
+  // A confirmed excerpt in a compact writing system may be less than
+  // 100 characters. It remains a preview and can't displace a full save.
+  const minimum = metadata.clipped && words >= 20 ? 70 : 100;
+  if (!readable?.content || textContent.length < minimum) {
     throw new ExtractionFailure("no_readable_content", "No readable article content was found");
   }
 
-  const title = cleanOptionalText(readable.title, ARTICLE_TITLE_MAX_CHARS);
+  const title = cleanOptionalText(metadata.headline ?? readable.title, ARTICLE_TITLE_MAX_CHARS);
   const author =
     cleanOptionalText(readable.byline, ARTICLE_AUTHOR_MAX_CHARS) ??
     cleanOptionalText(metadata.author, ARTICLE_AUTHOR_MAX_CHARS);
   // Only the extracted body determines completeness, never appended notes.
-  const fullText = textContent.replace(/\s+/g, " ");
-  const preview = isPreviewCopy({ text: fullText, words: countWords(fullText), markers: metadata.access });
-  const resolved = resolveArticleUrls(appendFootnotes(readable.content, notes, preview), baseUrl);
+  const preview = metadata.clipped || isPreviewCopy({ text: textContent, words, markers: metadata.access });
+  if (!preview && introduction && introduction !== title && !textContent.includes(introduction)) {
+    const lead = readable.content.ownerDocument.createElement("p");
+    lead.textContent = introduction;
+    readable.content.prepend(lead);
+  }
+  const resolved = resolveArticleUrls(appendFootnotes(readable.content.innerHTML, notes, preview), baseUrl);
   const contentHtml = sanitizeClientHtml(
     cleanup ? cleanArticleHtml(resolved, { title, author }) : resolved,
   );
   const sanitizedText = readingText(contentHtml).trim();
-  if (sanitizedText.length < 100) {
+  if (sanitizedText.length < minimum) {
     throw new ExtractionFailure("no_readable_content", "Sanitized article content was empty");
   }
 
@@ -426,6 +190,35 @@ export function extractReadableSnapshot(input: {
   };
 }
 
+// Browser captures are already Unicode. On the server, prefer a byte
+// order mark and the HTTP declaration, then check UTF-8 and early metadata.
+export function decodeArticleSource(bytes: Uint8Array, contentType: string): string {
+  const charset = (value: string) => /(?:^|;)\s*charset\s*=\s*["']?([a-z0-9._-]+)/i.exec(value)?.[1];
+  const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? "utf-8" :
+    bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le" :
+    bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : null;
+  if (bom) return new TextDecoder(bom).decode(bytes);
+  const declared = charset(contentType);
+  if (declared) {
+    try { return new TextDecoder(declared).decode(bytes); } catch { /* Try the document. */ }
+  }
+  // Archived pages can be re-encoded as UTF-8 with a stale meta tag.
+  // Don't turn intact Japanese or accented text into mojibake.
+  if (isUtf8(bytes)) return new TextDecoder().decode(bytes);
+  const start = new TextDecoder().decode(bytes.subarray(0, 4096));
+  if (/charset/i.test(start) && /html/i.test(contentType)) {
+    const { document } = parseHTML(start);
+    for (const meta of document.querySelectorAll("meta")) {
+      const attrs = new Map([...meta.attributes].map(attr => [attr.name.toLowerCase(), attr.value.trim()]));
+      const label = attrs.get("charset") || (attrs.get("http-equiv")?.toLowerCase() === "content-type" &&
+        charset(attrs.get("content") ?? ""));
+      if (!label || /^utf-16/i.test(label)) continue;
+      try { return new TextDecoder(label).decode(bytes); } catch { /* Ignore unsupported declarations. */ }
+    }
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 async function readResponseTextWithLimit(response: Response, maxBytes: number): Promise<string> {
   const lengthHeader = response.headers.get("content-length");
   const declaredLength = lengthHeader ? Number(lengthHeader) : NaN;
@@ -438,9 +231,8 @@ async function readResponseTextWithLimit(response: Response, maxBytes: number): 
   }
 
   const reader = response.body.getReader();
-  const decoder = new TextDecoder();
+  const parts: Uint8Array[] = [];
   let totalBytes = 0;
-  let text = "";
 
   while (true) {
     const { done, value } = await reader.read();
@@ -454,11 +246,10 @@ async function readResponseTextWithLimit(response: Response, maxBytes: number): 
       throw new ExtractionFailure("transport_overflow", "Source response exceeded the transport limit");
     }
 
-    text += decoder.decode(value, { stream: true });
+    parts.push(value);
   }
 
-  text += decoder.decode();
-  return text;
+  return decodeArticleSource(Buffer.concat(parts, totalBytes), response.headers.get("content-type") ?? "");
 }
 
 class FetchBudget {
@@ -537,7 +328,7 @@ async function tryExtractHackmdContent(
 
   const markdown = await readResponseTextWithLimit(response, ARTICLE_BODY_LIMIT_BYTES);
   const renderedHtml = sanitizeClientHtml(renderMarkdownToHtml(markdown));
-  const textContent = stripHtml(renderedHtml).trim();
+  const textContent = readingText(renderedHtml);
 
   if (textContent.length < 100) {
     return null;
@@ -764,7 +555,7 @@ export async function runBookmarkExtraction(
       if (hackmd) {
         snapshot = {
           ...hackmd,
-          textContent: stripHtml(hackmd.contentHtml).trim(),
+          textContent: readingText(hackmd.contentHtml),
           preview: false,
         };
       }
@@ -782,7 +573,7 @@ export async function runBookmarkExtraction(
       }
 
       const contentType = response.headers.get("content-type") ?? "";
-      if (!contentType.toLowerCase().includes("text/html")) {
+      if (!/^\s*(?:text\/html|application\/xhtml\+xml)\s*(?:;|$)/i.test(contentType)) {
         return persistServerFailure(
           options,
           existing,
