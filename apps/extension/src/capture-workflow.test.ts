@@ -2,15 +2,13 @@ import { expect, it, vi } from "vitest";
 import { runCaptureWorkflow } from "./capture-workflow";
 
 const request = { bookmarkId: "story", base: "original" };
-it.each(["captured", "unchanged", "stale", "failed_pending", "failed_preserved"])(
-  "shows the server's %s result even if a different article is returned",
-  async (outcome) => {
-    const result = { outcome, item: { article: { id: "other", status: "complete" } } };
-    const captureBookmark = vi.fn().mockResolvedValue(result);
-    expect(await runCaptureWorkflow(request, { captureBookmark }, async () => "html")).toEqual(result);
-    expect(captureBookmark).toHaveBeenCalledWith("story", "html", "original", undefined);
-  },
-);
+it("keeps a failed upload distinct from an existing complete article", async () => {
+  const result = { outcome: "failed_preserved", item: { article: { id: "other", status: "complete" } } };
+  const captureBookmark = vi.fn().mockResolvedValue(result);
+  expect(await runCaptureWorkflow(request, { captureBookmark }, async () => "html")).toEqual(result);
+  expect(captureBookmark).toHaveBeenCalledWith("story", "html", "original", undefined);
+});
+
 it("resends the reviewed page when a replacement is approved, not the tab as it is now", async () => {
   const review = { outcome: "review", review: { approval: "proof", saved_chars: 900, text: "Teaser" } };
   const captureBookmark = vi

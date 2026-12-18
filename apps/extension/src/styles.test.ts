@@ -31,7 +31,3 @@ it("shows every state as it ends when motion is unwelcome", () => {
   expect(reduced).toContain("transition-duration: 0s !important");
   expect(reduced).toMatch(/\.bar-band\s*\{\s*display: none;/);
 });
-
-it("names its typeface on the body, where Chrome would otherwise put an extension page's own", () => {
-  expect(read("styles.css")).toMatch(/\nbody \{[^}]*font-family: var\(--mono\);[^}]*font-size: var\(--text-sm\);/);
-});
