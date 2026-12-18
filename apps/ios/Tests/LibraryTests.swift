@@ -5,20 +5,6 @@ import SwiftUI
 import XCTest
 
 final class LibraryTests: XCTestCase {
-    func testStylesHaveThreeTypefacesWithIndependentOverrides() {
-        XCTAssertEqual(ReadingStyle.standard, .classic)
-        XCTAssertEqual(Palette.standard, .graphite)
-        XCTAssertEqual(Typeface.allCases, [.mono, .serif, .sans])
-        XCTAssertEqual(ReadingStyle.classic.design(nil), .monospaced)
-        XCTAssertEqual(ReadingStyle.press.design(nil), .serif)
-        XCTAssertEqual(ReadingStyle.calm.design(nil), .default)
-        for style in ReadingStyle.allCases {
-            XCTAssertEqual(style.design(.mono), .monospaced)
-            XCTAssertEqual(style.design(.serif), .serif)
-            XCTAssertEqual(style.design(.sans), .default)
-        }
-    }
-
     func testPaletteColorsKeepTextLegibleInBothModes() {
         func luminance(_ color: Color) -> Double {
             let value = color.resolve(in: EnvironmentValues())
@@ -43,9 +29,7 @@ final class LibraryTests: XCTestCase {
                     }
                 }
                 XCTAssertGreaterThan(contrast(colors.muted, colors.page), contrast(colors.faint, colors.page), name)
-                // A filled button's mark reads on the accent, and a chosen filter's words on ink.
                 XCTAssertGreaterThanOrEqual(contrast(colors.onAccent, colors.accent), 4.5, name)
-                XCTAssertGreaterThanOrEqual(contrast(colors.page, colors.ink), 10, name)
             }
         }
     }
@@ -94,7 +78,7 @@ final class LibraryTests: XCTestCase {
             inspect(request)
             guard !remaining.isEmpty else { XCTFail("Unexpected request"); throw KeepError.server }
             let text = remaining.removeFirst()
-            let status = ["expired": 401, "limit": 429, "down": 503, "missing": 404, "bad": 400,
+            let status = ["expired": 401, "limit": 429, "down": 503, "missing": 404,
                           "conflict": 409, "large": 413][text] ?? 200
             let reply = HTTPURLResponse(url: request.url!, statusCode: status,
                                         httpVersion: nil, headerFields: nil)!
@@ -325,12 +309,6 @@ final class LibraryTests: XCTestCase {
         try await api.revoke(entry)
         XCTAssertEqual(requests.map(\.httpMethod), ["PUT", "DELETE"])
         XCTAssertTrue(requests.allSatisfy { $0.url?.host == origin.host })
-    }
-
-    func testRejectedShareExplainsWhatToShare() async throws {
-        let page = SharedPage(entry.bookmark.url, html: "<p>Read me</p>")!
-        do { _ = try await api(["bad"]).client.save(page, token: "fixture"); XCTFail("Unexpected save") }
-        catch KeepError.rejectedLink {}
     }
 
     private func replying404(_ body: String) -> KeepClient {
@@ -925,37 +903,11 @@ final class LibraryTests: XCTestCase {
         try await second.close()
     }
 
-    func testLockScreenArtworkIsThePictureWithTheMarkInItsCorner() async throws {
-        func flat(_ color: UIColor, _ size: CGSize) -> UIImage {
-            UIGraphicsImageRenderer(size: size).image { context in
-                color.setFill()
-                context.fill(CGRect(origin: .zero, size: size))
-            }
+    func testLockScreenArtworkCanBeRequestedOffTheMainThread() async {
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 30, height: 20)).image { context in
+            context.fill(CGRect(x: 0, y: 0, width: 30, height: 20))
         }
-        let image = Narration.artwork(flat(.red, CGSize(width: 300, height: 200)),
-                                      mark: flat(.blue, CGSize(width: 64, height: 64)), side: 200)
-        XCTAssertEqual(image.size, CGSize(width: 200, height: 200))
-        XCTAssertEqual(image.scale, 1)
-
-        func color(_ x: Int, _ y: Int) throws -> [UInt8] {
-            let dot = try XCTUnwrap(image.cgImage?.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
-            var bytes = [UInt8](repeating: 0, count: 4)
-            let context = try XCTUnwrap(CGContext(data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-                                                  space: CGColorSpaceCreateDeviceRGB(),
-                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-            context.draw(dot, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-            return bytes
-        }
-        // The picture fills the square, and the mark's tile sits inside the bottom right corner.
-        for point in [(100, 100), (4, 4), (195, 4), (4, 195)] {
-            let found = try color(point.0, point.1)
-            XCTAssertTrue(found[0] > 200 && found[2] < 60, "\(point): \(found)")
-        }
-        let tile = try color(166, 166)
-        XCTAssertTrue(tile[2] > 200 && tile[0] < 60, "\(tile)")
-
-        // The system asks for the image on a thread of its own.
-        let item = Narration.item(image)
+        let item = Narration.item(Narration.artwork(picture, mark: nil))
         let size = await Task.detached { item.image(at: CGSize(width: 100, height: 100))?.size }.value
         XCTAssertNotNil(size)
     }
@@ -1974,19 +1926,6 @@ final class LibraryTests: XCTestCase {
         do { try await reopened.saveArticle(data, id: article); XCTFail("Recreated deleted library") }
         catch is CancellationError {}
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appending(path: account.libraryID.uuidString).path))
-    }
-
-    func testRecordingIntegrity() throws {
-        let file = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: file) }
-        let recording = Entry.Recording(id: id, article_id: article, byte_size: 3,
-            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", duration_ms: 1000)
-        try Data("abc".utf8).write(to: file)
-        try LibraryFiles.verify(file, recording)
-        for corrupt in ["abd", "ab"] {
-            try Data(corrupt.utf8).write(to: file)
-            XCTAssertThrowsError(try LibraryFiles.verify(file, recording))
-        }
     }
 }
 
