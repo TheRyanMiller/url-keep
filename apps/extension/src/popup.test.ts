@@ -203,6 +203,36 @@ it("goes back to connecting when the server no longer accepts the session", asyn
   expect(panel.get<HTMLAnchorElement>("home").hasAttribute("href")).toBe(false);
 });
 
+it("masks the password again after visiting settings and clears it when changing servers", async () => {
+  const panel = await open({
+    server: (request) => request === "GET /instance"
+      ? Response.json({
+          id: "a".repeat(32),
+          epoch: "b".repeat(32),
+          protocol: 1,
+          setup_required: false,
+          capabilities: { narration: false, public_sharing: false, x_threads: false },
+          limits: { capture_bytes: 1e6 },
+        })
+      : refused(401),
+  });
+  await vi.waitFor(() => expect(document.activeElement).toBe(panel.get("server")));
+  panel.get<HTMLFormElement>("connect").requestSubmit();
+  await vi.waitFor(() => expect(document.activeElement).toBe(panel.get("email")));
+  const password = panel.get<HTMLInputElement>("password");
+  password.value = "test passphrase";
+  panel.button("show-password").click();
+  expect(password.type).toBe("text");
+  expect(panel.button("show-password").getAttribute("aria-label")).toBe("Hide password");
+  panel.button("settings-toggle").click();
+  panel.button("settings-toggle").click();
+  expect(password.type).toBe("password");
+  expect(password.value).toBe("test passphrase");
+  panel.button("change").click();
+  await vi.waitFor(() => expect(document.activeElement).toBe(panel.get("server")));
+  expect(password.value).toBe("");
+});
+
 it("shows what would replace the saved copy, and sends that page if approved", async () => {
   const review = { approval: "a".repeat(64), saved_chars: 5310, text: "Only the teaser." };
   const panel = await open({ capture: { outcome: "review", html: "<p>teaser</p>", review } });
@@ -210,6 +240,13 @@ it("shows what would replace the saved copy, and sends that page if approved", a
   expect(panel.get("length").textContent).toBe("16 characters · saved 5,310");
   expect(panel.get("preview").textContent).toBe("Only the teaser.");
   expect(document.activeElement).toBe(panel.get("keep"));
+
+  panel.button("settings-toggle").click();
+  expect(panel.get("settings").hidden).toBe(false);
+  document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  expect(panel.get("review").hidden).toBe(false);
+  expect(document.activeElement).toBe(panel.get("keep"));
+  expect(panel.sendMessage).toHaveBeenCalledTimes(1);
 
   panel.sendMessage.mockResolvedValueOnce({ outcome: "captured" });
   panel.button("replace").click();

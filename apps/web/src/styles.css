@@ -59,16 +59,17 @@
 }
 
 :root[data-style="press"] {
-  --radius: 2px;
+  --radius: 4px;
 }
 
 :root[data-style="calm"] {
-  --radius: 12px;
+  --radius: 14px;
 }
 
 :root {
   color-scheme: light;
-  --radius: 0px;
+  --radius: 8px;
+  --panel-radius: calc(var(--radius) + 6px);
   /* Rules are the ink at low strength, so one colour sits on every surface. */
   --line: color-mix(in srgb, var(--fg) 11%, transparent);
   --line-2: color-mix(in srgb, var(--fg) 18%, transparent);
@@ -79,10 +80,12 @@
   --reader-ink: color-mix(in srgb, var(--fg) 90%, var(--bg));
   --hover: color-mix(in srgb, var(--fg) 5%, transparent);
   --pressed: color-mix(in srgb, var(--fg) 10%, transparent);
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
   --code-bg: var(--pressed);
   --pre-bg: var(--hover);
   --scrim: light-dark(rgb(0 0 0 / 36%), rgb(0 0 0 / 55%));
-  --float: 0 14px 34px -10px light-dark(rgb(0 0 0 / 22%), rgb(0 0 0 / 50%));
+  --float: 0 2px 6px rgb(0 0 0 / 5%),
+    0 12px 34px -8px light-dark(rgb(0 0 0 / 16%), rgb(0 0 0 / 58%));
   --danger: light-dark(#a92d20, #ffafa5);
   --danger-fill: #b43125;
   --danger-fill-hover: #902117;
@@ -93,11 +96,11 @@
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   --serif: ui-serif, Georgia, "Iowan Old Style", "Times New Roman", serif;
   --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font: var(--mono);
+  --font: var(--sans);
   --text-2xs: 11px;
-  --text-xs: 12px;
-  --text-sm: 13px;
-  --text-base: 14px;
+  --text-xs: 13px;
+  --text-sm: 14px;
+  --text-base: 15px;
   --text-lg: 16px;
   --text-xl: 21px;
 

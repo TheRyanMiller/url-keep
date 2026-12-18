@@ -17,9 +17,12 @@ const save = get<HTMLButtonElement>("save");
 const update = get<HTMLButtonElement>("update");
 const remove = get<HTMLButtonElement>("remove");
 const signIn = get<HTMLButtonElement>("sign-in");
+const password = get<HTMLInputElement>("password");
+const showPassword = get<HTMLButtonElement>("show-password");
 const error = get("error");
 const login = get<HTMLFormElement>("login");
 const page = get("page");
+const pageTitle = get("title");
 const review = get("review");
 const settings = get("settings");
 const connect = get<HTMLFormElement>("connect");
@@ -90,6 +93,7 @@ function setPage(next: Shown) {
   update.hidden = !(listed && state === "saved");
   remove.hidden = !(listed && ["saved", "failed", "confirm"].includes(state));
   const armed = state === "confirm";
+  remove.toggleAttribute("data-open", armed);
   remove.setAttribute("aria-label", armed ? "keep this page" : "remove");
   remove.title = armed ? "Keep" : "Remove";
 
@@ -185,6 +189,7 @@ function show(view: HTMLElement) {
   closing = false;
   closeTips();
   error.textContent = "";
+  if (view !== login) revealPassword(false);
   for (const section of [login, page, settings, connect, review]) section.hidden = view !== section;
   const open = view === settings;
   toggle.toggleAttribute("data-open", open);
@@ -192,6 +197,7 @@ function show(view: HTMLElement) {
   toggle.title = open ? "Back" : "Settings";
   // The page view waits until it knows which page it is about.
   if (view !== page) arrive();
+  if (view === connect) server.focus();
 }
 
 // The panel opens at the size of its usual view and fills in at once, complete.
@@ -368,7 +374,8 @@ async function openPage(autoSave: boolean) {
       .finally(arrive);
     const name = current?.title?.trim();
     if (!current?.id || !current.url || !/^https?:\/\//i.test(current.url)) {
-      get("title").textContent = name || "this tab";
+      pageTitle.textContent = name || "This tab";
+      pageTitle.title = pageTitle.textContent;
       setPage({
         state: "blocked",
         note: { label: "can’t be saved", detail: "URL Keep saves web pages. Open one to save it." },
@@ -377,7 +384,8 @@ async function openPage(autoSave: boolean) {
     }
     tab = { id: current.id, url: current.url, title: current.title };
     const host = new URL(tab.url).hostname.replace(/^www\./, "");
-    get("title").textContent = name || host;
+    pageTitle.textContent = name || host;
+    pageTitle.title = pageTitle.textContent;
     get("host").textContent = name ? host : "";
     if (autoSave) {
       await savePage();
@@ -410,6 +418,13 @@ remove.onclick = () => {
 
 // ── Connecting ──────────────────────────────────────────────────────────────
 
+function revealPassword(visible: boolean) {
+  password.type = visible ? "text" : "password";
+  showPassword.toggleAttribute("data-open", visible);
+  showPassword.setAttribute("aria-label", visible ? "Hide password" : "Show password");
+}
+
+showPassword.onclick = () => revealPassword(password.type === "password");
 get("change").onclick = () => void disconnect();
 connect.onsubmit = async (event) => {
   event.preventDefault();
@@ -452,7 +467,7 @@ login.onsubmit = async (event) => {
     const client = createClient(origin);
     const response = await client.login({
       email: get<HTMLInputElement>("email").value.trim(),
-      password: get<HTMLInputElement>("password").value,
+      password: password.value,
       client_name: "browser extension",
     });
     login.reset();
@@ -477,10 +492,16 @@ login.onsubmit = async (event) => {
 
 // ── Settings ────────────────────────────────────────────────────────────────
 
+let returnToReview = false;
 toggle.onclick = () => {
-  if (settings.hidden) show(settings);
-  else if (!session) show(target ? login : connect);
-  else void openPage(false);
+  if (settings.hidden) {
+    returnToReview = !review.hidden;
+    show(settings);
+  } else if (!session) show(target ? login : connect);
+  else if (returnToReview) {
+    show(review);
+    get("keep").focus();
+  } else void openPage(false);
 };
 quick.onchange = () => void chrome.storage.local.set({ [QUICK_SAVE_KEY]: quick.checked });
 get("sign-out").onclick = async () => {
@@ -539,6 +560,15 @@ const tips = [...document.querySelectorAll<HTMLElement>(".info-tip")].map((root)
 function closeTips() {
   for (const close of tips) close();
 }
+
+document.body.onkeydown = (event) => {
+  if (event.key !== "Escape") return;
+  if (document.querySelector('.info-tip-trigger[aria-expanded="true"]')) closeTips();
+  else if (!settings.hidden) toggle.click();
+  else if (!page.hidden && shown.state === "confirm") remove.click();
+  else return;
+  event.preventDefault();
+};
 
 // ── Start ───────────────────────────────────────────────────────────────────
 
