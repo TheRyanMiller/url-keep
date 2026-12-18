@@ -108,6 +108,7 @@ actor LibraryFiles {
         let digest: Data
         let entries: [Entry]
         let capabilities: Instance.Capabilities
+        let previousArticles: [String: Entry.Article]?
     }
 
     func open(showRecent: (@MainActor (Local) -> Void)? = nil) async throws -> Local {
@@ -135,9 +136,9 @@ actor LibraryFiles {
         }
         func local(_ snapshot: LibrarySnapshot?) -> Local {
             Local(snapshot: snapshot, edits: edits, editsUnreadable: editsUnreadable, requested: files["request"] ?? [],
-                  articles: files["html"] ?? [],
+                  articles: (files["html"] ?? []).intersection(allowed),
                   threads: (files["xread"] ?? []).intersection(threadExpiry.keys), xPlaces: xPlaces,
-                  recordings: files["mp3"] ?? [], pendingAudio: files["narrating"] ?? [],
+                  recordings: (files["mp3"] ?? []).intersection(allowed), pendingAudio: files["narrating"] ?? [],
                   places: places, photographed: photographed)
         }
         guard let data else { return local(nil) }
@@ -148,7 +149,8 @@ actor LibraryFiles {
         var showedPage = false
         if let showRecent, let recent = read(Recent.self, "recent"),
            recent.digest == Data(SHA256.hash(data: data)) {
-            let first = LibrarySnapshot(revision: nil, entries: recent.entries, capabilities: recent.capabilities)
+            let first = LibrarySnapshot(revision: nil, entries: recent.entries, capabilities: recent.capabilities,
+                                        previousArticles: recent.previousArticles)
             allow(first)
             await showRecent(local(first))
             showedPage = true
@@ -212,8 +214,10 @@ actor LibraryFiles {
 
     private func saveRecent(_ snapshot: LibrarySnapshot, data: Data) {
         if snapshot.entries.count > 1000 {
-            let recent = Recent(digest: Data(SHA256.hash(data: data)), entries: Array(snapshot.entries.prefix(100)),
-                                capabilities: snapshot.capabilities)
+            let entries = Array(snapshot.entries.prefix(100))
+            let ids = Set(entries.compactMap { $0.readable?.id })
+            let recent = Recent(digest: Data(SHA256.hash(data: data)), entries: entries, capabilities: snapshot.capabilities,
+                                previousArticles: snapshot.previousArticles?.filter { ids.contains($0.key) })
             try? write(JSONEncoder().encode(recent), "recent")
         } else {
             try? manager.removeItem(at: directory.appending(path: "recent"))

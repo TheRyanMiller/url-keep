@@ -130,7 +130,11 @@ struct XReaderView<Actions: View>: View {
                 } else {
                     Text(error ?? message).font(.callout).foregroundStyle(.secondary)
                     Button("Try again", systemImage: "arrow.clockwise") {
-                        Task { if x?.copyID != nil { await read() } else { await check() } }
+                        Task {
+                            if library.offline { await library.refresh(retryDownloads: true) }
+                            else if x?.copyID != nil { await read() }
+                            else { await check() }
+                        }
                     }.buttonStyle(.bordered)
                 }
                 Link(destination: entry.bookmark.url) {
@@ -171,8 +175,7 @@ struct XReaderView<Actions: View>: View {
     private func read() async {
         error = nil
         do {
-            if library.offline, !library.downloaded(entry) {
-                try await library.requestDownload(entry)
+            if try await library.queueOfflineRead(entry) {
                 error = "This copy will download when you reconnect."
                 return
             }
@@ -181,8 +184,15 @@ struct XReaderView<Actions: View>: View {
             thread = copy
         } catch is CancellationError {}
         catch KeepError.signIn { library.report(KeepError.signIn) }
+        catch let error as URLError {
+            do {
+                if try await library.queueOfflineRead(entry, after: error) {
+                    self.error = "This copy will download when you reconnect."
+                } else { self.error = "Couldn’t open this copy. Try again." }
+            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        }
         catch {
-            self.error = error is URLError ? "This copy hasn’t downloaded yet. Connect to read it." : error.localizedDescription
+            self.error = error.localizedDescription
             if (error as? KeepError) == .changed || (error as? KeepError) == .unavailable { await library.refresh() }
         }
     }

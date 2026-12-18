@@ -25,6 +25,7 @@ final class Library {
     }
     private var loaded = false
     private var opening: Task<Void, Error>?
+    private var openingPrevious: [String: Entry.Article]?
     var refreshing: Bool { syncTask != nil }
     private var syncTask: Task<Void, Never>?
     private(set) var syncProblem: String?
@@ -179,6 +180,7 @@ final class Library {
             // Render the recent rows only. A launch page must never be saved or treated as
             // the base of a sync. Row taps can already read and parse the stored article.
             articles = page.articles
+            openingPrevious = page.snapshot?.previousArticles
             threads = page.threads
             places = page.places
             xPlaces = page.xPlaces
@@ -192,6 +194,7 @@ final class Library {
         if local.editsUnreadable { issue = "Couldn’t read pending changes. Your downloads are still available." }
         requested = local.requested
         snapshot = local.snapshot
+        openingPrevious = nil
         replacements = local.snapshot?.replacements ?? []
         videos.open()
         articles = local.articles
@@ -236,7 +239,10 @@ final class Library {
                 guard !closed else { return }
                 if var next {
                     guard before == shareChanges else { continue }
-                    let saved = Set(entries.compactMap { entry in
+                    // Queued deletions only hide rows. A replacement can invalidate the deletion,
+                    // so keep the downloaded copy until the server has accepted that edit.
+                    let stored = snapshot?.entries ?? []
+                    let saved = Set(stored.compactMap { entry in
                         entry.downloadID.map { articles.contains($0) || threads.contains($0) || replacements.contains($0) } == true
                             ? entry.id : nil
                     })
@@ -244,7 +250,7 @@ final class Library {
                         .subtracting(articles).subtracting(threads)
                     next.replacements = changed.isEmpty ? nil : changed
                     if !changed.isEmpty {
-                        let old = Dictionary(uniqueKeysWithValues: entries.compactMap { entry -> (String, Entry.Article)? in
+                        let old = Dictionary(uniqueKeysWithValues: stored.compactMap { entry -> (String, Entry.Article)? in
                             guard let article = entry.readable else { return nil }
                             if articles.contains(article.id) { return (entry.id, article) }
                             return previousArticle(entry).map { (entry.id, $0) }
@@ -734,6 +740,10 @@ final class Library {
             return data
         }
         try Task.checkCancellation()
+        // Local reads can start on the launch page. A new write must follow the full index
+        // so the opening disk inventory cannot overwrite the newly downloaded status.
+        try await opening?.value
+        try Task.checkCancellation()
         // A failed sync does not mean a direct retry for this article cannot succeed.
         guard !disconnected else { throw URLError(.notConnectedToInternet) }
         let data = try await api.body(id)
@@ -790,7 +800,8 @@ final class Library {
 
     func previousArticle(_ entry: Entry) -> Entry.Article? {
         guard let id = entry.readable?.id, !articles.contains(id),
-              let previous = snapshot?.previousArticles?[id], articles.contains(previous.id) else { return nil }
+              let previous = (snapshot?.previousArticles ?? openingPrevious)?[id],
+              articles.contains(previous.id) else { return nil }
         return previous
     }
 
@@ -803,6 +814,33 @@ final class Library {
         if let id = entry.readable?.id { return articles.contains(id) || previousArticle(entry) != nil }
         if let id = entry.x?.copyID { return threads.contains(id) }
         return false
+    }
+
+    // Pending deletions must disappear from counts as well as rows. Keep the common case
+    // constant time as each download completes. Acknowledged deletes are pruned on sync.
+    private var hasHiddenCopies: Bool {
+        entries.count != snapshot?.entries.count || snapshot?.baseRevision != nil
+    }
+
+    var downloadedArticles: Int {
+        guard hasHiddenCopies else { return articles.count }
+        return entries.lazy.filter { $0.readable != nil && self.downloaded($0) }.count
+    }
+
+    var downloadedRecordings: Int {
+        guard hasHiddenCopies else { return recordings.count }
+        return entries.lazy.filter { $0.narration.map { self.recordings.contains($0.id) } == true }.count
+    }
+
+    // A tap before the phone reports a lost connection should be as durable as a tap afterwards.
+    func queueOfflineRead(_ entry: Entry, after error: URLError? = nil) async throws -> Bool {
+        if let error {
+            guard !Task.isCancelled, error.code != .cancelled else { throw CancellationError() }
+            syncProblem = "Offline"
+        }
+        guard offline, !downloaded(entry) else { return false }
+        if !requested.contains(entry.id) { try await requestDownload(entry) }
+        return !downloaded(entry)
     }
 
     func requestDownload(_ entry: Entry) async throws {
@@ -846,11 +884,14 @@ final class Library {
         let limit = policy == .opened ? 0 : policy == .recent ? 20 : Int.max
         var unique = Set<String>()
         var priority = [Entry]()
-        let automatic = entries.filter { entry in
+        var automatic = [Entry]()
+        let needsOlder = !requested.isEmpty || !replacements.isEmpty
+        for entry in entries {
+            if !needsOlder && unique.count >= limit { break }
             guard let id = entry.downloadID, unique.insert(id).inserted,
-                  !failedDownloads.contains(id), !articles.contains(id), !threads.contains(id) else { return false }
-            if requested.contains(entry.id) { priority.append(entry); return false }
-            return unique.count <= limit || replacements.contains(id)
+                  !failedDownloads.contains(id), !articles.contains(id), !threads.contains(id) else { continue }
+            if requested.contains(entry.id) { priority.append(entry) }
+            else if unique.count <= limit || replacements.contains(id) { automatic.append(entry) }
         }
         let missing = priority + automatic
         guard !missing.isEmpty || entries.contains(where: needsRecording) || entries.contains(where: needsPhotos) else { return }

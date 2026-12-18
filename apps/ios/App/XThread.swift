@@ -103,13 +103,32 @@ extension Entry {
 // not scan a large library. A search keeps all matching anchors in a single thread row.
 struct LibraryRows {
     let items: [Entry]
-    let videos: Int
-    let xCount: Int
+    private(set) var videos = 0
+    private(set) var articleCount = 0
+    private(set) var recordingCount = 0
+    private var threads = [XSummary]()
+    var xCount: Int { threads.count }
+    // Re-evaluate expiration without scanning unrelated saves.
+    var threadCopies: Set<String> { Set(threads.compactMap(\.copyID)) }
 
     init(_ entries: [Entry], search: String = "") {
         items = Entry.grouped(entries, search: search)
-        videos = items.lazy.filter(\.video).count
-        xCount = items.lazy.filter { $0.x != nil }.count
+        for item in items {
+            if item.video { videos += 1 }
+            if let x = item.x { threads.append(x) }
+            if item.readable != nil { articleCount += 1 }
+            if item.narration != nil { recordingCount += 1 }
+        }
+    }
+
+    func filtered(limit: Int, including: (Entry) -> Bool) -> [Entry] {
+        var matches = [Entry]()
+        matches.reserveCapacity(min(limit, items.count))
+        for item in items where including(item) {
+            matches.append(item)
+            if matches.count == limit { break }
+        }
+        return matches
     }
 }
 

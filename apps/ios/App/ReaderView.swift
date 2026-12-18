@@ -62,7 +62,10 @@ struct ReaderView<Actions: View>: View {
                 }
                 if let problem {
                     Text(problem).foregroundStyle(colors.muted).font(.callout)
-                    Button("Try again") { attempt += 1 }.buttonStyle(.bordered)
+                    Button("Try again", systemImage: "arrow.clockwise") {
+                        if library.offline { Task { await library.refresh(retryDownloads: true) } }
+                        else { attempt += 1 }
+                    }.buttonStyle(.bordered)
                 } else if entry.readable == nil {
                     unavailable
                 } else if !loaded {
@@ -344,6 +347,10 @@ struct ReaderView<Actions: View>: View {
         guard let article = entry.readable, !loaded else { return }
         problem = nil
         do {
+            if try await library.queueOfflineRead(entry) {
+                problem = "This copy will download when you reconnect."
+                return
+            }
             let parsed = try await library.blocks(entry)
             try Task.checkCancellation()
             blocks = Array(parsed.prefix { $0.noteKey == nil })
@@ -353,18 +360,13 @@ struct ReaderView<Actions: View>: View {
             }
             loaded = true
         } catch KeepError.signIn { library.report(KeepError.signIn) }
-        catch {
-            if !Task.isCancelled {
-                if error is URLError && library.offline {
-                    do {
-                        try await library.requestDownload(entry)
-                        problem = "This copy will download when you reconnect."
-                    } catch { problem = error.localizedDescription }
-                } else {
-                    problem = error is URLError ? "This copy isn’t downloaded. Reconnect to load it." : error.localizedDescription
-                }
-            }
-        }
+        catch let error as URLError {
+            do {
+                if try await library.queueOfflineRead(entry, after: error) {
+                    problem = "This copy will download when you reconnect."
+                } else { problem = "Couldn’t open this copy. Try again." }
+            } catch { if !Task.isCancelled { problem = error.localizedDescription } }
+        } catch { if !Task.isCancelled { problem = error.localizedDescription } }
     }
 
     private func savePlace() {

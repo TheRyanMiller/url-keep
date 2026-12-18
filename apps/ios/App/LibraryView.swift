@@ -154,7 +154,8 @@ struct LibraryView: View {
         let matches = rows.items
         let xCount = rows.xCount
         let videos = rows.videos
-        let shown = shelf == .all ? matches : matches.filter { entry in
+        // One extra match is enough to know whether scrolling should reveal another page.
+        let shown = shelf == .all ? matches : rows.filtered(limit: visibleCount + 1) { entry in
             if shelf == .downloaded { return library.downloaded(entry) }
             if shelf == .reading { return !entry.video && entry.x == nil }
             if shelf == .x { return entry.x != nil }
@@ -233,7 +234,8 @@ struct LibraryView: View {
                 }.tint(colors.muted)
             } else if let problem = library.syncProblem, library.snapshot != nil {
                 HStack {
-                    Label("\(problem) · \(library.articles.count + library.threads.count) downloaded", systemImage: "exclamationmark.circle")
+                    let count = library.downloadedArticles + library.threads.intersection(library.rows.threadCopies).count
+                    Label("\(problem) · \(count) downloaded", systemImage: "exclamationmark.circle")
                     if library.waiting > 0 {
                         Button("\(library.waiting) pending") { sheet = .waiting }.underline()
                     }

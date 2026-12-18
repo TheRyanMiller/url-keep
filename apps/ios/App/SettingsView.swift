@@ -45,14 +45,14 @@ struct SettingsView: View {
                 }
                 HStack {
                     if library.downloading { ProgressView().controlSize(.small) }
-                    count("Articles", library.articles.count, of: library.entries.filter { $0.readable != nil }.count)
+                    count("Articles", library.downloadedArticles, of: library.rows.articleCount)
                 }
-                let copies = Set(library.entries.compactMap { $0.x?.copyID })
+                let copies = library.rows.threadCopies
                 if !copies.isEmpty {
                     count("X posts and Articles", library.threads.intersection(copies).count, of: copies.count)
                 }
                 if library.capabilities.narration {
-                    count("Recordings", library.recordings.count, of: library.entries.filter { $0.narration != nil }.count,
+                    count("Recordings", library.downloadedRecordings, of: library.rows.recordingCount,
                           tip: "Available recordings download with saved articles for offline listening. Headphones mark a recording saved on this device. Generating new audio sends the article text to your server’s narration provider.")
                 }
                 if let error = library.downloadError {

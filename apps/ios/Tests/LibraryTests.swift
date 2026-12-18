@@ -1403,6 +1403,7 @@ final class LibraryTests: XCTestCase {
         _ = try await files.open()
         try await files.install(.init(revision: 1, entries: [entry, second], capabilities: info.capabilities))
         try await files.saveArticle(Data("<p>Local copy</p>".utf8), id: article)
+        try await files.saveArticle(Data("<p>Second</p>".utf8), id: XCTUnwrap(second.readable?.id))
         let disconnected = KeepClient(origin: origin) { _ in throw URLError(.notConnectedToInternet) }
         let library = Library(account, client: disconnected, root: root, outbox: outbox)
         await library.refresh()
@@ -1415,6 +1416,9 @@ final class LibraryTests: XCTestCase {
         await offline.refresh()
         XCTAssertEqual(offline.entries.map(\.title), ["The local title"])
         XCTAssertEqual(offline.waiting, 3)
+        XCTAssertEqual(offline.rows.articleCount, 1)
+        XCTAssertEqual(offline.downloadedArticles, 1)
+        XCTAssertEqual(offline.articles.count, 2, "Keep both until the deletion is acknowledged")
         let text = try await offline.body(article)
         XCTAssertEqual(text, Data("<p>Local copy</p>".utf8))
 
@@ -1536,6 +1540,25 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(preview.count, 99)
         XCTAssertEqual(preview.first?.title, "Local title")
         XCTAssertEqual(opened.snapshot?.entries.count, 1001)
+        let rows = LibraryRows(items)
+        var visited = 0
+        let matches = rows.filtered(limit: 121) { _ in visited += 1; return visited % 2 == 0 }
+        XCTAssertEqual(matches.count, 121)
+        XCTAssertEqual(visited, 242)
+        XCTAssertEqual(rows.articleCount, 1)
+        let replacement = UUID().uuidString
+        items[0] = try JSONDecoder().decode(Entry.self, from: Data(try json(entry)
+            .replacingOccurrences(of: article, with: replacement).utf8))
+        try await files.install(.init(revision: 2, entries: items, capabilities: info.capabilities,
+                                      previousArticles: [replacement: try XCTUnwrap(entry.readable)]))
+        var showedPrevious = false
+        _ = try await files.open { page in
+            showedPrevious = true
+            XCTAssertEqual(page.snapshot?.previousArticles?[replacement]?.id, self.article)
+            XCTAssertEqual(page.articles, [self.article])
+        }
+        XCTAssertTrue(showedPrevious)
+        items[0] = entry
         let cache = root.appending(path: account.libraryID.uuidString + "/recent")
         let old = try Data(contentsOf: cache)
         items.remove(at: 2)
@@ -1615,7 +1638,8 @@ final class LibraryTests: XCTestCase {
         let phone = Library(account, client: disconnected, root: root)
         phone.policy = .opened
         await phone.refresh()
-        try await phone.requestDownload(entry)
+        let queued = try await phone.queueOfflineRead(entry)
+        XCTAssertTrue(queued)
         XCTAssertTrue(phone.requested.contains(id))
         let replacement = UUID().uuidString
         let changed = try json(entry).replacingOccurrences(of: article, with: replacement)
@@ -1631,9 +1655,36 @@ final class LibraryTests: XCTestCase {
         XCTAssertTrue(offline.requested.isEmpty)
         let saved = try XCTUnwrap(offline.entries.first)
         XCTAssertTrue(offline.downloaded(saved))
+        let queuedAgain = try await offline.queueOfflineRead(saved)
+        XCTAssertFalse(queuedAgain)
         let blocks = try await offline.blocks(saved)
         XCTAssertEqual(blocks.map { String($0.text.characters) }, ["On the phone"])
         try await offline.close()
+    }
+
+    @MainActor
+    func testInterruptedReadQueuesTheCopyWithoutAnotherNetworkRequest() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let previous = UserDefaults.standard.string(forKey: "downloads")
+        defer {
+            UserDefaults.standard.set(previous, forKey: "downloads")
+            try? FileManager.default.removeItem(at: root)
+        }
+        let account = session
+        let files = LibraryFiles(id: account.libraryID, root: root)
+        _ = try await files.open()
+        try await files.install(.init(revision: 1, entries: [entry], capabilities: info.capabilities))
+        let connected = api([try json(info), #"{"revision":1}"#])
+        let library = Library(account, client: connected.client, root: root)
+        library.policy = .opened
+        await library.refresh()
+        XCTAssertFalse(library.offline)
+        let queued = try await library.queueOfflineRead(entry, after: URLError(.networkConnectionLost))
+        XCTAssertTrue(queued)
+        XCTAssertTrue(library.offline)
+        let local = try await files.open()
+        XCTAssertEqual(local.requested, [id])
+        try await library.close()
     }
 
     @MainActor
@@ -1713,6 +1764,7 @@ final class LibraryTests: XCTestCase {
         let files = LibraryFiles(id: account.libraryID, root: root)
         _ = try await files.open()
         try await files.install(.init(revision: 1, entries: [entry], capabilities: info.capabilities))
+        try await files.saveArticle(Data("<p>Keep on conflict</p>".utf8), id: article)
         _ = try await files.changeEdits(adding: [LibraryEdit(entry, title: nil)])
         let newer = try json(entry).replacingOccurrences(of: article, with: UUID().uuidString)
         let rev = #"{"revision":2}"#
@@ -1724,6 +1776,8 @@ final class LibraryTests: XCTestCase {
         await library.refresh()
         XCTAssertNotNil(library.issue)
         XCTAssertEqual(library.entries.map(\.id), [id])
+        XCTAssertEqual(library.downloadedArticles, 1)
+        XCTAssertEqual(library.previousArticle(try XCTUnwrap(library.entries.first))?.id, article)
         XCTAssertEqual(library.waiting, 0)
         try await library.close()
     }
