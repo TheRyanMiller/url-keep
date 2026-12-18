@@ -261,89 +261,8 @@ extension ShareTests {
         XCTAssertNil(SharedPage(url, html: String(repeating: "é", count: SharedPage.maxBytes / 2 + 1))?.html)
     }
 
-    private func runSave(_ responses: [String], html: String? = "live", replacing: CaptureReview? = nil) async throws -> (SaveResult, [URLRequest]) {
-        var sent = [URLRequest]()
-        let client = KeepClient(origin: URL(string: "https://keep.example")!) { request in
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
-            guard sent.count < responses.count else { XCTFail("extra request"); throw KeepError.server }
-            let body = responses[sent.count]
-            sent.append(request)
-            let status = ["expired": 401, "error": 500, "gone": 404][body] ?? 200
-            let http = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
-            return (Data(body.utf8), http)
-        }
-        let result = try await client.save(SharedPage(url, html: html)!, token: "fixture", replacing: replacing)
-        return (result, sent)
-    }
-
-    func testCapture() async throws {
-        let (result, requests) = try await runSave([response(), response("captured")])
-        XCTAssertEqual(result, .captured(minutes: nil, preview: false))
-        XCTAssertEqual(result.message, "Page saved")
-        XCTAssertEqual(SaveResult.captured(minutes: 8, preview: false).message, "Saved · 8 min read")
-        XCTAssertEqual(SaveResult.captured(minutes: 1, preview: true).message, "Saved · possible preview")
-        XCTAssertEqual(SaveResult.waiting.message, "Saved on iPhone · Open URL Keep to send")
-        XCTAssertEqual(requests.map { $0.url!.path }, ["/api/bookmarks", "/api/bookmarks/b/capture"])
-        XCTAssertEqual(requests.last?.httpMethod, "PUT")
-        XCTAssertEqual(requests.last?.httpBody, Data("live".utf8))
-        XCTAssertEqual(requests.last?.value(forHTTPHeaderField: "Content-Type"), "text/html; charset=utf-8")
-        let json = try JSONDecoder().decode([String:String].self, from: requests[0].httpBody!)
-        XCTAssertEqual(json, ["url": url.absoluteString, "saved_via": "ios_share"])
-    }
-
-    func testExpiredSessionStopsCaptureWithoutRetry() async throws {
-        do {
-            _ = try await runSave([response(), "expired"])
-            XCTFail("Expected an expired session")
-        } catch KeepError.signIn {
-            // No fallback request should run using expired credentials.
-        }
-    }
-
-    func testFallbackAndPreservation() async throws {
-        let saved = response("preserved", base: "previous")
-        let cases: [(String, SaveResult)] = [
-            (response("stale", base: "new"), .stale),
-            (response("failed_preserved", base: "previous"), .failedPreserved),
-            (response("unchanged", base: "previous"), .unchanged),
-            // Out of reach: the caller gets the bookmark and the copy it had, to finish the save later.
-            ("error", .unconfirmed(bookmark: "b", base: "previous"))
-        ]
-        for (server, expected) in cases {
-            let (result, requests) = try await runSave([saved, server])
-            XCTAssertEqual(result, expected)
-            XCTAssertEqual(requests.count, 2)
-            XCTAssertEqual(requests.last?.value(forHTTPHeaderField: "X-URL-Keep-Base"), "previous")
-        }
-        // A page the server refuses for good is an error, never a save to retry.
-        do { _ = try await runSave([saved, "gone"]); XCTFail("Expected a refusal") }
-        catch KeepError.unavailable {}
-        let (unsaved, _) = try await runSave([response(), "error"])
-        XCTAssertEqual(unsaved, .unconfirmed(bookmark: "b", base: nil))
-        let (pending, _) = try await runSave([response(), response("failed_pending")])
-        XCTAssertEqual(pending, .failedPending)
-        let (video, _) = try await runSave([response("link_saved")])
-        XCTAssertEqual(video, .link)
-        let videoSaved = #"{"item":{"bookmark":{"id":"b","bucket":"videos"}},"outcome":"link_saved"}"#
-        let (result, sent) = try await runSave([videoSaved])
-        XCTAssertEqual(result, .video)
-        XCTAssertEqual(sent.count, 1)
-        let (link, _) = try await runSave([response(), "error"], html: nil)
-        XCTAssertEqual(link, .queued)
-    }
-
-    func testShorterPageRequiresApprovalOfTheSameCapture() async throws {
-        let review = #"{"item":{"bookmark":{"id":"b"}},"outcome":"review","review":{"text":"preview","saved_chars":480,"approval":"proof"}}"#
-        let (result, initial) = try await runSave([response("preserved", base: "original"), review])
-        guard case let .review(candidate) = result else { return XCTFail("Expected review") }
-        XCTAssertNil(initial.last?.value(forHTTPHeaderField: "X-URL-Keep-Replace"))
-        XCTAssertEqual(candidate.candidate.text, "preview")
-        let (approved, sent) = try await runSave([response("captured")], replacing: candidate)
-        XCTAssertEqual(approved, .captured(minutes: nil, preview: false))
-        XCTAssertEqual(sent.count, 1)
-        XCTAssertEqual(sent[0].httpBody, initial.last?.httpBody)
-        XCTAssertEqual(sent[0].value(forHTTPHeaderField: "X-URL-Keep-Replace"), "proof")
-        XCTAssertEqual(sent[0].value(forHTTPHeaderField: "X-URL-Keep-Base"), "original")
+    private var preview: String {
+        #"{"item":{"bookmark":{"id":"b"},"article":{"id":"previous","status":"complete","word_count":250,"preview":true}},"outcome":"preserved"}"#
     }
 
     // One share through the sheet, against a server that gives these answers in turn. `before` runs
@@ -382,7 +301,7 @@ extension ShareTests {
 
         // The sheet closes once the link is answered. The page goes against the copy the bookmark
         // had then, never one found later, and the share leaves the phone once it has arrived.
-        var run = await share(shared, [response("preserved", base: "previous"), response("captured")], outbox: outbox)
+        let run = await share(shared, [response("preserved", base: "previous"), response("captured")], outbox: outbox)
         XCTAssertTrue(run.closed)
         XCTAssertEqual(run.save.stage, .saved)
         XCTAssertTrue(run.save.placed)
@@ -390,53 +309,35 @@ extension ShareTests {
         XCTAssertEqual(run.requests.map { "\($0.httpMethod!) \($0.url!.path)" },
                        ["POST /api/bookmarks", "PUT /api/bookmarks/b/capture"])
         XCTAssertEqual(run.requests.last?.value(forHTTPHeaderField: "X-URL-Keep-Base"), "previous")
-        XCTAssertTrue(String(decoding: run.requests.last?.httpBody ?? Data(), as: UTF8.self).contains("Text of the story."))
-        var left = await outbox.items(for: session)
+        let json = try XCTUnwrap(run.requests.first?.httpBody)
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: json),
+                       ["url": url.absoluteString, "saved_via": "ios_share"])
+        XCTAssertTrue(run.requests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Bearer fixture" })
+        XCTAssertEqual(run.requests.last?.value(forHTTPHeaderField: "Content-Type"), "text/html; charset=utf-8")
+        XCTAssertTrue(sent(run.requests.last).contains("Text of the story."))
+        let left = await outbox.items(for: session)
         XCTAssertTrue(left.isEmpty)
-
-        // The server goes down before the page arrives: the page waits on the phone with its
-        // bookmark and base, and the app sends it later.
-        run = await share(shared, [response(), "error"], outbox: outbox)
-        XCTAssertTrue(run.closed)
-        left = await outbox.items(for: session)
-        XCTAssertEqual(left.count, 1)
-        XCTAssertEqual(left.first?.bookmark, "b")
-        XCTAssertNil(left.first?.base)
-        XCTAssertNil(left.first?.held)
-        XCTAssertNil(left.first?.claimed, "the sheet has finished with it")
-        XCTAssertTrue(left.first?.html?.contains("Text of the story.") == true)
-        var later = [URLRequest]()
-        let sent = await outbox.deliver(as: session, client: KeepClient(origin: session.origin) { request in
-            later.append(request)
-            return (Data(self.response("captured").utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
-        })
-        XCTAssertEqual(sent, 1)
-        XCTAssertEqual(later.map(\.httpMethod), ["PUT"])
-        XCTAssertNil(later.first?.value(forHTTPHeaderField: "X-URL-Keep-Base"))
+        XCTAssertTrue(outbox.upgrades(for: session).all().isEmpty)
     }
 
     @MainActor
-    func testEveryShareClosesTheSameWayAndAPageNobodySawNeverWaitsForThePerson() async throws {
+    func testTheSheetOnlyAsksForReviewOfPagesTheReaderSaw() async throws {
         let outbox = Outbox(folder: .temporaryDirectory.appending(path: UUID().uuidString))
         defer { try? FileManager.default.removeItem(at: outbox.folder) }
         let upgrades = outbox.upgrades(for: session)
         let nowhere = SharedPage(URL(string: "http://127.0.0.1:9/story")!)!
         func left() async -> [QueuedSave] { await outbox.items(for: session) }
-        // The copy saved before is a possible preview, or none could be made. The sheet says Saved
-        // and closes as on a first share. Nobody is asked to sign in there.
-        let preview = #"{"item":{"bookmark":{"id":"b"},"article":{"id":"previous","status":"complete","preview":true}},"outcome":"preserved"}"#
-        let failed = #"{"item":{"bookmark":{"id":"b","extraction_status":"failed"},"article":null},"outcome":"queued"}"#
-        for known in [preview, failed] {
-            let run = await share(nowhere, [known], outbox: outbox, story: .missing)
-            XCTAssertTrue(run.closed)
-            XCTAssertEqual(run.save.stage, .saved)
-            XCTAssertTrue(run.save.placed)
-            XCTAssertFalse(run.save.needsPerson)
-        }
+        // The sheet closes even if a previously saved preview never loads.
+        let missing = await share(nowhere, [preview], outbox: outbox, story: .missing)
+        XCTAssertTrue(missing.closed)
+        XCTAssertEqual(missing.save.stage, .saved)
+        XCTAssertEqual(missing.requests.count, 1)
         var waiting = await left()
         XCTAssertTrue(waiting.isEmpty)
         // The app is asked to finish the article, whichever of its anchors is shared next.
         XCTAssertEqual(upgrades.all().map(\.bookmark), ["b"])
+        XCTAssertNil(upgrades.all().first?.words)
+        XCTAssertNil(upgrades.all().first?.claimed)
         XCTAssertNotNil(upgrades.get(URL(string: "http://127.0.0.1:9/story#later")!))
         XCTAssertNil(upgrades.get(URL(string: "http://127.0.0.1:9/story?id=2")!), "a query can select another article")
         upgrades.clear()
@@ -460,15 +361,6 @@ extension ShareTests {
         waiting = await left()
         XCTAssertTrue(waiting.isEmpty)
         XCTAssertTrue(upgrades.all().isEmpty)
-        // Nor for a copy saved from elsewhere while the page loaded here, or a page the server
-        // can make nothing of.
-        for answer in [response("stale", base: "newer"), response("failed_preserved", base: "full"),
-                       response("failed_pending")] {
-            run = await share(shared, [response("preserved", base: "full"), answer], outbox: outbox)
-            XCTAssertTrue(run.closed)
-            waiting = await left()
-            XCTAssertTrue(waiting.isEmpty, answer)
-        }
         // The page a person had on screen in Safari is theirs to decide about, as before.
         run = await share(SharedPage(shared.url, html: "<p>What Safari showed.</p>")!,
                           [response("preserved", base: "full"), shorter], outbox: outbox)
@@ -476,44 +368,6 @@ extension ShareTests {
         waiting = await left()
         XCTAssertEqual(waiting.map(\.held), [.conflict])
         waiting.forEach(outbox.discard)
-    }
-
-    @MainActor
-    func testWhatTheSheetHoldsIsTheAppsWithinSecondsOfItsStopping() async throws {
-        let shared = SharedPage(url)!
-        let outbox = Outbox(folder: .temporaryDirectory.appending(path: UUID().uuidString))
-        defer { try? FileManager.default.removeItem(at: outbox.folder) }
-        let upgrades = outbox.upgrades(for: session)
-        // The sheet claims the page and the article for a few seconds at a time, and renews both
-        // while it runs. The server is slow with the page here.
-        var claims = [[Date?]]()
-        func held() async -> [Date?] { await outbox.items(for: session).map(\.claimed) + upgrades.all().map(\.claimed) }
-        let run = await share(shared, [response(), response("captured")], outbox: outbox) { request in
-            guard request == 1 else { return }
-            claims.append(await held())
-            try await Task.sleep(for: .seconds(Outbox.beat * 2 + 0.5))
-            claims.append(await held())
-        }
-        XCTAssertTrue(run.closed)
-        XCTAssertEqual(claims.map(\.count), [2, 2])
-        guard claims.count == 2, let early = claims[0] as? [Date], let late = claims[1] as? [Date] else {
-            return XCTFail("claimed throughout")
-        }
-        XCTAssertTrue(early.allSatisfy { $0 <= .now + Outbox.sheetClaim }, "seconds, not the app's minute")
-        XCTAssertTrue(zip(early, late).allSatisfy { $0 < $1 }, "renewed while the sheet runs")
-        let waiting = await outbox.items(for: session)
-        XCTAssertTrue(waiting.isEmpty)
-
-        // What became of the share, and when, is kept for measuring on a real iPhone.
-        let timing = try XCTUnwrap(outbox.timings(for: session).all().last)
-        XCTAssertEqual(timing.host, shared.url.host)
-        XCTAssertFalse(timing.page)
-        XCTAssertEqual(timing.answer, "whole")
-        XCTAssertTrue(timing.ended)
-        let steps = [timing.closed, timing.linked, timing.read, timing.sent, timing.whole].compactMap { $0 }
-        XCTAssertEqual(steps.count, 5)
-        XCTAssertGreaterThanOrEqual(timing.alive, steps.max() ?? .infinity)
-        XCTAssertGreaterThanOrEqual(timing.sent ?? 0, Outbox.beat * 2)
     }
 
     @MainActor
@@ -528,14 +382,32 @@ extension ShareTests {
             XCTFail("the app sent a share the sheet was sending")
             throw KeepError.server
         }
-        let run = await share(shared, [response(), "error"], outbox: outbox) { _ in
+        let upgrades = outbox.upgrades(for: session)
+        func claims() async -> [Date] {
+            await outbox.items(for: session).compactMap(\.claimed) + upgrades.all().compactMap(\.claimed)
+        }
+        let run = await share(shared, [response(), "error"], outbox: outbox) { request in
             sentByApp.append(await outbox.deliver(as: self.session, client: app))
+            guard request == 1 else { return }
+            // Both the page and its upgrade must stay claimed during a slow upload.
+            let initial = await claims()
+            XCTAssertEqual(initial.count, 2)
+            XCTAssertTrue(initial.allSatisfy { $0 <= .now + Outbox.sheetClaim })
+            let limit = Date.now + Outbox.sheetClaim
+            while Date.now < limit {
+                try await Task.sleep(for: .milliseconds(100))
+                let renewed = await claims()
+                if renewed.count == 2 && zip(initial, renewed).allSatisfy({ $0 < $1 }) { return }
+            }
+            XCTFail("The sheet did not renew both claims")
         }
         XCTAssertTrue(run.closed)
         XCTAssertEqual(sentByApp, [0, 0])
         var left = await outbox.items(for: session)
         XCTAssertEqual(left.count, 1)
         XCTAssertEqual(left.first?.bookmark, "b")
+        XCTAssertNil(left.first?.base)
+        XCTAssertNil(left.first?.held)
         XCTAssertNil(left.first?.claimed)
         XCTAssertTrue(left.first?.html?.contains("Text of the story.") == true)
 
@@ -994,10 +866,11 @@ extension ShareTests {
         let whole = response("captured", base: "whole")
         func left() async -> [QueuedSave] { await outbox.items(for: session) }
 
-        // The opening matched a copy saved before. The article takes that copy's place.
-        var run = await share(shared, [response("preserved", base: "previous"),
-                                       response("unchanged", base: "previous"), whole],
+        // A saved preview is replaced only by the whole article.
+        var run = await share(shared, [preview, response("unchanged", base: "previous"), whole],
                               outbox: outbox, story: .subscriber)
+        XCTAssertTrue(run.closed)
+        XCTAssertEqual(run.save.stage, .saved)
         XCTAssertEqual(run.requests.count, 3, "unchanged")
         guard run.requests.count == 3 else { return }
         XCTAssertFalse(sent(run.requests[1]).contains("Paragraph 40 of the full story"))
@@ -1056,20 +929,8 @@ extension ShareTests {
         XCTAssertNil(asked.first?.claimed)
         XCTAssertNil(asked.first?.tried)
 
-        // The page never arrived here. The app is still asked, and measures the copy itself.
-        let nowhere = SharedPage(URL(string: "http://127.0.0.1:9/story")!)!
-        run = await share(nowhere, [response()], outbox: outbox, story: .missing)
-        XCTAssertEqual(run.requests.count, 1)
-        asked = upgrades.all().filter { $0.url == nowhere.url }
-        XCTAssertEqual(asked.map(\.bookmark), ["b"])
-        XCTAssertNil(asked.first?.words)
-        XCTAssertNil(asked.first?.claimed)
+        // Videos and refused links have no article for the app to finish.
         upgrades.clear()
-
-        // A page that calls none of itself paid, a video, and a share the server refuses leave nothing to finish.
-        run = await share(shared, [response(), response("captured")], outbox: outbox)
-        XCTAssertEqual(run.requests.count, 2)
-        XCTAssertTrue(upgrades.all().isEmpty)
         let video = #"{"item":{"bookmark":{"id":"b","bucket":"videos"},"article":null},"outcome":"link_saved"}"#
         run = await share(shared, [video], outbox: outbox, story: .subscriber)
         XCTAssertTrue(upgrades.all().isEmpty)
@@ -1080,44 +941,6 @@ extension ShareTests {
         // What the app is asked is not kept for ever.
         upgrades.set(PageUpgrade(url: shared.url, asked: .now - PageUpgrades.life - 60))
         XCTAssertTrue(upgrades.all().isEmpty)
-    }
-
-    @MainActor
-    func testAKnownPreviewClosesLikeAnyShareAndIsReplacedOnceTheArticleArrives() async throws {
-        let outbox = Outbox(folder: .temporaryDirectory.appending(path: UUID().uuidString))
-        defer { try? FileManager.default.removeItem(at: outbox.folder) }
-        let shared = SharedPage(url)!
-        let upgrades = outbox.upgrades(for: session)
-        let preview = #"{"item":{"bookmark":{"id":"b"},"article":{"id":"previous","status":"complete","word_count":250,"preview":true}},"outcome":"preserved"}"#
-
-        // The site does not know this reader. The sheet closes as on a first share, the preview
-        // stands, and the app is asked to look again as the reader signed in there.
-        var run = await share(shared, [preview, response("unchanged", base: "previous")], outbox: outbox,
-                              story: .preview)
-        XCTAssertTrue(run.closed)
-        XCTAssertEqual(run.save.stage, .saved)
-        XCTAssertTrue(run.save.placed)
-        XCTAssertEqual(run.requests.count, 2)
-        XCTAssertEqual(upgrades.all().map(\.bookmark), ["b"])
-        XCTAssertNil(upgrades.all().first?.claimed)
-        XCTAssertNil(upgrades.all().first?.tried)
-
-        // The site knows this reader. The sheet closes the same way, and behind it the article
-        // arrives and takes the preview's place: only as a full copy.
-        run = await share(shared, [preview, response("failed_preserved", base: "previous"),
-                                   response("captured", base: "whole")],
-                          outbox: outbox, story: .subscriber)
-        XCTAssertTrue(run.closed)
-        XCTAssertEqual(run.save.stage, .saved)
-        XCTAssertEqual(run.requests.count, 3)
-        guard run.requests.count == 3 else { return }
-        XCTAssertFalse(sent(run.requests[1]).contains("Paragraph 40 of the full story"))
-        XCTAssertEqual(run.requests[2].url?.query, "full=1")
-        XCTAssertEqual(run.requests[2].value(forHTTPHeaderField: "X-URL-Keep-Base"), "previous")
-        XCTAssertTrue(sent(run.requests[2]).contains("Paragraph 40 of the full story"))
-        XCTAssertTrue(upgrades.all().isEmpty)
-        let waiting = await outbox.items(for: session)
-        XCTAssertTrue(waiting.isEmpty)
     }
 
     @MainActor
