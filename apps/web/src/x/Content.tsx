@@ -291,6 +291,7 @@ export function ReadingPost({
   saved,
   size,
   online,
+  single = false,
 }: {
   post: XPost;
   images: Images;
@@ -299,6 +300,7 @@ export function ReadingPost({
   saved: boolean;
   size: string;
   online: boolean;
+  single?: boolean;
 }) {
   const article = post.parts.find((p) => p.article)?.article;
   const firstRun = post.parts[0];
@@ -308,7 +310,8 @@ export function ReadingPost({
     ? [{ text: firstRun.text.slice(opening[0].length) }, ...post.parts.slice(1)]
     : post.parts;
   const title = post.headline || (opening && opening[1]);
-  const Title = index === 0 ? "h1" : "h2";
+  const first = single || index === 0;
+  const Title = first ? "h1" : "h2";
   return (
     <article className="x-post" id={"post-" + post.id} tabIndex={-1} data-saved={saved || undefined}>
       {count > 1 && (
@@ -321,11 +324,13 @@ export function ReadingPost({
           )}
         </div>
       )}
-      {title && (
+      {title ? (
         <Title dir="auto" className="x-headline">
           {title}
         </Title>
-      )}
+      ) : first ? (
+        <h1 className="visually-hidden">{single || count === 1 ? "Post" : "Thread"} by @{post.handle}</h1>
+      ) : null}
       <Attribution post={post} images={images} />
       <div className={"reader-content reader-content-size-" + size}>
         {sections.length > 0 && (

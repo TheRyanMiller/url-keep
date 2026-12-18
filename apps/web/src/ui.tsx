@@ -1,5 +1,5 @@
 import { ApiError } from "@url-keep/api-client";
-import { ArrowLeft, Eye, EyeOff, Info, LockKeyhole, RefreshCw, X } from "lucide-react";
+import { ArrowLeft, Eye, EyeOff, Info, LockKeyhole, RefreshCw, X, type LucideIcon } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   useEffect,
@@ -110,6 +110,20 @@ export function BrandLogo() {
     <Link aria-label="url-keep home" className="brand-mark" to="/">
       <img alt="URL Keep" height={100} src="/url-keep-logo.svg" width={444} />
     </Link>
+  );
+}
+
+export function Unavailable({ icon: Icon, title, children }: {
+  icon: LucideIcon;
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <section className="empty" role="status">
+      <Icon aria-hidden="true" className="empty-icon" size={32} strokeWidth={1.6} />
+      <h1>{title}</h1>
+      {children}
+    </section>
   );
 }
 

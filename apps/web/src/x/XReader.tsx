@@ -1,19 +1,19 @@
 import { xAddress, xHasCopy, xTitle, type XThread, type XSummary } from "@url-keep/shared";
 import {
-  ArrowLeft,
   ArrowUp,
   Bookmark,
   CloudCheck,
+  Link2Off,
   List,
   RefreshCw,
   WifiOff,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useParams } from "react-router-dom";
 import { ReaderDocument } from "../Reader";
 import { useAuth, useOffline } from "../session";
 import { useTransitionHold } from "../screen-transition";
-import { Dialog, formatError } from "../ui";
+import { BackLink, Dialog, Unavailable, formatError } from "../ui";
 import { toast } from "../toast";
 import { asXBookmark, xLabel, XMark, type LibraryRow } from "./library";
 import { ReadingPost, XOutbound, blockId } from "./Content";
@@ -39,7 +39,6 @@ function Reader({ id }: { id: string }) {
   const { client, instance } = useAuth();
   const { initialized, manager, online, syncVersion, refresh } = useOffline();
   const location = useLocation();
-  const navigate = useNavigate();
   const [row, setRow] = useState<LibraryRow>();
   const [thread, setThread] = useState<XThread & { temporary?: boolean }>();
   const temporary = useRef<XThread | null>(null);
@@ -57,7 +56,6 @@ function Reader({ id }: { id: string }) {
   const preparing = x?.status === "loading";
   const postIds = new Set(row?.saves?.map((s) => s.x!.post_id));
   const canLoad = instance.capabilities.x_threads && online;
-  const from = (location.state as { from?: string } | null)?.from;
   useTransitionHold(loading);
   useXPosition(x?.group_id ?? null, thread?.version, location.hash, single);
 
@@ -154,21 +152,7 @@ function Reader({ id }: { id: string }) {
     void check();
   }, [x, canLoad, loading, busy]);
 
-  const back = (
-    <Link
-      to={from || "/?tab=x"}
-      aria-label="Back to library"
-      className="icon-button reader-back-link"
-      onClick={(e) => {
-        if (from && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.button === 0) {
-          e.preventDefault();
-          navigate(-1);
-        }
-      }}
-    >
-      <ArrowLeft size={20} />
-    </Link>
-  );
+  const back = <BackLink fallback="/?tab=x" />;
   const sections = posts.flatMap(
     (p) =>
       p.blocks?.flatMap((b, i) =>
@@ -188,12 +172,18 @@ function Reader({ id }: { id: string }) {
   const checkLabel = isArticle ? "Refresh Article" : "Check for more posts";
   return (
     <div className="page reader-page x-page" aria-busy={loading || preparing}>
-      {!row || !x ? (
+      {!row || !x || (loading && !show) ? (
         <>
           <header className="page-header reader-page-header">{back}</header>
-          <p className="reader-status" role="status">
-            {error || (loading ? "Opening…" : "This save is no longer in your library.")}
-          </p>
+          {loading ? (
+            <p className="reader-status shown-if-slow" role="status">Opening…</p>
+          ) : (
+            <main>
+              <Unavailable icon={Link2Off} title="Post unavailable">
+                <p>{error || "This save is no longer in your library."}</p>
+              </Unavailable>
+            </main>
+          )}
         </>
       ) : (
         <ReaderDocument
@@ -237,7 +227,7 @@ function Reader({ id }: { id: string }) {
           }
           renderBody={(size) =>
             !show ? (
-              <article className="reader-shell x-start">
+              <main className="reader-shell x-start">
                 <header className="reader-header">
                   <h1 dir="auto">{row.title}</h1>
                   {x.handle && <span className="reader-meta">@{x.handle}</span>}
@@ -266,12 +256,12 @@ function Reader({ id }: { id: string }) {
                         onClick={() => (error && x.version ? retry((n) => n + 1) : void check())}
                       >
                         {busy
-                          ? "loading…"
+                          ? "Loading…"
                           : x.status === "link"
                             ? isArticle
-                              ? "load article"
-                              : "load thread"
-                            : "try again"}
+                              ? "Load article"
+                              : "Load thread"
+                            : "Try again"}
                       </button>
                     )}
                     {online && (
@@ -281,7 +271,7 @@ function Reader({ id }: { id: string }) {
                     )}
                   </div>
                 </div>
-              </article>
+              </main>
             ) : (
               <main className="reader-shell x-read">
                 {showsSummary && (
@@ -289,13 +279,16 @@ function Reader({ id }: { id: string }) {
                     <div className="reader-meta">
                       <span>{single ? "Saved post" : xLabel(x)}</span>
                       {!single && x.partial && <span>partial</span>}
-                      {!show.temporary && <span
-                        className="x-available"
-                        title={"Downloaded " + new Date(show.checked_at).toLocaleString()}
-                      >
-                        {online ? <CloudCheck size={14} /> : <WifiOff size={14} />}
-                        {online ? "available offline" : "offline"}
-                      </span>}
+                      {!show.temporary && (
+                        <span
+                          aria-label={online ? "Available offline" : "Offline"}
+                          className="x-available"
+                          role="img"
+                          title={"Downloaded " + new Date(show.checked_at).toLocaleString()}
+                        >
+                          {online ? <CloudCheck size={16} /> : <WifiOff size={16} />}
+                        </span>
+                      )}
                     </div>
                     {single ? (
                       <button
@@ -348,6 +341,7 @@ function Reader({ id }: { id: string }) {
                       key={post.id}
                       post={post}
                       index={i}
+                      single={single}
                       count={posts.length}
                       saved={postIds.has(post.id)}
                       images={show.images}

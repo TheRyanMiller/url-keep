@@ -1,6 +1,5 @@
 .x-page {
   --x-note: color-mix(in srgb, var(--accent) 7%, var(--bg));
-  --x-bookmark: light-dark(#306450, #a9d6c3);
 }
 .x-page .reader-page-header { margin-bottom: 0; }
 .x-page .reader-shell { gap: 0; }
@@ -17,15 +16,14 @@
   justify-content: space-between;
   font-size: var(--text-xs);
   gap: 2px 8px;
-  padding: 9px 0;
+  padding: 5px 0;
   border-bottom: var(--hairline) solid var(--line);
 }
-.x-page .x-jump { color: var(--accent); font-size: inherit; min-height: 34px; }
-.x-read .x-available { gap: 5px; }
+.x-page .x-jump { color: var(--accent); font-size: inherit; min-height: 44px; text-decoration: none; }
+.x-page .x-jump:hover { text-decoration: underline; }
 .x-post {
   position: relative;
   padding: 28px 0 34px;
-  scroll-margin-top: 98px;
   min-width: 0;
 }
 .x-post:focus, .x-blocks :is(h2,h3):focus { outline: none; }
@@ -40,8 +38,8 @@
 .x-rail::after { content: ""; height: 1px; flex: 1; background: var(--line); }
 .x-post:has(.x-rail) { padding-bottom: 14px; }
 .x-post:first-of-type .x-rail { margin-top: -4px; }
-.x-pin { color: var(--x-bookmark); letter-spacing: 0; }
-.x-post[data-saved] .x-rail::after { background: color-mix(in srgb, var(--x-bookmark) 45%, transparent); }
+.x-pin { order: 1; color: var(--accent); letter-spacing: 0; }
+.x-post[data-saved] .x-rail::after { background: color-mix(in srgb, var(--accent) 32%, transparent); }
 .x-headline {
   color: var(--fg);
   font-family: var(--reading-face);
@@ -65,6 +63,7 @@
 .x-author, .x-credit .x-source { text-decoration: none; color: inherit; }
 .x-author { gap: 10px; min-width: 0; }
 .x-author img, .x-author svg { border-radius: 50%; flex-shrink: 0; object-fit: cover; }
+.x-author > svg { width: 34px; height: 34px; padding: 8px; background: var(--sunken); }
 .x-author > span { display: grid; min-width: 0; overflow-wrap: anywhere; }
 .x-author strong { font-size: var(--text-sm); color: var(--fg); font-weight: 600; }
 .x-credit .x-source {
@@ -127,7 +126,8 @@
 }
 .x-quote .x-credit { margin: 0 0 12px; font-family: var(--font); }
 .x-quote .x-author { text-decoration: none; color: var(--muted); }
-.x-quote .x-author img { width: 28px; height: 28px; }
+.x-quote .x-author :is(img, svg) { width: 28px; height: 28px; }
+.x-quote .x-author > svg { padding: 6px; }
 .x-quote .x-text { margin-top: 0; }
 .x-quote .x-quote-toggle {
   display: grid;
@@ -150,7 +150,6 @@
 .x-save-article { margin-top: 22px; width: fit-content; color: var(--accent); font-size: var(--text-xs); }
 .x-save-article:hover { text-decoration: underline; }
 .x-blocks > :first-child { margin-top: 0; }
-.x-blocks :is(h2,h3) { scroll-margin-top: 90px; }
 .x-blocks .x-picture img { max-height: none; }
 .x-blocks :is(h2,h3):not(:first-child) { margin-top: 2.1em; }
 .x-blocks > a { display: flex; align-items: center; gap: 8px; min-height: 44px; width: fit-content; }
@@ -176,6 +175,5 @@
   .x-actions { gap: 6px 13px; font-size: var(--text-xs); }
 }
 @media (max-width: 352px) {
-  .x-overview .x-available { font-size: 0; gap: 0; }
   .x-reader-logo { display: none; }
 }

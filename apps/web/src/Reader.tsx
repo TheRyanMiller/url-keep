@@ -5,7 +5,7 @@ import {
   type ArticleFailureCode,
   type PublicShareArticle,
 } from "@url-keep/shared";
-import { ArrowUp, ArrowUpRight, Ellipsis, Link2, Link2Off, Moon, Share2, Sun } from "lucide-react";
+import { ArrowUp, ArrowUpRight, BookX, Ellipsis, Link2, Link2Off, Moon, Share2, Sun } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation, useParams } from "react-router-dom";
 import { prepareReaderContent } from "./article-sanitize";
@@ -24,6 +24,7 @@ import {
   BrandLogo,
   InfoTip,
   Segmented,
+  Unavailable,
   estimateReadMinutes,
   formatError,
   getDomain,
@@ -95,24 +96,24 @@ function cleanMetadataLabel(value: string | null | undefined) {
 function formatExtractionError(reason?: ArticleFailureCode | null) {
   switch (reason) {
     case "access_denied":
-      return "this site blocked server access. try sharing the loaded page from Safari or Chrome.";
+      return "This site blocked access. Try sharing the loaded page from Safari or Chrome.";
     case "fetch_error":
-      return "could not reach this page";
+      return "Couldn’t reach this page.";
     case "timeout":
-      return "page took too long to respond";
+      return "This page took too long to respond.";
     case "unsupported_content_type":
-      return "this page is not an article";
+      return "Reader view is unavailable for this type of page.";
     case "transport_overflow":
-      return "this page is too large for reader extraction";
+      return "This page is too large for reader view.";
     case "stored_content_too_large":
-      return "the readable article is too large to store";
+      return "This article is too large to save.";
     case "no_readable_content":
-      return "no article content found on this page";
+      return "No article text was found on this page.";
     case "parse_error":
     case "readability_error":
-      return "this page's markup confused the server reader. try sharing the loaded page from Safari or Chrome.";
+      return "Couldn’t read this page. Try sharing the loaded page from Safari or Chrome.";
     default:
-      return "couldn’t prepare this article for the reader";
+      return "Couldn’t prepare this article for the reader.";
   }
 }
 
@@ -365,11 +366,11 @@ export function ReaderDocument({
               </span>
             ) : null}
           </div>
-          <h1>{title}</h1>
+          <h1 dir="auto">{title}</h1>
           {secondaryAuthorLabel ? <p className="reader-byline">{secondaryAuthorLabel}</p> : null}
           {preview ? (
             <p className="reader-preview">
-              possible preview
+              Possible preview
               <InfoTip label="About possible preview">
                 Only the part before a paywall or sign-up may have been saved.
               </InfoTip>
@@ -428,12 +429,12 @@ export function ReaderDocument({
         ) : (
           <div className="reader-empty">
             <p>
-              {extractionStatus === "pending" && "article extraction is still running"}
+              {extractionStatus === "pending" && "Preparing reader view…"}
               {extractionStatus === "failed" && formatExtractionError(extractionError)}
               {extractionStatus === "skipped" && formatExtractionError(extractionError)}
               {!contentHtml &&
                 extractionStatus === "complete" &&
-                "article content is not available yet"}
+                "The article text isn’t available yet."}
             </p>
           </div>
         )}
@@ -524,7 +525,7 @@ function Reader({ id }: { id: string }) {
         if (!active) return;
         if (!content) {
           if (!offline.initialized) return;
-          throw new Error("article not found");
+          throw new Error("This save is no longer in your library.");
         }
         if (content.status === "complete" && !content.content_html) {
           const copyId = content.id;
@@ -539,7 +540,9 @@ function Reader({ id }: { id: string }) {
             void offline.manager.reportCoverage();
           }
           if (!content?.content_html) {
-            if (content?.id !== copyId || temporary.current?.id !== copyId) throw new Error("article content is not available");
+            if (content?.id !== copyId || temporary.current?.id !== copyId) {
+              throw new Error("The saved copy changed. Reopen it from your library.");
+            }
             setOpening(null);
             setLoading(false);
             setArticle({ ...content, content_html: temporary.current.html, temporary: true });
@@ -562,7 +565,7 @@ function Reader({ id }: { id: string }) {
       } catch (caught) {
         if (active) {
           setArticle(null);
-          setError(formatError(caught, "load failed"));
+          setError(formatError(caught, "Couldn’t load the saved copy."));
         }
       } finally {
         if (active && offline.initialized) setLoading(false);
@@ -597,18 +600,19 @@ function Reader({ id }: { id: string }) {
       {(loading || error) && (
         <>
           <header className="page-header reader-page-header">{back}</header>
-          {opening && (
+          {opening && !error && (
             <header className="reader-header">
               <span className="reader-meta">{opening.site_name || getDomain(opening.url)}</span>
               <h1 dir="auto">{opening.title}</h1>
             </header>
           )}
-          <p
-            role={error ? "alert" : "status"}
-            className={error ? "error reader-status" : "muted reader-status shown-if-slow"}
-          >
-            {error ?? (opening ? "downloading saved text…" : "loading article…")}
-          </p>
+          {error ? (
+            <Unavailable icon={BookX} title="Article unavailable"><p>{error}</p></Unavailable>
+          ) : (
+            <p className="muted reader-status shown-if-slow" role="status">
+              {opening ? "Downloading saved text…" : "Loading article…"}
+            </p>
+          )}
         </>
       )}
       {sharing.confirmation}
@@ -683,7 +687,7 @@ export function PublicSharePage() {
 
     const load = async () => {
       if (!token) {
-        setError("share not found");
+        setError("Check the address or ask for a new link.");
         setLoading(false);
         return;
       }
@@ -705,9 +709,9 @@ export function PublicSharePage() {
           return;
         }
         if (caught instanceof ApiError && caught.status === 404) {
-          setError("share not found");
+          setError("Check the address or ask for a new link.");
         } else {
-          setError(formatError(caught, "load failed"));
+          setError(formatError(caught, "Couldn’t open the shared article."));
         }
       } finally {
         if (active) {
@@ -736,12 +740,11 @@ export function PublicSharePage() {
           <header className="page-header reader-page-header">
             <BrandLogo />
           </header>
-          <p
-            role={error ? "alert" : "status"}
-            className={error ? "error reader-status" : "muted reader-status shown-if-slow"}
-          >
-            {error ?? "loading article…"}
-          </p>
+          {error ? (
+            <Unavailable icon={Link2Off} title="Link unavailable"><p>{error}</p></Unavailable>
+          ) : (
+            <p className="muted reader-status shown-if-slow" role="status">Loading article…</p>
+          )}
         </>
       )}
       {article ? (

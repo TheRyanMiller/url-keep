@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, ArrowUpRight, CheckCircle2, Circle, Share2 } from "lucide-react";
+import { Link, useParams } from "react-router-dom";
+import { ArrowUpRight, CircleCheck, Share2, VideoOff, WifiOff } from "lucide-react";
 import type { Bookmark } from "@url-keep/shared";
+import { BackLink, Unavailable } from "../ui";
 import { useOffline } from "../session";
 import { sendLink } from "../share";
 import { useVideos } from "./context";
@@ -78,10 +79,11 @@ function Player({ item, stop }: { item: Bookmark; stop: RefObject<(() => void) |
   if (failed || !online)
     return (
       <div className="watch-error" role="status">
-        {!online ? "Connect to play this video." : "playback unavailable"}
+        {online ? <VideoOff aria-hidden="true" /> : <WifiOff aria-hidden="true" />}
+        {online ? "Playback unavailable" : "Connect to play this video"}
         {online && (
           <a href={item.url} target="_blank" rel="noreferrer">
-            open original ↗
+            Open original <ArrowUpRight aria-hidden="true" size={16} />
           </a>
         )}
       </div>
@@ -134,8 +136,6 @@ export default function Watch() {
   const { history } = useVideos();
   const [item, setItem] = useState<Bookmark | null>();
   const stop = useRef<(() => void) | null>(null);
-  const navigate = useNavigate();
-  const location = useLocation();
   useEffect(() => {
     if (!initialized || !id) return;
     let alive = true;
@@ -153,34 +153,30 @@ export default function Watch() {
     };
   }, [initialized, manager, id, syncVersion]);
   const state = history.get(id ?? "");
-  const action = state.watched ? "mark unwatched" : "mark watched";
+  const action = state.watched ? "Mark unwatched" : "Mark watched";
   return (
     <main className="page watch">
-      <header className="page-header">
-        <button
-          className="icon-button"
-          aria-label="back to library"
-          onClick={() => (location.state?.from ? navigate(-1) : navigate("/", { replace: true }))}
-        >
-          <ArrowLeft size={20} />
-        </button>
+      <header className="page-header reader-page-header">
+        <BackLink fallback="/?tab=videos" />
         {item && (
-          <div className="nav">
+          <div className="reader-toolbar" role="group" aria-label="Video controls">
             <button
-              className="icon-button"
+              className="icon-button watch-toggle"
+              data-haptic="selection"
               title={action}
               aria-label={action}
+              aria-pressed={state.watched}
               onClick={() => {
                 stop.current?.();
                 history.set(item.id, 0, state.duration, !state.watched);
               }}
             >
-              {state.watched ? <CheckCircle2 size={19} /> : <Circle size={19} />}
+              <CircleCheck aria-hidden="true" size={20} />
             </button>
             <button
               className="icon-button"
-              aria-label="share"
-              title="share"
+              aria-label="Share video"
+              title="Share video"
               onClick={() => void sendLink(item.title, item.url)}
             >
               <Share2 size={19} />
@@ -188,8 +184,8 @@ export default function Watch() {
             <a
               className="icon-button"
               href={item.url}
-              aria-label="open original"
-              title="open original"
+              aria-label="Open original"
+              title="Open original"
               target="_blank"
               rel="noreferrer"
             >
@@ -203,17 +199,20 @@ export default function Watch() {
           <section className="watch-player">
             <Player key={item.id} item={item} stop={stop} />
           </section>
-          <h1>{item.title}</h1>
-          <div className="bookmark-meta">
+          <h1 dir="auto">{item.title}</h1>
+          <div className="reader-meta">
             {item.site_name && <span>{item.site_name}</span>}
             <span>
               {item.video?.provider === "youtube" ? "YouTube" : new URL(item.url).hostname}
             </span>
             {state.duration > 0 && <span>{formatTime(state.duration)}</span>}
+            {state.watched && <span>Watched</span>}
           </div>
         </>
       ) : item === null ? (
-        <Link to="/">video unavailable · back to library</Link>
+        <Unavailable icon={VideoOff} title="Video unavailable">
+          <Link className="text-action" to="/?tab=videos">Back to videos</Link>
+        </Unavailable>
       ) : null}
     </main>
   );

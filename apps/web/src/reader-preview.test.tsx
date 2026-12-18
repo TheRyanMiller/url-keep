@@ -18,10 +18,10 @@ it("marks a possible preview under the title and explains it behind the info ico
     />
   );
   const view = render(reader(false));
-  expect(screen.queryByText("possible preview")).toBeNull();
+  expect(screen.queryByText("Possible preview")).toBeNull();
 
   view.rerender(reader(true));
-  expect(screen.getByText("possible preview")).toBeVisible();
+  expect(screen.getByText("Possible preview")).toBeVisible();
   expect(screen.getByRole("tooltip", { hidden: true })).not.toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "About possible preview" }));
   expect(screen.getByRole("tooltip")).toHaveTextContent("before a paywall or sign-up");
