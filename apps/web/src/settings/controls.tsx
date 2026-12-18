@@ -3,18 +3,20 @@ import { InfoTip, Switch } from "../ui";
 
 /** A titled group of settings. Background detail goes in `info`, behind an icon. */
 export function Section({
+  id,
   title,
   info,
   busy,
   children,
 }: {
+  id?: string;
   title: string;
   info?: ReactNode;
   busy?: boolean;
   children?: ReactNode;
 }) {
   return (
-    <section aria-busy={busy || undefined} className="settings-section">
+    <section id={id} tabIndex={id ? -1 : undefined} aria-busy={busy || undefined} className="settings-section">
       <div className="settings-heading">
         <h2>{title}</h2>
         {info ? <InfoTip label={`About ${title}`}>{info}</InfoTip> : null}

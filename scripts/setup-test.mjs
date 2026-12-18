@@ -65,7 +65,7 @@ async function test(browser, dev) {
       await form.getByText("Get a setup code").click();
       await form.getByText("npm run dev:setup", { exact: true }).waitFor();
       await form.getByRole("button", { name: "Copy Development setup command" }).waitFor();
-      await form.getByLabel("setup code", { exact: true }).fill(code);
+      await form.getByLabel("Setup code", { exact: true }).fill(code);
       await create.click();
     }
     await page.getByText("nothing saved yet").waitFor();

@@ -6,7 +6,7 @@ import { AppearanceSettings } from "./AppearanceSettings";
 
 const root = document.documentElement;
 const option = (name: string) => screen.getByRole("button", { name });
-const compact = () => screen.getByRole("switch", { name: "compact list" });
+const compact = () => screen.getByRole("switch", { name: "Compact list" });
 
 beforeEach(() => {
   localStorage.clear();

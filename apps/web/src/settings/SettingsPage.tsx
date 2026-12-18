@@ -1,10 +1,12 @@
+import { ChevronDown, KeyRound, LockKeyhole, LogOut, WifiOff } from "lucide-react";
+import { useLocation } from "react-router-dom";
 import { PASSWORD_MIN_LENGTH, type CreateTokenResponse, type TokenItem } from "@url-keep/shared";
 import { useEffect, useState, type FormEvent } from "react";
 import { haptic } from "../haptics";
 import { onDemand } from "../on-demand";
 import { useAuth, useOffline } from "../session";
 import { toast } from "../toast";
-import { PageHeader, PasswordField, formatDate, formatError } from "../ui";
+import { BackLink, StandaloneControls, PasswordField, formatDate, formatError } from "../ui";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { ConfirmButton, Section } from "./controls";
 import {
@@ -65,26 +67,24 @@ function Account() {
 
   return (
     <Section title="account">
-      <div className="setting-row setting-row-wrap">
-        <span className="setting-value">{auth.user?.email ?? "signed in"}</span>
-        <div className="inline-actions">
-          <button
-            aria-expanded={editing}
-            disabled={busy}
-            className="button button-secondary button-small"
-            onClick={() => {
-              setEditing((value) => !value);
-              setCurrentPassword("");
-              setNewPassword("");
-              setConfirmPassword("");
-              setError(null);
-            }}
-            type="button"
-          >
-            {editing ? "cancel" : "change password"}
-          </button>
-        </div>
+      <div className="setting-row">
+        <span className="setting-value">{auth.user?.email ?? "Signed in"}</span>
       </div>
+      <button
+        aria-expanded={editing}
+        disabled={busy}
+        className="setting-action"
+        onClick={() => {
+          setEditing((value) => !value);
+          setCurrentPassword("");
+          setNewPassword("");
+          setConfirmPassword("");
+          setError(null);
+        }}
+        type="button"
+      >
+        <LockKeyhole aria-hidden /> Change password <ChevronDown aria-hidden className="disclosure" />
+      </button>
       {editing ? (
         <form className="settings-form" onSubmit={onSubmit}>
           <p className="settings-note">
@@ -93,14 +93,14 @@ function Account() {
           </p>
           <PasswordField
             autoComplete="current-password"
-            label="current password"
+            label="Current password"
             onChange={(event) => setCurrentPassword(event.target.value)}
             required
             value={currentPassword}
           />
           <PasswordField
             autoComplete="new-password"
-            label="new password"
+            label="New password"
             minLength={PASSWORD_MIN_LENGTH}
             onChange={(event) => setNewPassword(event.target.value)}
             required
@@ -108,7 +108,7 @@ function Account() {
           />
           <PasswordField
             autoComplete="new-password"
-            label="confirm new password"
+            label="Confirm new password"
             minLength={PASSWORD_MIN_LENGTH}
             onChange={(event) => setConfirmPassword(event.target.value)}
             required
@@ -121,7 +121,7 @@ function Account() {
           ) : null}
           <div>
             <button className="button" disabled={!online || busy} type="submit">
-              {busy ? "updating…" : "update password"}
+              {busy ? "Updating…" : "Update password"}
             </button>
           </div>
         </form>
@@ -150,12 +150,12 @@ function TokenRow({
         </small>
       </span>
       {token.current ? (
-        <span className="badge">this session</span>
+        <span className="badge">This session</span>
       ) : (
         <ConfirmButton
-          confirmLabel="confirm revoke"
+          confirmLabel="Confirm revoke"
           disabled={disabled}
-          label="revoke"
+          label="Revoke"
           onConfirm={() => onRevoke(token.id)}
           subject={token.name}
         />
@@ -244,14 +244,14 @@ function AccessTokens() {
               onClick={() => void copyWithToast(created.token, "token copied")}
               type="button"
             >
-              copy token
+              Copy token
             </button>
             <button
               className="button button-secondary button-small"
               onClick={() => setCreated(null)}
               type="button"
             >
-              done
+              Done
             </button>
           </div>
         </div>
@@ -261,28 +261,27 @@ function AccessTokens() {
           {error}
         </p>
       ) : null}
-      <div>
-        <button
-          aria-expanded={open}
-          className="button button-secondary button-small"
-          disabled={busy || (!open && !online)}
-          onClick={() => {
-            setOpen(!open);
-            setCreated(null);
-            setTokens(null);
-            setError(null);
-          }}
-          type="button"
-        >
-          {open ? "close token manager" : "manage tokens"}
-        </button>
-      </div>
+      <button
+        aria-expanded={open}
+        className="setting-action"
+        disabled={busy || (!open && !online)}
+        onClick={() => {
+          setOpen(!open);
+          setCreated(null);
+          setTokens(null);
+          setError(null);
+        }}
+        type="button"
+      >
+        <KeyRound aria-hidden /> {open ? "Close token manager" : "Manage tokens"}
+        <ChevronDown aria-hidden className="disclosure" />
+      </button>
       {open && tokens ? (
         <>
           <form className="settings-form" onSubmit={onCreate}>
             <div className="settings-form-row">
               <label className="field">
-                <span>token name</span>
+                <span>Token name</span>
                 <input
                   disabled={busy || !online}
                   maxLength={80}
@@ -293,14 +292,14 @@ function AccessTokens() {
                 />
               </label>
               <label className="field">
-                <span>permission</span>
+                <span>Permission</span>
                 <select
                   disabled={busy || !online}
                   onChange={(event) => setKind(event.target.value === "save" ? "save" : "read")}
                   value={kind}
                 >
-                  <option value="save">save links</option>
-                  <option value="read">read library</option>
+                  <option value="save">Save links</option>
+                  <option value="read">Read library</option>
                 </select>
               </label>
               <button
@@ -308,7 +307,7 @@ function AccessTokens() {
                 disabled={!online || busy || !!created || !name.trim()}
                 type="submit"
               >
-                create token
+                Create token
               </button>
             </div>
           </form>
@@ -338,6 +337,14 @@ export function SettingsPage() {
   const auth = useAuth();
   const { online, manager } = useOffline();
 
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (hash !== "#connect") return;
+    const target = document.getElementById("connect");
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "center" });
+  }, [hash]);
+
   async function signOut() {
     const pending = await manager.getLibrary().then(local => local.pending.length).catch(() => undefined);
     if (pending !== 0 && !window.confirm("Signing out removes unsent changes and downloads from this device. Sign out?"))
@@ -347,26 +354,33 @@ export function SettingsPage() {
 
   return (
     <div className="page settings-page">
-      <PageHeader back />
-      <h1 className="page-title">settings</h1>
+      <header className="page-header settings-header">
+        <BackLink />
+        <h1 className="page-title">Settings</h1>
+        <StandaloneControls />
+      </header>
       {!online ? (
         <p className="settings-note settings-offline" role="status">
-          You’re offline. Settings that need the server are paused until you reconnect.
+          <WifiOff size={17} aria-hidden /> Offline · Server settings are unavailable.
         </p>
       ) : null}
 
       <main className="settings-sections">
-        <AppearanceSettings />
-        <OfflineReading />
-        {auth.instance.capabilities.narration && <OfflineAudioSettings />}
-        <Connection />
-        <LibraryTransfer />
-        <Account />
-        <AccessTokens />
-        {auth.user?.owner ? <ManageAccess /> : <DeleteAccount />}
-        <button className="settings-sign-out" onClick={() => void signOut()} type="button">
-          sign out
-        </button>
+        <div>
+          <AppearanceSettings />
+          <OfflineReading />
+          {auth.instance.capabilities.narration && <OfflineAudioSettings />}
+        </div>
+        <div>
+          <Connection />
+          <LibraryTransfer />
+          <Account />
+          <AccessTokens />
+          {auth.user?.owner ? <ManageAccess /> : <DeleteAccount />}
+          <button className="settings-sign-out" onClick={() => void signOut()} type="button">
+            <LogOut aria-hidden size={17} /> Sign out
+          </button>
+        </div>
       </main>
     </div>
   );

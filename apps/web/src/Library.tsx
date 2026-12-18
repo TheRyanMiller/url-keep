@@ -6,7 +6,9 @@ import {
   type Bookmark,
 } from "@url-keep/shared";
 import {
+  ArrowLeft,
   ArrowUpRight,
+  Bookmark as BookmarkIcon,
   BookOpen,
   CircleCheck,
   CloudCheck,
@@ -16,14 +18,19 @@ import {
   Link2,
   Link2Off,
   PencilLine,
+  Plus,
   RefreshCw,
   Search,
+  SearchX,
+  Settings,
   Share2,
   SquarePlay,
   Trash2,
+  WifiOff,
   X,
 } from "lucide-react";
-import { Fragment, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useListeningProgress, useNowPlaying, type NowPlaying } from "./audio/now-playing";
 import { useVideos } from "./video/context";
@@ -41,22 +48,25 @@ import { useTheme } from "./theme";
 import { toast } from "./toast";
 import {
   Bars,
+  BrandLogo,
   Dialog,
-  PageHeader,
+  StandaloneControls,
   dateGroup,
   estimateReadMinutes,
   formatDate,
   formatError,
   getDomain,
-  moveMenuFocus,
-  useDismiss,
+  useMenu,
 } from "./ui";
 
 // Rows render in pages so a library of thousands stays quick to open and search.
 const PAGE_SIZE = 80;
+const videoFilters = ["all", "unwatched", "in progress", "watched"];
+const compactCount = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 let lastListPosition: { key: string; top: number; count: number } | undefined;
 const savedDate = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", year: "numeric" });
 const tabs = ["all", "reading", "videos", "x", "downloaded"] as const;
+const tabLabels = { all: "All", reading: "Reading", videos: "Videos", x: "X", downloaded: "Downloaded" };
 const bucketIcons = { reading: BookOpen, videos: SquarePlay, x: XMark, downloaded: CloudCheck };
 const sources = {
   web: "web",
@@ -84,10 +94,10 @@ export function DeleteConfirmation({
   const [choice, setChoice] = useState(bookmark.id);
   const multiple = saves.length > 1;
   return (
-    <Dialog busy={busy} dismissable={false} onClose={onCancel} title={multiple ? "remove saved posts?" : "delete bookmark?"}>
+    <Dialog busy={busy} dismissable={false} onClose={onCancel} title={multiple ? "Remove saved posts?" : "Delete bookmark?"}>
       <p>&ldquo;{bookmark.title}&rdquo;</p>
       {bookmark.share_url && <p>The public link will stop working once this device syncs.</p>}
-      {multiple && <label className="field"><span>remove</span>
+      {multiple && <label className="field"><span>Remove</span>
         <select value={choice} onChange={e => setChoice(e.target.value)} disabled={busy}>
           {saves.map((item, index) => (
             <option key={item.id} value={item.id}>
@@ -112,10 +122,10 @@ export function DeleteConfirmation({
           onClick={onCancel}
           type="button"
         >
-          cancel
+          Cancel
         </button>
         <button className="button button-danger" disabled={busy} onClick={() => onConfirm(choice === "all" ? saves.map(s => s.id) : [choice])} type="button">
-          {busy ? "deleting…" : "delete"}
+          {busy ? "Deleting…" : "Delete"}
         </button>
       </div>
     </Dialog>
@@ -150,7 +160,7 @@ function RenameDialog({ bookmark, onClose }: { bookmark: Bookmark; onClose: () =
   }
 
   return (
-    <Dialog busy={busy} onClose={onClose} placement="top" title="edit title">
+    <Dialog busy={busy} onClose={onClose} placement="top" title="Edit title">
       <form
         className="stack"
         onSubmit={(event) => {
@@ -159,7 +169,7 @@ function RenameDialog({ bookmark, onClose }: { bookmark: Bookmark; onClose: () =
         }}
       >
         <label className="field">
-          <span>title</span>
+          <span>Title</span>
           <textarea
             data-autofocus
             disabled={busy}
@@ -188,10 +198,10 @@ function RenameDialog({ bookmark, onClose }: { bookmark: Bookmark; onClose: () =
         ) : null}
         <div className="dialog-actions">
           <button className="button button-secondary" disabled={busy} onClick={onClose} type="button">
-            cancel
+            Cancel
           </button>
           <button className="button" disabled={busy || !next} type="submit">
-            {busy ? "saving…" : "save"}
+            {busy ? "Saving…" : "Save"}
           </button>
         </div>
       </form>
@@ -214,19 +224,25 @@ function Listening({ live }: { live: NowPlaying }) {
         <Bars moving={live.playing} />
         {live.playing ? "playing" : "paused"}
       </span>
-      {duration > 0 && <span>{left} min left</span>}
+      {duration > 0 && (
+        <span className="meta-duration">
+          <RowProgress fraction={time / duration} />
+          {left} min left
+        </span>
+      )}
     </>
   );
 }
 
-function ListeningProgress() {
-  const { time, duration } = useListeningProgress();
-  return duration > 0 ? <RowProgress fraction={time / duration} /> : null;
-}
-
 function RowProgress({ fraction }: { fraction: number }) {
-  const width = Math.min(100, Math.max(0, fraction * 100));
-  return <i aria-hidden="true" className="row-progress" style={{ width: `${width}%` }} />;
+  const value = Math.min(1, Math.max(0, fraction));
+  return (
+    <svg className="row-progress" viewBox="0 0 16 16" width="14" height="14"
+      role="img" aria-label={`${Math.round(value * 100)}% complete`}>
+      <circle cx="8" cy="8" r="6" opacity="0.2" />
+      <circle cx="8" cy="8" r="6" pathLength="1" strokeDasharray={`${value} 1`} />
+    </svg>
+  );
 }
 
 function BookmarkRow({
@@ -258,11 +274,7 @@ function BookmarkRow({
   const auth = useAuth();
   const offline = useOffline();
   const location = useLocation();
-  const menu = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
-  const [above, setAbove] = useState(false);
-  const [focusMenu, setFocusMenu] = useState(false);
+  const menu = useMenu<HTMLDivElement>();
   const [busy, setBusy] = useState(false);
   const [failedImage, setFailedImage] = useState<string>();
   const { history } = useVideos();
@@ -285,15 +297,6 @@ function BookmarkRow({
     (Number.isFinite(date.getTime()) ? savedDate.format(date) : "") +
     " via " +
     sources[bookmark.saved_via];
-
-  useDismiss(open, menu, (reason) => {
-    setOpen(false);
-    if (reason === "escape") trigger.current?.focus();
-  });
-
-  useEffect(() => {
-    if (open && focusMenu) menu.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-  }, [open, focusMenu]);
 
   async function retry() {
     if (busy || !offline.online) return;
@@ -323,6 +326,10 @@ function BookmarkRow({
   const content = (
     <>
       <span className="bookmark-copy">
+        <span className="bookmark-title" dir="auto">
+          {bookmark.title}
+          {destination.kind === "source" && <ArrowUpRight aria-label="opens original" size={14} />}
+        </span>
         <span className="bookmark-meta" title={saved}>
           {live ? (
             <Listening live={live} />
@@ -333,7 +340,7 @@ function BookmarkRow({
                   <span className="meta-lead">
                     <XMark aria-label="X" role="img" size={10.5} />
                     {x.handle ? (
-                      "@" + x.handle
+                      <span>@{x.handle}</span>
                     ) : x.status === "loading" && !x.version ? (
                       <Working label="loading…" />
                     ) : (
@@ -351,13 +358,14 @@ function BookmarkRow({
                 </>
               ) : (
                 <span className="meta-lead">
-                  {video && <SquarePlay aria-label="video" role="img" size={12.5} strokeWidth={2} />}
-                  {(video && bookmark.site_name) || getDomain(bookmark.url).replace(/^www\./, "")}
+                  {video && <SquarePlay aria-label="video" role="img" size={14} />}
+                  <span>{(video && bookmark.site_name) || getDomain(bookmark.url).replace(/^www\./, "")}</span>
                 </span>
               )}
-              {bookmark.video?.provider === "youtube" && bookmark.site_name && <span>YouTube</span>}
+              {bookmark.video?.provider === "youtube" && bookmark.site_name && <span className="meta-provider">YouTube</span>}
               {timed && (
-                <span>
+                <span className="meta-duration">
+                  {!!progress && <RowProgress fraction={progress} />}
                   {progress
                     ? `${Math.max(1, Math.ceil(minutes * (1 - progress)))} min left`
                     : read
@@ -365,7 +373,7 @@ function BookmarkRow({
                       : `${minutes} min`}
                 </span>
               )}
-              {bookmark.preview && (
+              {bookmark.preview && destination.kind !== "unavailable" && (
                 <span title="only the part before a paywall or sign-up may have been saved">
                   possible preview
                 </span>
@@ -373,8 +381,9 @@ function BookmarkRow({
               {video && watch.watched ? (
                 <span>watched</span>
               ) : video && watch.duration > 0 ? (
-                <span>
-                  {watch.position > 0
+                <span className="meta-duration">
+                  {watching && <RowProgress fraction={watch.position / watch.duration} />}
+                  {watching
                     ? formatTime(Math.max(0, watch.duration - watch.position)) + " left"
                     : formatTime(watch.duration)}
                 </span>
@@ -392,26 +401,26 @@ function BookmarkRow({
                 copy ? (
                   <span className="meta-mark" title={queued ? "download queued" : "download when online"}>
                     <Download aria-hidden="true" size={13} />
-                    {queued ? "queued" : "download when online"}
+                    {queued ? "queued" : "download"}
                   </span>
                 ) : <span>online only</span>
               )}
-              {bookmark.share_url && (
-                <span className="meta-mark" title="reader view is shared">
-                  <Globe aria-label="reader view is shared" size={12} />
-                </span>
-              )}
-              {available && (
-                <span className="meta-mark" title="available offline">
-                  <CloudCheck aria-label="available offline" size={13} />
+              {(bookmark.share_url || available) && (
+                <span className="meta-mark">
+                  {bookmark.share_url && (
+                    <Globe aria-label="reader view is shared" role="img" size={14}>
+                      <title>Reader view is shared</title>
+                    </Globe>
+                  )}
+                  {available && (
+                    <CloudCheck aria-label="available offline" role="img" size={15}>
+                      <title>Available offline</title>
+                    </CloudCheck>
+                  )}
                 </span>
               )}
             </>
           )}
-        </span>
-        <span className="bookmark-title">
-          {bookmark.title}
-          {destination.kind === "source" && <ArrowUpRight aria-label="opens original" size={14} />}
         </span>
         <time className="visually-hidden" dateTime={bookmark.created_at}>
           {formatDate(bookmark.created_at)}
@@ -462,46 +471,30 @@ function BookmarkRow({
           {content}
         </span>
       )}
-      <div ref={menu} className="row-menu">
+      <div ref={menu.container} className="row-menu">
         <button
-          ref={trigger}
+          {...menu.button}
           className="icon-button"
           aria-label={`options for ${bookmark.title}`}
-          aria-expanded={open}
-          aria-haspopup="menu"
+          title="More actions"
           data-haptic="light"
           disabled={busy}
-          onClick={(event) => {
-            const rect = event.currentTarget.getBoundingClientRect();
-            setAbove(window.innerHeight - rect.bottom < 260 && rect.top > 260);
-            // A click without pointer detail came from the keyboard.
-            setFocusMenu(event.detail === 0);
-            setOpen(!open);
-          }}
           type="button"
         >
           <Ellipsis aria-hidden="true" size={19} />
         </button>
-        {open && (
-          <div
-            role="menu"
-            aria-label="bookmark actions"
-            className={`menu${above ? " above" : ""}`}
-            onClick={(event) => {
-              if (!(event.target as Element).closest("dialog")) setOpen(false);
-            }}
-            onKeyDown={moveMenuFocus}
-          >
+        {menu.open && (
+          <div {...menu.panel} aria-label="bookmark actions" className="menu">
             {video && (
               <button className="menu-item" role="menuitem" type="button"
                 onClick={() => history.set(bookmark.id, 0, watch.duration, !watch.watched)}>
-                <CircleCheck aria-hidden="true" /> {watch.watched ? "mark unwatched" : "mark watched"}
+                <CircleCheck aria-hidden="true" /> {watch.watched ? "Mark unwatched" : "Mark watched"}
               </button>
             )}
             {x && destination.kind === "x" && x.count > 1 && (
               <Link className="menu-item" role="menuitem" to={destination.href + "#post-" + x.post_id}
                 state={{ from: "/" + location.search }} onClick={onRemember}>
-                <BookOpen aria-hidden="true" /> {x.post_number ? "jump to post " + x.post_number : "jump to saved post"}
+                <BookOpen aria-hidden="true" /> {x.post_number ? "Jump to post " + x.post_number : "Jump to saved post"}
               </Link>
             )}
             {(reader || video || x) && offline.online && (
@@ -512,13 +505,13 @@ function BookmarkRow({
                 role="menuitem"
                 target="_blank"
               >
-                <ArrowUpRight aria-hidden="true" /> open original
+                <ArrowUpRight aria-hidden="true" /> Open original
               </a>
             )}
             {copy && !available && (
               <button className="menu-item" role="menuitem" type="button" disabled={queued && !offline.online}
                 onClick={() => void download()}>
-                <Download aria-hidden="true" /> {offline.online ? "download" : queued ? "download queued" : "download when online"}
+                <Download aria-hidden="true" /> {offline.online ? "Download" : queued ? "Download queued" : "Download when online"}
               </button>
             )}
             {sharing.canShareReaderView(bookmark) && (
@@ -529,7 +522,7 @@ function BookmarkRow({
                 role="menuitem"
                 type="button"
               >
-                <Share2 aria-hidden="true" /> share reader view
+                <Share2 aria-hidden="true" /> Share reader view
               </button>
             )}
             <button
@@ -538,7 +531,7 @@ function BookmarkRow({
               role="menuitem"
               type="button"
             >
-              <Link2 aria-hidden="true" /> share original link
+              <Link2 aria-hidden="true" /> Share original link
             </button>
             {bookmark.share_url && (
               <button
@@ -548,7 +541,7 @@ function BookmarkRow({
                 role="menuitem"
                 type="button"
               >
-                <Link2Off aria-hidden="true" /> stop sharing
+                <Link2Off aria-hidden="true" /> Stop sharing
               </button>
             )}
             <button
@@ -557,7 +550,7 @@ function BookmarkRow({
               role="menuitem"
               type="button"
             >
-              <PencilLine aria-hidden="true" /> edit title
+              <PencilLine aria-hidden="true" /> Edit title
             </button>
             {canRetry && (
               <button
@@ -567,29 +560,22 @@ function BookmarkRow({
                 role="menuitem"
                 type="button"
               >
-                <RefreshCw aria-hidden="true" /> retry reader
+                <RefreshCw aria-hidden="true" /> Retry reader
               </button>
             )}
             <div className="menu-separator" role="separator" />
             <button
-              className="menu-item"
+              className="menu-item menu-danger"
               data-haptic="warning"
               onClick={onDelete}
               role="menuitem"
               type="button"
             >
-              <Trash2 aria-hidden="true" /> {(bookmark.saves?.length ?? 0) > 1 ? "manage saves" : "delete"}
+              <Trash2 aria-hidden="true" /> {(bookmark.saves?.length ?? 0) > 1 ? "Manage saves" : "Delete"}
             </button>
           </div>
         )}
       </div>
-      {live ? (
-        <ListeningProgress />
-      ) : timed && progress ? (
-        <RowProgress fraction={progress} />
-      ) : watching ? (
-        <RowProgress fraction={watch.position / watch.duration} />
-      ) : null}
     </article>
   );
 }
@@ -627,6 +613,66 @@ function Waiting({ changes }: { changes: PendingChange[] }) {
   );
 }
 
+function LibrarySearch({ input, query, onSearch, onClose }: {
+  input: RefObject<HTMLInputElement | null>;
+  query: string;
+  onSearch: (value: string) => void;
+  onClose: () => void;
+}) {
+  // The router can commit a query after the next keystroke. Echo edits immediately
+  // in the field, then hand control back to the URL when the results catch up.
+  const [draft, setDraft] = useState<string | null>(null);
+  if (draft === query) setDraft(null);
+  const value = draft ?? query;
+
+  function edit(next: string) {
+    setDraft(next);
+    onSearch(next);
+  }
+
+  return (
+    <div className="search-field" role="search" onClick={(event) => {
+      if (!(event.target as Element).closest("button")) input.current?.focus();
+    }}>
+      <Search aria-hidden="true" size={17} />
+      <input
+        ref={input}
+        aria-label="search"
+        aria-keyshortcuts="/"
+        autoCapitalize="none"
+        autoComplete="off"
+        autoCorrect="off"
+        enterKeyHint="search"
+        placeholder="Search library"
+        spellCheck={false}
+        value={value}
+        onChange={(event) => edit(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === "Escape") value ? edit("") : onClose();
+          if (event.key === "Enter") input.current?.blur();
+        }}
+      />
+      {value ? (
+        <button
+          aria-label="clear search"
+          className="icon-button"
+          onClick={() => {
+            edit("");
+            input.current?.focus();
+          }}
+          title="Clear search"
+          type="button"
+        >
+          <X aria-hidden="true" size={16} />
+        </button>
+      ) : (
+        <kbd aria-hidden="true">/</kbd>
+      )}
+    </div>
+  );
+}
+
 export function Library() {
   const { compact } = useTheme();
   const nowPlaying = useNowPlaying();
@@ -650,6 +696,8 @@ export function Library() {
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const search = useRef<HTMLInputElement>(null);
+  const searchToggle = useRef<HTMLButtonElement>(null);
+  const searchOrigin = useRef<HTMLElement | null>(null);
   const sentinel = useRef<HTMLButtonElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const state = location.state as LibraryLocationState;
@@ -668,7 +716,7 @@ export function Library() {
     }
     return counts;
   }, [matches, readable]);
-  const videoFilter = activeTab === "videos" ? params.get("show") ?? "all" : "all";
+  const videoFilter = activeTab === "videos" ? videoFilters.find(value => value === params.get("show")) ?? "all" : "all";
   // Download progress and player updates can arrive several times per second. A filter
   // only needs to run again when its rows or its own selection criteria change.
   const downloaded = activeTab === "downloaded" ? readable : undefined;
@@ -803,8 +851,7 @@ export function Library() {
       )
         return;
       event.preventDefault();
-      setSearchOpen(true);
-      requestAnimationFrame(() => search.current?.focus());
+      openSearch();
     }
 
     // Pasting a link anywhere on the list starts a save.
@@ -824,7 +871,16 @@ export function Library() {
     };
   }, [navigate, location.search]);
 
+  function openSearch() {
+    const active = document.activeElement;
+    searchOrigin.current = active instanceof HTMLElement && active !== document.body ? active : null;
+    // Focus while the tap is still active so mobile browsers open the keyboard.
+    flushSync(() => setSearchOpen(true));
+    search.current?.focus({ preventScroll: true });
+  }
+
   function setQuery(value: string) {
+    window.scrollTo(0, 0);
     const next = new URLSearchParams(params);
     if (value) next.set("q", value);
     else next.delete("q");
@@ -832,8 +888,19 @@ export function Library() {
   }
 
   function closeSearch() {
-    setQuery("");
+    if (query) setQuery("");
     setSearchOpen(false);
+    search.current?.blur();
+    const origin = searchOrigin.current;
+    searchOrigin.current = null;
+    requestAnimationFrame(() => {
+      const target = origin?.isConnected ? origin : searchToggle.current;
+      target?.focus({ preventScroll: true });
+    });
+  }
+
+  function rememberList() {
+    lastListPosition = { key: location.key, top: window.scrollY, count };
   }
 
   function closeCompose() {
@@ -860,95 +927,103 @@ export function Library() {
     }
   }
 
+  const EmptyIcon = needle ? SearchX : activeTab === "all" ? BookmarkIcon : bucketIcons[activeTab];
   const today = new Date();
   let group = "";
 
   return (
-    <div className="page">
-      <PageHeader
-        actions={
-          searchOpen || query ? null : (
-            <button
-              aria-label="open search"
-              className="icon-button search-toggle"
-              onClick={() => {
-                setSearchOpen(true);
-                requestAnimationFrame(() => search.current?.focus());
-              }}
-              title="Search"
-              type="button"
-            >
-              <Search aria-hidden="true" size={20} strokeWidth={1.75} />
-            </button>
-          )
-        }
-      />
+    <div className="page library-page">
+      <header className={`page-header library-header${searchOpen || query ? " searching" : ""}`}>
+        <BrandLogo />
+        <button
+          aria-label="Close search"
+          className="icon-button search-back"
+          onClick={closeSearch}
+          type="button"
+        >
+          <ArrowLeft aria-hidden="true" size={21} />
+        </button>
+        <LibrarySearch
+          input={search}
+          query={query}
+          onSearch={(value) => {
+            setSearchOpen(true);
+            setQuery(value);
+          }}
+          onClose={closeSearch}
+        />
+        <nav className="nav" aria-label="Main">
+          {!offline.online && (
+            <span className="offline-indicator" title="Offline">
+              <WifiOff aria-label="Offline" role="img" size={17} />
+            </span>
+          )}
+          <StandaloneControls />
+          <button
+            aria-label="open search"
+            className="icon-button search-toggle"
+            onClick={openSearch}
+            ref={searchToggle}
+            title="Search"
+            type="button"
+          >
+            <Search aria-hidden="true" size={21} />
+          </button>
+          <Link
+            aria-label="settings"
+            className="icon-button"
+            onClick={rememberList}
+            state={{ from: "/" + location.search }}
+            title="Settings"
+            to="/settings"
+          >
+            <Settings aria-hidden="true" size={20} />
+          </Link>
+          <Link
+            aria-label="Add link"
+            className="icon-button add-link"
+            data-haptic="light"
+            state={{ modal: true }}
+            title="Add link"
+            to={{ pathname: "/add", search: location.search }}
+          >
+            <Plus aria-hidden="true" size={22} />
+          </Link>
+        </nav>
+      </header>
       <main>
-        <div className={`toolbar${searchOpen || query ? " searching" : ""}`}>
-          <nav aria-label="bookmark filters" className="chips">
-            {tabs.map((tab) => {
-              const Icon = tab === "all" ? null : bucketIcons[tab];
-              const next = new URLSearchParams(shared ? undefined : params);
-              next.delete("show");
-              if (tab === "all") next.delete("tab");
-              else next.set("tab", tab);
-              const total = loading ? "…" : totals[tab];
-              return (
-                <Link
-                  key={tab}
-                  aria-current={activeTab === tab ? "page" : undefined}
-                  aria-label={`${tab === "x" ? "X posts and threads" : tab}, ${total}`}
-                  className="chip"
-                  data-haptic="selection"
-                  title={tab === "x" ? "X posts, threads and articles" : Icon ? tab : undefined}
-                  to={{ pathname: "/", search: next.toString() }}
-                >
-                  {Icon ? <Icon aria-hidden="true" size={tab === "x" ? 13 : 16} /> : tab}
-                  <span className="chip-count">{total}</span>
-                </Link>
-              );
-            })}
-          </nav>
-          <div className="search-field">
-            <Search aria-hidden="true" size={15} />
-            <input
-              ref={search}
-              aria-label="search"
-              autoCapitalize="none"
-              autoComplete="off"
-              autoCorrect="off"
-              enterKeyHint="search"
-              placeholder="search"
-              spellCheck={false}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  closeSearch();
-                  search.current?.blur();
-                } else if (event.key === "Enter") {
-                  // Dismiss the on-screen keyboard to reveal the results.
-                  search.current?.blur();
-                }
-              }}
-            />
-            {query || searchOpen ? (
-              <button
-                aria-label="clear search"
-                className="icon-button"
-                onClick={closeSearch}
-                type="button"
+        <h1 className="visually-hidden">Library</h1>
+        <nav aria-label="bookmark filters" className="chips">
+          {tabs.map((tab) => {
+            const Icon = tab === "all" ? null : bucketIcons[tab];
+            const next = new URLSearchParams(shared ? undefined : params);
+            next.delete("show");
+            if (tab === "all") next.delete("tab");
+            else next.set("tab", tab);
+            const total = loading ? "…" : totals[tab];
+            const name = tab === "x" ? "X posts and threads" : tabLabels[tab];
+            return (
+              <Link
+                key={tab}
+                aria-current={activeTab === tab ? "page" : undefined}
+                aria-label={`${name} ${total}`}
+                className="chip"
+                data-haptic="selection"
+                title={tab === "x" ? "X posts, threads and articles" : tabLabels[tab]}
+                to={{ pathname: "/", search: next.toString() }}
               >
-                <X aria-hidden="true" size={15} />
-              </button>
-            ) : (
-              <kbd>/</kbd>
-            )}
-          </div>
-        </div>
+                {Icon && <Icon aria-hidden="true" size={tab === "x" ? 15 : 18} />}
+                {tab !== "x" && <span className="chip-name">{tabLabels[tab]}</span>}{" "}
+                <span className="chip-count" data-short={typeof total === "number" && total >= 1000 ? compactCount.format(total) : undefined}>
+                  {total}
+                </span>
+              </Link>
+            );
+          })}
+        </nav>
         {showVideoFilter && (
           <div aria-label="filter videos" className="video-filter" role="group">
-            {["all", "unwatched", "in progress", "watched"].map((choice) => (
+            {videoFilters.map((choice) => (
               <button
                 key={choice}
                 aria-label={choice === "all" ? "all videos" : choice}
@@ -963,7 +1038,7 @@ export function Library() {
                 }}
                 type="button"
               >
-                {choice}
+                {choice.charAt(0).toUpperCase() + choice.slice(1)}
               </button>
             ))}
           </div>
@@ -996,9 +1071,7 @@ export function Library() {
                   progress={bookmark.articleId ? positions[bookmark.articleId] : undefined}
                   finished={bookmark.articleId ? finished.has(bookmark.articleId) : false}
                   live={nowPlaying?.bookmarkId === bookmark.id ? nowPlaying : null}
-                  onRemember={() => {
-                    lastListPosition = { key: location.key, top: window.scrollY, count };
-                  }}
+                  onRemember={rememberList}
                   onDelete={() => {
                     setDeleteError(null);
                     setDeleting(bookmark);
@@ -1016,43 +1089,54 @@ export function Library() {
               ref={sentinel}
               type="button"
             >
-              show more
+              Show more
             </button>
           )}
           {!error && filtered.length === 0 && (
             <div className="empty" role="status">
               {pending ? (
-                <p className="shown-if-slow">loading…</p>
-              ) : needle ? (
-                <>
-                  <p>no matches for &ldquo;{query.trim()}&rdquo;</p>
-                  <button className="text-action" onClick={closeSearch} type="button">
-                    clear search
-                  </button>
-                </>
-              ) : videoFilter !== "all" ? (
-                <p>no videos in this view</p>
-              ) : bookmarks.length > 0 ? (
-                activeTab === "downloaded" ? (
-                  <p>No downloads yet. Open an article online or choose download from its menu.</p>
-                ) : <p>no {activeTab === "x" ? "X posts, threads or articles" : activeTab === "videos" ? "videos" : "links"} here yet</p>
+                <span className="shown-if-slow"><Working label="Loading library" /></span>
               ) : (
                 <>
-                  <p>nothing saved yet</p>
-                  {changes.length === 0 && (
-                    <p>
-                      <Link
-                        className="text-action"
-                        state={{ modal: true }}
-                        to={"/add" + location.search}
-                      >
-                        add a url
-                      </Link>{" "}
-                      or{" "}
-                      <Link className="text-action" to="/settings">
-                        save from your phone or browser
-                      </Link>
-                    </p>
+                  <EmptyIcon aria-hidden="true" className="empty-icon" size={32} strokeWidth={1.6} />
+                  {needle ? (
+                    <>
+                      <h2>No results</h2>
+                      {matches.length > 0 && activeTab !== "all" ? (
+                        <Link className="text-action" to={{ search: new URLSearchParams({ q: query }).toString() }}>
+                          Search all saves
+                        </Link>
+                      ) : (
+                        <button className="text-action" onClick={closeSearch} type="button">
+                          Clear search
+                        </button>
+                      )}
+                    </>
+                  ) : videoFilter !== "all" ? (
+                    <>
+                      <h2>No videos in this view</h2>
+                      <Link className="text-action" to="/?tab=videos">Show all videos</Link>
+                    </>
+                  ) : activeTab === "downloaded" ? (
+                    <>
+                      <h2>No downloads yet</h2>
+                      <p>Open an article online or choose Download from its menu.</p>
+                    </>
+                  ) : (
+                    <>
+                      <h2>{activeTab === "all" ? "Nothing saved yet" : activeTab === "videos" ?
+                        "No videos yet" : activeTab === "x" ? "No X posts yet" : "No articles yet"}</h2>
+                      {changes.length === 0 && (
+                        <Link className="button" state={{ modal: true }} to={"/add" + location.search}>
+                          <Plus aria-hidden="true" size={17} /> Add link
+                        </Link>
+                      )}
+                      {activeTab === "all" && (
+                        <Link className="text-action" state={{ from: "/" + location.search }} to="/settings#connect">
+                          Connect a phone or browser
+                        </Link>
+                      )}
+                    </>
                   )}
                 </>
               )}

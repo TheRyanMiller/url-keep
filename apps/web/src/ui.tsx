@@ -1,5 +1,5 @@
 import { ApiError } from "@url-keep/api-client";
-import { ArrowLeft, Info, Plus, RefreshCw, Settings, X } from "lucide-react";
+import { ArrowLeft, Eye, EyeOff, Info, LockKeyhole, RefreshCw, X } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   useEffect,
@@ -15,7 +15,6 @@ import {
 } from "react";
 import { switchHaptic } from "./haptics";
 import { detectStandaloneMode } from "./pwa";
-import { useOffline } from "./session";
 
 export async function copyToClipboard(value: string) {
   if (navigator.clipboard?.writeText) {
@@ -111,43 +110,6 @@ export function BrandLogo() {
     <Link aria-label="url-keep home" className="brand-mark" to="/">
       <img alt="URL Keep" height={100} src="/url-keep-logo.svg" width={444} />
     </Link>
-  );
-}
-
-/** The app's header. A screen's own controls go in `actions`, ahead of the ones every screen has. */
-export function PageHeader({ back, actions }: { back?: boolean; actions?: ReactNode }) {
-  const { online } = useOffline();
-  const { search } = useLocation();
-  return (
-    <header className="page-header">
-      <BrandLogo />
-      <nav className="nav" aria-label="main">
-        {!online && <span className="badge">offline</span>}
-        <StandaloneControls />
-        {back ? (
-          <Link className="nav-back" to="/">
-            <ArrowLeft aria-hidden="true" size={16} /> list
-          </Link>
-        ) : (
-          <>
-            {actions}
-            <Link
-              aria-label="add url"
-              className="icon-button"
-              data-haptic="light"
-              state={{ modal: true }}
-              title="Add URL"
-              to={{ pathname: "/add", search }}
-            >
-              <Plus aria-hidden="true" size={21} strokeWidth={1.75} />
-            </Link>
-            <Link aria-label="settings" className="icon-button" title="Settings" to="/settings">
-              <Settings aria-hidden="true" size={20} strokeWidth={1.75} />
-            </Link>
-          </>
-        )}
-      </nav>
-    </header>
   );
 }
 
@@ -337,7 +299,7 @@ export function useMenu<Container extends HTMLElement>() {
 }
 
 /** Arrow, Home and End keys move between the enabled items of a menu. */
-export function moveMenuFocus(event: ReactKeyboardEvent<HTMLElement>) {
+function moveMenuFocus(event: ReactKeyboardEvent<HTMLElement>) {
   const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
   if (!keys.includes(event.key)) return;
   const items = [
@@ -562,6 +524,7 @@ export function PasswordField({
     <div className="field">
       <label htmlFor={id}>{label}</label>
       <span className="input-affix">
+        <LockKeyhole aria-hidden="true" size={17} />
         <input {...input} id={id} type={visible ? "text" : "password"} />
         <button
           aria-label={visible ? "hide password" : "show password"}
@@ -570,7 +533,7 @@ export function PasswordField({
           onClick={() => setVisible((value) => !value)}
           type="button"
         >
-          {visible ? "hide" : "show"}
+          {visible ? <EyeOff aria-hidden="true" size={18} /> : <Eye aria-hidden="true" size={18} />}
         </button>
       </span>
     </div>

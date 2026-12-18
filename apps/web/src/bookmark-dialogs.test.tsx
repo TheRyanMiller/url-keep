@@ -68,14 +68,14 @@ describe("DeleteConfirmation", () => {
     }));
     const row = { ...saves[0], saves };
     render(<DeleteConfirmation bookmark={row} busy={false} error={null} onCancel={() => {}} onConfirm={onConfirm} />);
-    const select = screen.getByRole("combobox", { name: "remove" });
+    const select = screen.getByRole("combobox", { name: "Remove" });
     expect(screen.getByRole("option", { name: /Post 4 of 7.*latest/ })).toBeVisible();
     expect(select).not.toHaveTextContent("213359677214867885");
     fireEvent.change(select, { target: { value: "save-1" } });
-    fireEvent.click(screen.getByRole("button", { name: "delete" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     expect(onConfirm).toHaveBeenLastCalledWith(["save-1"]);
     fireEvent.change(select, { target: { value: "all" } });
-    fireEvent.click(screen.getByRole("button", { name: "delete" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     expect(onConfirm).toHaveBeenLastCalledWith(["save-4", "save-1"]);
   });
 
@@ -92,25 +92,59 @@ describe("DeleteConfirmation", () => {
       />,
     );
 
-    expect(screen.getByRole("dialog", { name: "delete bookmark?" })).toHaveAttribute("open");
+    expect(screen.getByRole("dialog", { name: "Delete bookmark?" })).toHaveAttribute("open");
     expect(screen.getByText(/An article worth reading/)).toBeVisible();
 
-    fireEvent.click(screen.getByRole("button", { name: "delete" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     expect(onConfirm).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 });
 
 describe("SaveDialog", () => {
+  it("accepts a domain with a path and a custom title", async () => {
+    render(<SaveDialog initialUrl="" initialTitle={null} shared={false} onClose={() => {}} />);
+    const address = screen.getByRole("textbox", { name: "Page address" });
+    fireEvent.change(address, { target: { value: "example.com/path?q=1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add title" }));
+    const title = screen.getByRole("textbox", { name: "Title (optional)" });
+    expect(title).toHaveFocus();
+    fireEvent.change(title, { target: { value: "  Field notes  " } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save" })); });
+    expect(queue).toHaveBeenCalledWith([{ kind: "save", input: {
+      url: "https://example.com/path?q=1", saved_via: "web", title: "Field notes",
+    } }]);
+  });
+
+  it("extracts one pasted link, clears it, and focuses the address after invalid input", () => {
+    render(<SaveDialog initialUrl="" initialTitle={null} shared={false} onClose={() => {}} />);
+    const address = screen.getByRole("textbox");
+    fireEvent.paste(address, { clipboardData: { getData: () => "Read this (https://example.org/story)." } });
+    expect(address).toHaveValue("https://example.org/story");
+    fireEvent.click(screen.getByRole("button", { name: "Clear URL" }));
+    expect(address).toHaveValue("");
+    expect(address).toHaveFocus();
+    const save = screen.getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+    for (const value of ["no address", "ftp://example.org", "https://a:b@example.org", "https://a.org/ https://b.org"]) {
+      fireEvent.change(address, { target: { value } });
+      save.focus();
+      fireEvent.click(save);
+      expect(screen.getByRole("alert")).toBeVisible();
+      expect(address).toHaveFocus();
+      expect(queue).not.toHaveBeenCalled();
+    }
+  });
+
   it("accepts a shared link in airplane mode", async () => {
     vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
     queue.mockResolvedValueOnce(undefined);
     const close = vi.fn();
     render(<SaveDialog initialUrl={bookmark.url} initialTitle="Story" shared onClose={close} />);
     expect(screen.getByRole("textbox")).toBeEnabled();
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "save" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save" })); });
     expect(queue).toHaveBeenCalledWith([{ kind: "save", input: {
       url: bookmark.url, saved_via: "mobile_web", title: "Story",
     } }]);
@@ -127,7 +161,7 @@ describe("SaveDialog", () => {
     const view = render(
       <SaveDialog initialUrl={bookmark.url} initialTitle="Story" shared onClose={close} />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "save" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(queue).toHaveBeenCalledWith([{ kind: "save", input: {
       url: bookmark.url,
       title: "Story",
@@ -144,7 +178,7 @@ describe("SaveDialog", () => {
     const close = vi.fn();
     render(<SaveDialog initialUrl={bookmark.url} initialTitle="Story" shared onClose={close} />);
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "https://example.org/new" } });
-    fireEvent.click(screen.getByRole("button", { name: "save" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t save");
     expect(screen.getByRole("textbox")).toBeEnabled();
     expect(queue).toHaveBeenCalledWith([{ kind: "save", input: {

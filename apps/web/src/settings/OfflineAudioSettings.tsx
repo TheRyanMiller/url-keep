@@ -77,15 +77,16 @@ export function OfflineAudioSettings() {
         about="About offline audio storage"
         checked={settings.enabled}
         description="Requested narration downloads to this device for offline listening and counts toward the storage limit below."
-        label="keep requested audio on this device"
+        label="Save audio offline"
         onChange={(enabled) => void change(() => updateAudioSettings({ enabled }))}
       />
       <div className="setting-row">
         <span className="setting-copy">
-          <label htmlFor={limitId}>storage limit</label>
+          <label htmlFor={limitId}>Storage limit</label>
           <small id={`${limitId}-usage`}>
             {megabytes(usage.bytes)} used · {usage.count} {usage.count === 1 ? "file" : "files"}
           </small>
+          {usage.bytes > 0 && <progress aria-label="Audio storage used" value={usage.bytes} max={settings.byte_limit} />}
         </span>
         <select
           aria-describedby={`${limitId}-usage`}

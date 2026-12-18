@@ -53,18 +53,18 @@ it("warns until the browser has installed the app even when articles have alread
 it("only requests persistent storage on a full download and continues if permission is unavailable", () => {
   expect(persist).not.toHaveBeenCalled();
   persist.mockRejectedValueOnce(new Error("Blocked"));
-  fireEvent.click(screen.getByLabelText("download the entire library"));
+  fireEvent.click(screen.getByLabelText("Download the entire library"));
   expect(persist).toHaveBeenCalledOnce();
   expect(setFull).toHaveBeenCalledWith(true);
 });
 
 it("keeps the recipient and purpose fixed until the one-time code arrives", async () => {
   client.issueCode.mockResolvedValue({ code: "example", expires_at: "2026-11-01T00:00:00Z" });
-  const recipient = screen.getByLabelText("member email");
+  const recipient = screen.getByLabelText("Member email");
   fireEvent.change(recipient, { target: { value: "member@example.test" } });
-  fireEvent.click(screen.getByText("create code"));
+  fireEvent.click(screen.getByText("Create code"));
   expect(recipient).toBeDisabled();
-  expect(screen.getByText("reset password")).toBeDisabled();
+  expect(screen.getByText("Reset password")).toBeDisabled();
   expect(await screen.findByText("example")).toBeVisible();
   fireEvent.change(recipient, { target: { value: "other@example.test" } });
   expect(screen.queryByText("example")).toBeNull();
@@ -79,15 +79,15 @@ it("keeps a newly issued token when revoking a different one and hides it on clo
   });
   client.revokeToken.mockResolvedValue(undefined);
   expect(client.listTokens).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByText("manage tokens"));
-  fireEvent.change(await screen.findByLabelText("token name"), { target: { value: "new" } });
-  fireEvent.click(screen.getByText("create token"));
+  fireEvent.click(screen.getByText("Manage tokens"));
+  fireEvent.change(await screen.findByLabelText("Token name"), { target: { value: "new" } });
+  fireEvent.click(screen.getByText("Create token"));
   expect(await screen.findByText("test value")).toBeVisible();
-  fireEvent.click(screen.getByLabelText("revoke other"));
-  fireEvent.click(screen.getByLabelText("confirm revoke other"));
+  fireEvent.click(screen.getByLabelText("Revoke other"));
+  fireEvent.click(screen.getByLabelText("Confirm revoke other"));
   expect(await screen.findByText("test value")).toBeVisible();
-  expect(screen.queryByLabelText("revoke other")).toBeNull();
+  expect(screen.queryByLabelText("Revoke other")).toBeNull();
   expect(client.revokeToken).toHaveBeenCalledWith("old");
-  fireEvent.click(screen.getByText("close token manager"));
+  fireEvent.click(screen.getByText("Close token manager"));
   expect(screen.queryByText("test value")).toBeNull();
 });

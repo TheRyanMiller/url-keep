@@ -1,9 +1,10 @@
+import { ArrowDownToLine, ArrowUpFromLine, Check, CloudCheck, Copy, QrCode, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { haptic } from "../haptics";
 import { useAuth, useOffline } from "../session";
 import { toast } from "../toast";
-import { Dialog, InfoTip, PasswordField, Segmented, copyToClipboard, formatError } from "../ui";
+import { Dialog, PasswordField, Segmented, copyToClipboard, formatError } from "../ui";
 import { Section, SettingSwitch } from "./controls";
 import { importLibrary } from "./transfer";
 
@@ -32,11 +33,17 @@ export function OfflineReading() {
 
   return (
     <Section title="offline reading">
-      <span>
-        {coverage
+      <div className="download-coverage">
+        <div className="setting-row">
+          <span>{coverage
           ? `${coverage.stored} of ${coverage.total} items on this device`
-          : "checking this device…"}
-      </span>
+          : "Checking this device…"}</span>
+          {coverage && coverage.total > 0 && coverage.stored === coverage.total &&
+            <CloudCheck aria-label="All downloaded" role="img" size={20} />}
+        </div>
+        {coverage && coverage.total > 0 && coverage.stored < coverage.total &&
+          <progress aria-label="Downloaded items" value={coverage.stored} max={coverage.total} />}
+      </div>
       {!installed && (
         <p className="settings-note" role="status">
           {navigator.serviceWorker
@@ -47,7 +54,7 @@ export function OfflineReading() {
       <SettingSwitch
         checked={full}
         description="When off, this device keeps the latest 20 articles and X reads, plus any you open. Turning this on also asks the browser to keep downloads when space runs low. Some images still need a connection."
-        label="download the entire library"
+        label="Download the entire library"
         onChange={(enabled) => {
           setFull(enabled);
           // Only ask on an explicit download. A denial must never block the transfer.
@@ -60,51 +67,57 @@ export function OfflineReading() {
 
 export function Connection() {
   const [showCode, setShowCode] = useState(false);
+  const [copied, setCopied] = useState(false);
   const secure = location.protocol === "https:";
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1800);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  async function copyAddress() {
+    try {
+      await copyToClipboard(location.origin);
+      setCopied(true);
+      haptic("success");
+    } catch {
+      toast.error("Couldn’t copy the server address");
+    }
+  }
+
   return (
     <Section
-      info="Safari and Chrome can send the loaded page, including personalized text, to this server. Its operator can read saved articles."
+      id="connect"
+      info="Enter this address in the iPhone app or Chrome extension and sign in. Safari and Chrome can send the loaded page, including personalized text, to this server. Its operator can read saved articles. On iPhone, choose Share → URL Keep to save a page."
       title="connect a device"
     >
-      <p className="settings-note">
-        For the iPhone app and Chrome extension.
-        <InfoTip label="About connecting a device">
-          Enter this address in the app or extension, then sign in. On iPhone, save with Share → URL
-          Keep. To pin it there, open More → Edit and add it to Favorites.
-        </InfoTip>
-      </p>
       <div className="server-address">
-        <strong>{location.origin}</strong>
-        <button
-          className="button button-secondary button-small"
-          onClick={() => void copyWithToast(location.origin, "address copied")}
-          type="button"
-        >
-          copy
-        </button>
-      </div>
-      {secure ? (
-        <div>
-          <button
-            aria-expanded={showCode}
-            className="text-action"
-            onClick={() => setShowCode((value) => !value)}
-            type="button"
-          >
-            {showCode ? "hide setup QR code" : "show setup QR code"}
-          </button>
-          {showCode ? (
-            <QRCodeSVG
-              className="qr-code"
-              marginSize={4}
-              size={152}
-              title="Server URL"
-              value={location.origin}
-            />
-          ) : null}
+        <div className="setting-copy">
+          <strong>{location.origin}</strong>
+          <small className="settings-note" role="status">
+            {copied ? "Address copied" : secure ? "iPhone app and Chrome extension" : "iPhone sharing needs HTTPS."}
+          </small>
         </div>
-      ) : (
-        <p className="settings-note">iPhone sharing needs an HTTPS address.</p>
+        <div className="address-actions">
+          <button className="icon-button" aria-label="Copy server address" title="Copy server address"
+            onClick={() => void copyAddress()} type="button">
+            {copied ? <Check className="copied" aria-hidden size={19} /> : <Copy aria-hidden size={18} />}
+          </button>
+          {secure && (
+            <button aria-expanded={showCode} aria-label={showCode ? "Hide setup QR code" : "Show setup QR code"}
+              className="icon-button" title="Setup QR code" data-haptic="light"
+              onClick={() => setShowCode(value => !value)} type="button">
+              <QrCode aria-hidden size={20} />
+            </button>
+          )}
+        </div>
+      </div>
+      {showCode && secure && (
+        <div className="qr-setup">
+          <QRCodeSVG className="qr-code" marginSize={4} size={180} title="Server URL" value={location.origin} />
+          <p className="settings-note">Scan with the URL Keep app on your iPhone.</p>
+        </div>
       )}
     </Section>
   );
@@ -152,46 +165,44 @@ export function LibraryTransfer() {
       info="Exports hold your saved text and links, so keep the file private. Images and audio stay on their original servers. Import reads a URL Keep .ndjson export and skips URLs you already have."
       title="library transfer"
     >
-      <div className="inline-actions">
-        <button
-          className="button button-secondary button-small"
-          disabled={busy || !online}
-          onClick={() => download("ndjson")}
-          type="button"
-        >
-          export library
-        </button>
-        <button
-          className="button button-secondary button-small"
-          disabled={busy || !online}
-          onClick={() => download("html")}
-          type="button"
-        >
-          export bookmarks HTML
-        </button>
-        <button
-          className="button button-secondary button-small"
-          disabled={busy || !online}
-          onClick={() => picker.current?.click()}
-          type="button"
-        >
-          {busy ? "importing…" : "import library"}
-        </button>
-        <input
-          accept=".ndjson"
-          aria-label="import a URL Keep .ndjson file"
-          className="visually-hidden"
-          disabled={busy || !online}
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            event.target.value = "";
-            if (file) void importFile(file);
-          }}
-          ref={picker}
-          tabIndex={-1}
-          type="file"
-        />
-      </div>
+      <button
+        className="setting-action"
+        disabled={busy || !online}
+        onClick={() => download("ndjson")}
+        type="button"
+      >
+        <ArrowDownToLine aria-hidden /> Export library <span className="format-label">NDJSON</span>
+      </button>
+      <button
+        className="setting-action"
+        disabled={busy || !online}
+        onClick={() => download("html")}
+        type="button"
+      >
+        <ArrowDownToLine aria-hidden /> Export bookmarks <span className="format-label">HTML</span>
+      </button>
+      <button
+        className="setting-action"
+        disabled={busy || !online}
+        onClick={() => picker.current?.click()}
+        type="button"
+      >
+        <ArrowUpFromLine aria-hidden /> {busy ? "Importing…" : "Import library"} <span className="format-label">NDJSON</span>
+      </button>
+      <input
+        accept=".ndjson"
+        aria-label="import a URL Keep .ndjson file"
+        className="visually-hidden"
+        disabled={busy || !online}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) void importFile(file);
+        }}
+        ref={picker}
+        tabIndex={-1}
+        type="file"
+      />
       <p className="settings-note" role="status">
         {message}
       </p>
@@ -200,8 +211,8 @@ export function LibraryTransfer() {
 }
 
 const CODE_KINDS = [
-  { value: "invite", label: "invite member" },
-  { value: "recover", label: "reset password" },
+  { value: "invite", label: "Invite member" },
+  { value: "recover", label: "Reset password" },
 ] as const;
 
 /** The owner hands out one-time codes: to invite a member, or to reset a password. */
@@ -257,9 +268,9 @@ export function ManageAccess() {
           options={CODE_KINDS}
           value={kind}
         />
-        <div className="settings-form-row">
+        <div className="settings-form-row access-code">
           <label className="field">
-            <span>member email</span>
+            <span>Member email</span>
             <input
               autoCapitalize="none"
               autoComplete="off"
@@ -275,7 +286,7 @@ export function ManageAccess() {
             />
           </label>
           <button className="button button-secondary" disabled={!online || busy} type="submit">
-            create code
+            Create code
           </button>
         </div>
       </form>
@@ -294,10 +305,10 @@ export function ManageAccess() {
               onClick={() => void copyWithToast(issued.code, "code copied")}
               type="button"
             >
-              copy code
+              Copy code
             </button>
             <button className="button button-secondary button-small" onClick={reset} type="button">
-              done
+              Done
             </button>
           </div>
         </div>
@@ -329,7 +340,7 @@ function DeleteAccountDialog({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <Dialog busy={busy} onClose={onClose} placement="top" title="delete account?">
+    <Dialog busy={busy} onClose={onClose} placement="top" title="Delete account?">
       <form className="stack" onSubmit={onSubmit}>
         <p>
           This permanently deletes your account, saved articles, shared links and recordings. It can’t
@@ -338,7 +349,7 @@ function DeleteAccountDialog({ onClose }: { onClose: () => void }) {
         <PasswordField
           autoComplete="current-password"
           data-autofocus
-          label="confirm your password"
+          label="Confirm your password"
           onChange={(event) => setPassword(event.target.value)}
           required
           value={password}
@@ -350,14 +361,14 @@ function DeleteAccountDialog({ onClose }: { onClose: () => void }) {
         ) : null}
         <div className="dialog-actions">
           <button className="button button-secondary" disabled={busy} onClick={onClose} type="button">
-            cancel
+            Cancel
           </button>
           <button
             className="button button-danger"
             disabled={!online || busy || !password}
             type="submit"
           >
-            {busy ? "deleting…" : "delete my account"}
+            {busy ? "deleting…" : "Delete my account"}
           </button>
         </div>
       </form>
@@ -371,19 +382,17 @@ export function DeleteAccount() {
   return (
     <Section
       info="Permanently removes your account, saved articles, shared links and recordings from this server."
-      title="delete account"
+      title="Delete account"
     >
-      <div>
-        <button
-          className="button button-secondary button-small"
-          data-haptic="warning"
-          disabled={!online}
-          onClick={() => setConfirming(true)}
-          type="button"
-        >
-          delete my account…
-        </button>
-      </div>
+      <button
+        className="setting-action destructive"
+        data-haptic="warning"
+        disabled={!online}
+        onClick={() => setConfirming(true)}
+        type="button"
+      >
+        <Trash2 aria-hidden /> Delete my account…
+      </button>
       {confirming ? <DeleteAccountDialog onClose={() => setConfirming(false)} /> : null}
     </Section>
   );

@@ -1,6 +1,6 @@
 import { ApiError } from "@url-keep/api-client";
 import { emailSchema, PASSWORD_MIN_LENGTH } from "@url-keep/shared";
-import { Copy } from "lucide-react";
+import { ArrowLeft, Copy, KeyRound, Mail } from "lucide-react";
 import {
   Navigate,
   Route,
@@ -177,14 +177,14 @@ function LoginPage() {
   };
 
   return (
-    <div className="page login-page">
+    <main className="page login-page">
       <header className="page-header">
         <BrandLogo />
         <StandaloneControls />
       </header>
       <form className="stack" onSubmit={onSubmit}>
         <h1 className="page-title">
-          {setup ? "create owner account" : usingCode ? "use a code" : "sign in"}
+          {setup ? "Create owner account" : usingCode ? "Set a password" : "Sign in"}
         </h1>
         {setup && (
           <p className="muted">
@@ -201,7 +201,7 @@ function LoginPage() {
               </p>
             )}
             <label className="field">
-              <span>{setup ? "setup code" : "one-time code"}</span>
+              <span>{setup ? "Setup code" : "One-time code"}</span>
               <input
                 autoCapitalize="none"
                 autoComplete="one-time-code"
@@ -218,29 +218,33 @@ function LoginPage() {
           </>
         )}
         <label className="field">
-          <span>email</span>
-          <input
-            autoCapitalize="none"
-            autoComplete="email"
-            autoCorrect="off"
-            maxLength={254}
-            name="email"
-            onChange={(event) => setEmail(event.target.value)}
-            required
-            spellCheck={false}
-            type="email"
-            value={email}
-          />
+          <span>Email</span>
+          <span className="input-affix">
+            <Mail aria-hidden="true" size={17} />
+            <input
+              autoCapitalize="none"
+              autoComplete="email"
+              autoCorrect="off"
+              maxLength={254}
+              name="email"
+              placeholder="you@example.com"
+              onChange={(event) => setEmail(event.target.value)}
+              required
+              spellCheck={false}
+              type="email"
+              value={email}
+            />
+          </span>
         </label>
         <PasswordField
           autoComplete={usingCode ? "new-password" : "current-password"}
           key={usingCode ? "new" : "current"}
-          label={usingCode ? "new password" : "password"}
+          label={usingCode ? "New password" : "Password"}
           minLength={usingCode ? PASSWORD_MIN_LENGTH : 1}
           maxLength={512}
           name="password"
           onChange={(event) => setPassword(event.target.value)}
-          placeholder={usingCode ? `at least ${PASSWORD_MIN_LENGTH} characters` : undefined}
+          placeholder={usingCode ? `At least ${PASSWORD_MIN_LENGTH} characters` : undefined}
           required
           value={password}
         />
@@ -250,18 +254,19 @@ function LoginPage() {
           </p>
         ) : null}
         <button className="button button-block" data-haptic="light" disabled={busy} type="submit">
+          {busy && <span aria-hidden="true" className="spinner" />}
           {busy
-            ? "signing in…"
+            ? "Signing in…"
             : setup
-              ? "create account"
+              ? "Create account"
               : usingCode
-                ? "set password and sign in"
-                : "sign in"}
+                ? "Set password and sign in"
+                : "Sign in"}
         </button>
         {!setup && (
           <button
             type="button"
-            className="text-action"
+            className="login-alternative"
             disabled={busy}
             onClick={() => {
               setUsingCode(!usingCode);
@@ -270,11 +275,12 @@ function LoginPage() {
               setError(null);
             }}
           >
-            {usingCode ? "back to sign in" : "use an invitation or recovery code"}
+            {usingCode ? <ArrowLeft aria-hidden size={16} /> : <KeyRound aria-hidden size={16} />}
+            {usingCode ? "Back to sign in" : "Use an invitation or recovery code"}
           </button>
         )}
       </form>
-    </div>
+    </main>
   );
 }
 

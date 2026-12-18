@@ -1,12 +1,13 @@
+import { CircleAlert, CircleCheck } from "lucide-react";
 import { useEffect, useState } from "react";
 import { haptic } from "./haptics";
 
-type Message = { id: number; text: string; duration: number };
+type Message = { id: number; text: string; tone: "success" | "error"; duration: number };
 let nextId = 0;
 
-function show(text: string, tone: "success" | "error") {
+function show(text: string, tone: Message["tone"]) {
   haptic(tone);
-  const detail = { id: nextId++, text, duration: tone === "error" ? 4800 : 2600 };
+  const detail = { id: nextId++, text, tone, duration: tone === "error" ? 4800 : 2600 };
   window.dispatchEvent(new CustomEvent<Message>("url-keep:toast", { detail }));
 }
 
@@ -42,7 +43,8 @@ export function Toaster() {
   return (
     <div className="toast-region" role="status">
       {message && (
-        <div className="toast" data-leaving={leaving || undefined} key={message.id}>
+        <div className="toast" data-tone={message.tone} data-leaving={leaving || undefined} key={message.id}>
+          {message.tone === "error" ? <CircleAlert aria-hidden size={18} /> : <CircleCheck aria-hidden size={18} />}
           {message.text}
         </div>
       )}

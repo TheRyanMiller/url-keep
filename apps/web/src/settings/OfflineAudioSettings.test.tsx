@@ -42,11 +42,11 @@ describe("offline audio settings", () => {
       "Requested narration downloads to this device for offline listening and counts toward the storage limit below.";
 
     const toggle = await screen.findByRole("switch", {
-      name: "keep requested audio on this device",
+      name: "Save audio offline",
     });
     expect(toggle).toBeChecked();
     expect(toggle).toHaveAccessibleDescription(explanation);
-    expect(screen.getByRole("combobox", { name: "storage limit" })).toHaveAccessibleDescription(
+    expect(screen.getByRole("combobox", { name: "Storage limit" })).toHaveAccessibleDescription(
       "0 MB used · 0 files",
     );
 

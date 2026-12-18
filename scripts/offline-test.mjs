@@ -105,7 +105,7 @@ async function test(engine) {
     await page.locator('input[name="email"]').fill(email);
     await page.locator('input[name="password"]').fill(password);
     startTime = performance.now();
-    await button("sign in").click();
+    await button("Sign in").click();
     await story("Story 1").waitFor();
     record("sign_in_to_list_ms");
     await page.evaluate(async () => {
@@ -194,24 +194,31 @@ async function test(engine) {
     record("offline_list_ms");
     // Search beyond the recently opened rows while the server is unreachable.
     await button("open search").click();
+    const search = page.getByRole("textbox", { name: "search" });
     startTime = performance.now();
-    await page.getByRole("textbox", { name: "search" }).fill("Story " + count);
+    await search.fill("Story " + count);
     await story("Story " + count).waitFor();
     record("offline_search_ms");
+    // A new keystroke can arrive before the previous URL change has rendered.
+    await search.pressSequentially(" unmatched");
+    const typed = "Story " + count + " unmatched";
+    assert.equal(await search.inputValue(), typed);
+    await page.waitForURL(url => url.searchParams.get("q") === typed);
+    await page.getByRole("heading", { name: "No results" }).waitFor();
     await button("clear search").click();
     await button("Download queued for Story 26").waitFor();
     await button("Download Story 25 when online").click();
     await button("Download queued for Story 25").waitFor();
-    await menu("From elsewhere", "edit title");
-    await page.getByRole("textbox", { name: "title" }).fill("Renamed offline");
-    await button("save").click();
+    await menu("From elsewhere", "Edit title");
+    await page.getByRole("textbox", { name: "Title" }).fill("Renamed offline");
+    await button("Save").click();
     await story("Renamed offline").waitFor();
-    await menu("Story 2", "delete");
-    await button("delete").click();
+    await menu("Story 2", "Delete");
+    await button("Delete").click();
     await story("Story 2").waitFor({ state: "hidden" });
-    await page.getByRole("link", { name: "add url" }).click();
-    await page.getByRole("textbox", { name: "page address" }).fill(link);
-    await button("save").click();
+    await page.getByRole("link", { name: "Add link" }).click();
+    await page.getByRole("textbox", { name: "Page address" }).fill(link);
+    await button("Save").click();
     await page.locator("dialog").waitFor({ state: "hidden" });
     await page.reload({ waitUntil: "commit" });
     await story("Renamed offline").waitFor();
@@ -227,16 +234,16 @@ async function test(engine) {
     if (engine === chromium) await page.context().setOffline(false);
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     if (expire) {
-      await button("sign in").waitFor();
+      await button("Sign in").waitFor();
       await page.reload();
       await page.locator('input[name="email"]').fill(email);
       await page.locator('input[name="password"]').fill(password);
-      await button("sign in").click();
+      await button("Sign in").click();
       await story("Story 3").waitFor();
     }
     await page.locator(".waiting-changes").waitFor({ state: "hidden" });
     if (!expire) {
-      await page.getByRole("link", { name: /^downloaded,/ }).click();
+      await page.getByRole("link", { name: /^Downloaded \d/ }).click();
       await story("Story 25").waitFor();
       await story("Story 26").waitFor();
       assert.equal(manifests, 0);
@@ -263,7 +270,7 @@ async function test(engine) {
       await page.getByText("Storage full.").waitFor();
       await page.getByRole("link", { name: "Back to reading list" }).click();
       await button("options for Story 27").click();
-      await page.getByRole("menuitem", { name: "download", exact: true }).waitFor();
+      await page.getByRole("menuitem", { name: "Download", exact: true }).waitFor();
       assert.equal(attempts, 1);
     }
     assert.equal(db.prepare("SELECT title FROM bookmarks WHERE id=?").get(id(1)).title, "Renamed offline");
