@@ -227,14 +227,18 @@ final class Library {
                 let dated = snapshot?.format == nil && snapshot?.entries.contains {
                     $0.narration != nil && $0.narration?.duration_ms == nil
                 } == true
-                let next = try await api.sync(after: dated ? nil : snapshot) { [self] first in
-                    // Only a new login needs an early page. Keep a complete library intact on refresh.
-                    guard snapshot == nil, !closed else { return }
-                    try await files.install(first)
+                let next = try await api.sync(after: dated ? nil : snapshot) { [self] progress in
+                    // A prefix may only extend another prefix of the same revision.
+                    guard !closed, before == shareChanges, let page = progress.firstPage,
+                          snapshot == nil || snapshot?.firstPage?.revision == page.revision else { return }
+                    let first = snapshot == nil
+                    try await files.install(progress)
                     guard !closed else { return }
-                    snapshot = first
-                    syncProblem = nil
-                    download(retry: false)
+                    snapshot = progress
+                    if first {
+                        syncProblem = nil
+                        download(retry: false)
+                    }
                 }
                 guard !closed else { return }
                 if var next {

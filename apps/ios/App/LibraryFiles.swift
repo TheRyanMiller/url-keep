@@ -281,6 +281,8 @@ actor LibraryFiles {
     func install(_ snapshot: LibrarySnapshot) throws {
         try saveIndex(snapshot)
         allow(snapshot)
+        // An incomplete first sync cannot tell us which older copies are obsolete.
+        guard snapshot.firstPage == nil else { return }
         let files = try contents()
         try pruneThreads(files)
         if let requests = files["request"] {

@@ -86,6 +86,7 @@ struct Entry: Codable, Identifiable {
 }
 
 struct LibrarySnapshot: Codable {
+    // A verified prefix and the cursor for the next missing page on first login.
     struct FirstPage: Codable {
         let revision: Int
         let cursor: String
@@ -155,7 +156,7 @@ struct LibraryAPI {
 
     // A cursor belongs to one pass. Never install a mixture of different revisions.
     func sync(after previous: LibrarySnapshot?,
-              showFirstPage: ((LibrarySnapshot) async throws -> Void)? = nil) async throws -> LibrarySnapshot? {
+              saveProgress: ((LibrarySnapshot) async throws -> Void)? = nil) async throws -> LibrarySnapshot? {
         let info = try await client.discover()
         guard info.id == session.instance.id, info.epoch == session.instance.epoch,
               !info.setup_required else { throw KeepError.signIn }
@@ -171,44 +172,79 @@ struct LibraryAPI {
         for _ in 0..<3 {
             let resume = previous?.firstPage?.revision == start && previous?.capabilities == info.capabilities
                 ? previous : nil
-            let entries = try await manifest(at: start, resuming: resume, capabilities: info.capabilities,
-                                             showFirstPage: previous == nil ? showFirstPage : nil)
-            let end = try await revision().revision
-            if start == end {
-                return LibrarySnapshot(revision: end, entries: entries, capabilities: info.capabilities)
+            switch try await manifest(at: start, resuming: resume, capabilities: info.capabilities,
+                                      saveProgress: previous == nil || resume != nil ? saveProgress : nil) {
+            case .complete(let entries):
+                return LibrarySnapshot(revision: start, entries: entries, capabilities: info.capabilities)
+            case .changed(let current):
+                start = current
             }
-            start = end
         }
         throw KeepError.changed
     }
 
+    private enum ManifestRead {
+        case complete([Entry])
+        case changed(Int)
+    }
+
     private func manifest(at revision: Int, resuming: LibrarySnapshot?, capabilities: Instance.Capabilities,
-                          showFirstPage: ((LibrarySnapshot) async throws -> Void)?) async throws -> [Entry] {
+                          saveProgress: ((LibrarySnapshot) async throws -> Void)?) async throws -> ManifestRead {
         struct Page: Decodable { let items: [Entry]; let next_cursor: String?; let revision: Int? }
         var entries = resuming?.entries ?? []
         var ids = Set(entries.map(\.id))
         var cursors = Set<String>()
         var cursor = resuming?.firstPage?.cursor
         var batch = cursor != nil
+        var stamped = true
+        var saved = entries.count
+        var lastSave = ContinuousClock.now
+        func prefix(_ cursor: String) -> LibrarySnapshot {
+            .init(revision: nil, entries: entries, capabilities: capabilities,
+                  firstPage: .init(revision: revision, cursor: cursor))
+        }
         while true {
             var query = cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? []
             if batch { query.append(URLQueryItem(name: "batch", value: "1")) }
-            let data = try await client.request("sync/manifest", token: session.token, query: query)
+            let data: Data
+            do {
+                data = try await client.request("sync/manifest", token: session.token, query: query)
+            } catch {
+                // Save the last good cursor on a drop, including pages received since a relaunch.
+                if stamped, entries.count > saved, let cursor, let saveProgress,
+                   error is URLError || (error as? KeepError) == .server || (error as? KeepError) == .limited {
+                    try await saveProgress(prefix(cursor))
+                }
+                throw error
+            }
             let page = try JSONDecoder().decode(Page.self, from: data)
+            if let current = page.revision, current != revision { return .changed(current) }
+            if page.revision == nil { stamped = false }
             guard page.items.count <= (batch ? 500 : 100) else { throw KeepError.incompatible }
             for entry in page.items {
                 guard valid(entry) else { throw KeepError.incompatible }
                 if ids.insert(entry.id).inserted { entries.append(entry) }
             }
-            guard let next = page.next_cursor else { return entries }
+            guard let next = page.next_cursor else {
+                // Current servers check each page against its revision. Only legacy pages
+                // need another round trip before we can keep the completed library.
+                if !stamped {
+                    let end = try await self.revision().revision
+                    if end != revision { return .changed(end) }
+                }
+                return .complete(entries)
+            }
             guard !next.isEmpty, !page.items.isEmpty, cursors.count < 250,
                   cursor != next, cursors.insert(next).inserted else {
                 throw KeepError.incompatible
             }
             batch = page.revision != nil
-            if cursor == nil, page.revision == revision, let showFirstPage {
-                let first = LibrarySnapshot.FirstPage(revision: revision, cursor: next)
-                try await showFirstPage(.init(revision: nil, entries: entries, capabilities: capabilities, firstPage: first))
+            // On a slow first import, double the checkpoint size to bound disk writes.
+            if stamped, let saveProgress,
+               cursor == nil || (entries.count >= saved * 2 && ContinuousClock.now - lastSave >= .seconds(2)) {
+                try await saveProgress(prefix(next))
+                saved = entries.count
+                lastSave = .now
             }
             cursor = next
         }

@@ -233,6 +233,19 @@ final class LibraryTests: XCTestCase {
         XCTAssertNil(requests[0].value(forHTTPHeaderField: "Authorization"))
     }
 
+    func testChangedManifestStampRestartsImmediatelyWithoutMixingRowsOrRecheckingAStablePass() async throws {
+        let page = #"{"revision":1,"items":[\#(try json(entry))],"next_cursor":"next"}"#
+        let changed = #"{"revision":2,"items":[],"next_cursor":null}"#
+        var requests = [URLRequest]()
+        let client = api([try json(info), #"{"revision":1}"#, page, changed, changed]) { requests.append($0) }
+        let result = try await client.sync(after: nil)
+        XCTAssertEqual(result?.revision, 2)
+        XCTAssertEqual(result?.entries.count, 0)
+        XCTAssertEqual(requests.map { $0.url?.lastPathComponent }, ["instance", "revision", "manifest", "manifest", "manifest"])
+        XCTAssertEqual(requests[3].url?.query, "cursor=next&batch=1")
+        XCTAssertNil(requests[4].url?.query)
+    }
+
     func testRepeatedCursorIsRejected() async throws {
         let page = try #"{"items":[\#(json(entry))],"next_cursor":"again"}"#
         let api = api([try json(info), #"{"revision":1}"#, page, page])
@@ -1749,18 +1762,34 @@ final class LibraryTests: XCTestCase {
         _ = try await library.body(article)
         let other = try json(entry).replacingOccurrences(of: id, with: UUID().uuidString)
             .replacingOccurrences(of: article, with: UUID().uuidString)
-        let second = #"{"revision":3,"items":[\#(other)],"next_cursor":null}"#
+        let second = #"{"revision":3,"items":[\#(other)],"next_cursor":"third-page"}"#
         var queries = [String?]()
-        let restored = api([server, rev, second, rev]) { if $0.url?.lastPathComponent == "manifest" { queries.append($0.url?.query) } }
+        let restored = api([server, rev, second, "down"]) {
+            if $0.url?.lastPathComponent == "manifest" { queries.append($0.url?.query) }
+        }
         let phone = Library(account, client: restored.client, root: root)
         await phone.refresh()
-        await phone.downloads?.value
-        XCTAssertEqual(queries, ["cursor=next-page&batch=1"])
+        XCTAssertEqual(queries, ["cursor=next-page&batch=1", "cursor=third-page&batch=1"])
         XCTAssertEqual(phone.entries.count, 2)
         XCTAssertEqual(phone.articles, [article])
-        XCTAssertEqual(phone.snapshot?.revision, 3)
-        XCTAssertNil(phone.snapshot?.firstPage)
-        try await phone.close()
+        XCTAssertNil(phone.snapshot?.revision)
+        XCTAssertEqual(phone.snapshot?.firstPage?.cursor, "third-page")
+
+        // After two interruptions and two relaunches, only the last page is missing.
+        let last = #"{"revision":3,"items":[],"next_cursor":null}"#
+        queries = []
+        let resumed = api([server, rev, last]) {
+            if $0.url?.lastPathComponent == "manifest" { queries.append($0.url?.query) }
+        }
+        let ready = Library(account, client: resumed.client, root: root)
+        await ready.refresh()
+        await ready.downloads?.value
+        XCTAssertEqual(queries, ["cursor=third-page&batch=1"])
+        XCTAssertEqual(ready.entries.count, 2)
+        XCTAssertEqual(ready.articles, [article])
+        XCTAssertEqual(ready.snapshot?.revision, 3)
+        XCTAssertNil(ready.snapshot?.firstPage)
+        try await ready.close()
     }
 
     @MainActor
