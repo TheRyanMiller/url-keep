@@ -11,8 +11,8 @@ const bars = () => [...document.querySelectorAll("meta")].map((bar) => bar.conte
 beforeEach(() => {
   localStorage.clear();
   document.head.innerHTML =
-    '<meta name="theme-color" media="(prefers-color-scheme: light)" content="#fafaf9" />' +
-    '<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#24262b" />';
+    '<meta name="theme-color" media="(prefers-color-scheme: light)" content="#fcfcfb" />' +
+    '<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0e0f11" />';
 });
 
 afterEach(() => {
@@ -30,7 +30,7 @@ it("starts in the classic style with light bars when nothing is saved", () => {
     typeface: "mono",
     palette: "graphite",
   });
-  expect(bars()).toEqual(["#fafaf9", "#fafaf9"]);
+  expect(bars()).toEqual(["#fcfcfb", "#fcfcfb"]);
 });
 
 it("gives a saved style its own typeface, as the app will, and leaves the palette alone", () => {
@@ -43,7 +43,7 @@ it("gives a saved style its own typeface, as the app will, and leaves the palett
     typeface: "serif",
     palette: "graphite",
   });
-  expect(bars()).toEqual(["#24262b", "#24262b"]);
+  expect(bars()).toEqual(["#0e0f11", "#0e0f11"]);
 });
 
 it("paints both browser bars with the selected palette in either mode before React starts", () => {
