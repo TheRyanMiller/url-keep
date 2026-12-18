@@ -1,7 +1,9 @@
-import { UrlKeepClient } from "@url-keep/api-client";
+import { ApiError, UrlKeepClient } from "@url-keep/api-client";
 import { instanceSchema, userSchema, type Instance, type User } from "@url-keep/shared";
+import { RefreshCw, ServerOff, WifiOff } from "lucide-react";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { activeScope, bindPrivateStorage, clearDetachedStorage, storageScope } from "./offline/db";
+import { Unavailable } from "./ui";
 
 const sessionKey = "url-keep:reader";
 type Identity = { instance: Instance; user: User | null };
@@ -38,7 +40,7 @@ const browser = (signal?: AbortSignal, userId?: string, onUnauthorized?: () => v
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<Session | null>(null);
-  const [error, setError] = useState("");
+  const [failure, setFailure] = useState<"connection" | ApiError>();
   function activate(identity: Identity, reason?: "restored" | "expired") {
     const { instance, user } = identity;
     const previous = cached();
@@ -84,6 +86,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return controller;
   }
   useEffect(() => {
+    if (failure) {
+      if (failure !== "connection") return;
+      const retry = () => setFailure(undefined);
+      window.addEventListener("online", retry);
+      return () => window.removeEventListener("online", retry);
+    }
     const saved = cached();
     if (saved && (saved.user || !navigator.onLine)) {
       const controller = activate(saved, "restored");
@@ -94,11 +102,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .then((instance) => {
         if (!controller.signal.aborted) activate({ instance, user: null });
       })
-      .catch((error) => {
-        if (!controller.signal.aborted) setError(error.message || "Server unavailable");
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setFailure(error instanceof ApiError && error.code === "incompatible" ? error : "connection");
       });
     return () => controller.abort();
-  }, []);
+  }, [failure]);
   useEffect(() => {
     if (!state) return;
     function changed(e: StorageEvent) {
@@ -113,16 +122,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   if (!state)
     return (
-      <main className="page app-status" role="status">
-        {error ? (
-          <>
-            <p>{error}</p>
-            <button className="text-action" onClick={() => location.reload()} type="button">
-              retry
+      <main className="page app-status">
+        {failure ? (
+          <Unavailable
+            icon={failure === "connection" ? WifiOff : ServerOff}
+            title={failure === "connection" ? "Can’t reach URL Keep" : "Incompatible server"}
+          >
+            {failure !== "connection" && <p>{failure.message}</p>}
+            <button className="button button-secondary" onClick={() => setFailure(undefined)} type="button">
+              <RefreshCw aria-hidden="true" size={16} /> Try again
             </button>
-          </>
+          </Unavailable>
         ) : (
-          <p className="shown-if-slow">opening library…</p>
+          <p className="shown-if-slow" role="status">Opening library…</p>
         )}
       </main>
     );

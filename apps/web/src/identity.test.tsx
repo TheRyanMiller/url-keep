@@ -49,6 +49,30 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it.each(["reconnect", "retry"])("recovers from a failed first connection on %s", async action => {
+  localStorage.removeItem(sessionKey);
+  const network = vi.fn().mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    .mockResolvedValueOnce(Response.json(instance));
+  vi.stubGlobal("fetch", network);
+  open();
+  await screen.findByRole("heading", { name: "Can’t reach URL Keep" });
+  expect(screen.queryByText("Failed to fetch")).toBeNull();
+  if (action === "reconnect") fireEvent(window, new Event("online"));
+  else fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText("signed out");
+  expect(network).toHaveBeenCalledTimes(2);
+});
+
+it("distinguishes an incompatible server from a connection problem", async () => {
+  localStorage.removeItem(sessionKey);
+  const network = vi.fn(async () => Response.json({ ...instance, protocol: 99 }));
+  vi.stubGlobal("fetch", network);
+  open();
+  await screen.findByRole("heading", { name: "Incompatible server" });
+  fireEvent(window, new Event("online"));
+  expect(network).toHaveBeenCalledTimes(1);
+});
+
 it("opens a cached library before either verification request returns and waits to sync", async () => {
   let release!: () => void;
   const blocked = new Promise<void>(resolve => { release = resolve; });

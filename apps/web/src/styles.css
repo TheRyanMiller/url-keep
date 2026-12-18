@@ -1016,6 +1016,8 @@ textarea:focus-visible {
   text-align: center;
 }
 
+.app-status > .empty { padding-block: 0; }
+
 /* ── Toasts and notices ─────────────────────────────────────────────────── */
 
 .toast-region {
