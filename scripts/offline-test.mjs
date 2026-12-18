@@ -130,6 +130,28 @@ async function test(engine) {
     await story("From elsewhere").waitFor();
     assert.equal(manifests, 0);
 
+    // Changing density must keep the same row under the toolbar, even past the first page.
+    if (count === 125 && !expire) {
+      await story("Story 80").scrollIntoViewIfNeeded();
+      await story("Story 95").evaluate(el => el.scrollIntoView({ block: "center" }));
+      const anchor = await page.evaluate(() => {
+        const top = document.querySelector(".library-header").getBoundingClientRect().bottom;
+        const row = [...document.querySelectorAll(".bookmark-row")].find(el => el.getBoundingClientRect().top >= top - 1);
+        return { id: row.dataset.bookmark, y: row.getBoundingClientRect().top };
+      });
+      // Moving keyboard focus into the sticky toolbar must leave the list in place.
+      const settings = page.getByRole("link", { name: "settings", exact: true });
+      const before = await page.evaluate(() => scrollY);
+      await settings.focus();
+      assert.equal(await page.evaluate(() => scrollY), before);
+      await settings.press("Enter");
+      await page.getByRole("switch", { name: "Compact list" }).click();
+      await page.getByRole("link", { name: "Back to library" }).click();
+      const restored = page.locator(`.bookmark-row.compact[data-bookmark="${anchor.id}"]`);
+      await restored.waitFor();
+      assert.ok(Math.abs((await restored.boundingBox()).y - anchor.y) < 3, "Lost the first visible save");
+    }
+
     // The list and text must appear even if the radio is up and verification never answers.
     await stop();
     const blocked = Promise.withResolvers();
@@ -185,6 +207,11 @@ async function test(engine) {
       const progress = scrollY / (document.documentElement.scrollHeight - innerHeight);
       return progress > 0.4 && progress < 0.6;
     });
+    const passage = await page.evaluate(() => scrollY);
+    await button("Reading preferences").press("Enter");
+    await button("Medium text size").focus();
+    await page.keyboard.press("Escape");
+    assert.equal(await page.evaluate(() => scrollY), passage, "Reader controls moved the page");
     await page.goto(origin + "/settings");
     await story("offline reading").waitFor();
     await story("20 of " + count + " items on this device").waitFor();
@@ -200,6 +227,14 @@ async function test(engine) {
     await button("unread").click();
     await story("From elsewhere").waitFor({ state: "hidden" });
     await story("Story 2").waitFor();
+    await button("options for Story 2").press("ArrowDown");
+    await page.getByRole("menuitem", { name: "Mark read", exact: true }).press("Enter");
+    await story("Story 2").waitFor({ state: "hidden" });
+    assert.ok(await button("options for Story 3").evaluate(el => el === document.activeElement));
+    await button("read").click();
+    await menu("Story 2", "Mark unread");
+    await story("Story 2").waitFor({ state: "hidden" });
+    assert.ok(await button("read").evaluate(el => el === document.activeElement));
     await page.getByRole("link", { name: /^All \d/ }).click();
     // Search beyond the recently opened rows while the server is unreachable.
     await button("open search").click();

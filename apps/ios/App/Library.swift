@@ -1199,6 +1199,13 @@ final class Library {
         Task { try? await files.savePlaces(places) }
     }
 
+    /// A checkmark in the library refers to this edition, just like a saved reading place.
+    func setRead(_ read: Bool, articleID: String) {
+        guard !closed, entries.contains(where: { $0.readable?.id == articleID && !$0.preview }) else { return }
+        places[articleID] = read ? .finished : nil
+        Task { try? await files.savePlaces(places) }
+    }
+
     // Only a confirmed tap can submit text. Remember an accepted job by
     // article version so it can finish after the reader closes or the app quits.
     func prepare(_ entry: Entry, retry: Bool) async throws -> NarrationJob.Item {

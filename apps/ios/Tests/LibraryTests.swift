@@ -5,6 +5,16 @@ import SwiftUI
 import XCTest
 
 final class LibraryTests: XCTestCase {
+    func testPlaybackTimeUsesTheSameClockForArticlesAndVideo() {
+        XCTAssertEqual(TimeInterval.infinity.playbackTime, "0:00")
+        XCTAssertEqual(TimeInterval.nan.spokenTime, TimeInterval.zero.spokenTime)
+        XCTAssertEqual(TimeInterval(-0.2).playbackTime, "0:00")
+        XCTAssertEqual(TimeInterval(3599.9).playbackTime, "59:59")
+        XCTAssertEqual(TimeInterval(3600).playbackTime, "1:00:00")
+        let video = WatchPoint(bookmark_id: "clip", position: 12, duration: 3735)
+        XCTAssertEqual(video.remaining, "1:02:03 left")
+    }
+
     func testPaletteColorsKeepTextLegibleInBothModes() {
         func luminance(_ color: Color) -> Double {
             let value = color.resolve(in: EnvironmentValues())
@@ -1207,6 +1217,37 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(ReadingPlace(block: 1, count: 1, atEnd: false).fraction, 0)
         XCTAssertLessThan(ReadingPlace(block: 1000, count: 1000, atEnd: false).fraction, 1)
         XCTAssertEqual(ReadingPlace(block: -1, count: 2, atEnd: true).fraction, 1)
+    }
+
+    func testContentsUsesDistinctBlockIDsForRepeatedHeadings() throws {
+        let html = "<p>Intro</p><h2>On <em>water</em></h2><p>Text</p><h3>Depth</h3><h2>On water</h2>"
+        let blocks = try ArticleText.parse(Data(html.utf8), base: origin)
+        let sections = ArticleSection.contents(blocks)
+        XCTAssertEqual(sections.map(\.title), ["On water", "Depth", "On water"])
+        XCTAssertEqual(sections.map(\.level), [2, 3, 2])
+        XCTAssertEqual(sections.map(\.number), [1, 2, 3])
+        XCTAssertEqual(sections.map(\.id), [1, 3, 4])
+    }
+
+    @MainActor func testMarkingReadChangesOnlyTheSavedEdition() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let account = session
+        let files = LibraryFiles(session: account, root: root)
+        _ = try await files.open()
+        try await files.install(.init(revision: 1, entries: [entry], capabilities: info.capabilities))
+        let offline = KeepClient(origin: origin) { _ in throw URLError(.notConnectedToInternet) }
+        let library = Library(account, client: offline, root: root, outbox: nil)
+        await library.refresh()
+        library.remember(ReadingPlace(block: 3, count: 12, atEnd: false), articleID: article)
+        library.setRead(true, articleID: "replaced")
+        XCTAssertNil(library.places["replaced"])
+        XCTAssertEqual(library.places[article]?.fraction, 0.25)
+        library.setRead(true, articleID: article)
+        XCTAssertEqual(library.places[article]?.fraction, 1)
+        XCTAssertEqual(library.places[article]?.block, -1)
+        library.setRead(false, articleID: article)
+        XCTAssertNil(library.places[article])
     }
 
     func testFootnotesStayOutsideTheSentence() throws {

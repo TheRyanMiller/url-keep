@@ -89,7 +89,7 @@ button {
   cursor: pointer;
 }
 
-p {
+h1, h2, p {
   margin: 0;
 }
 
@@ -155,6 +155,22 @@ header {
   border-bottom: var(--hairline) solid var(--line-2);
 }
 
+.settings-title,
+header:has(#settings-toggle[data-open]) .home {
+  display: none;
+}
+
+#settings-toggle[data-open] {
+  margin: 0 10px 0 -8px;
+}
+
+#settings-toggle[data-open] + .settings-title {
+  display: block;
+  margin-right: auto;
+  font: 650 19px/1.2 var(--sans);
+  letter-spacing: -0.03em;
+}
+
 /* The mark is the way to the reading list. */
 .home {
   display: inline-flex;
@@ -187,8 +203,8 @@ header {
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   color: var(--muted);
   transition:
     background-color var(--fast),
@@ -243,7 +259,7 @@ main {
   visibility: hidden;
 }
 
-.booting :is(.bar, .bar-name, .bar .spinner) {
+.booting :is(.bar, .bar-label, .bar .spinner) {
   transition: none;
 }
 
@@ -255,10 +271,11 @@ main {
   display: -webkit-box;
   overflow: hidden;
   min-height: 1lh;
-  font: 700 18px / 1.22 var(--serif);
+  font: 700 19px / 1.22 var(--serif);
   letter-spacing: -0.012em;
+  text-wrap: balance;
   overflow-wrap: anywhere;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
 }
 
@@ -266,7 +283,7 @@ main {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 34px;
+  min-height: 36px;
   color: var(--muted);
   font-size: var(--text-xs);
 }
@@ -303,6 +320,9 @@ main {
 #page[data-state="confirm"] #remove {
   color: var(--fg);
 }
+
+.remove-suffix { margin-left: 0.25em; }
+#page:not([data-state="confirm"]) .remove-suffix { display: none; }
 
 /* ── The bar ────────────────────────────────────────────────────────────── */
 
@@ -357,25 +377,30 @@ main {
 }
 
 .bar-ok {
-  background: var(--ok);
+  background: color-mix(in srgb, var(--ok) 9%, var(--bg));
   transition: opacity var(--fast) linear;
 }
 
-.bar-name,
-.bar .spinner,
-.bar-check {
+.bar-label {
+  display: inline-flex;
+  align-items: center;
+}
+
+.bar-label,
+.bar .spinner {
   position: relative;
   transition: opacity var(--fast) linear;
 }
 
-.bar .spinner,
-.bar-check {
+.bar .spinner {
   opacity: 0;
 }
 
 .bar-check {
-  width: 22px;
-  height: 22px;
+  display: none;
+  width: 19px;
+  height: 19px;
+  margin-right: 6px;
   stroke-width: 2.25;
 }
 
@@ -384,14 +409,14 @@ main {
   stroke-dasharray: 1;
 }
 
-/* Only an action is spelled out. Work and its result are drawn, and named for screen readers. */
-#page:is([data-state="checking"], [data-state="working"], [data-state="saved"], [data-state="removing"])
-  .bar-name {
+/* Keep the action's accessible name while showing progress. */
+#page:is([data-state="checking"], [data-state="working"], [data-state="removing"]) .bar-label {
   opacity: 0;
 }
 
-/* Nothing to press: an empty outline. */
-#page:is([data-state="checking"], [data-state="blocked"]) .bar {
+#page[data-state="blocked"] .bar { display: none; }
+
+#page[data-state="checking"] .bar {
   background: transparent;
   box-shadow: inset 0 0 0 var(--hairline) var(--line-2);
   color: var(--muted);
@@ -422,18 +447,22 @@ main {
   transition: none;
 }
 
-#page[data-state="saved"] .bar-check {
-  opacity: 1;
+#page[data-state="saved"] .bar {
+  color: var(--ok);
+  background: var(--bg);
 }
 
-/* A save that just finished: green crosses the bar, then the check is drawn. A page that
-   was already saved arrives green, with no show. */
+#page[data-state="saved"] .bar-check {
+  display: block;
+}
+
+/* Only a newly completed save draws the check. */
 #page[data-state="saved"][data-animate] .bar-ok {
-  animation: wipe 360ms var(--ease-out);
+  animation: wipe 260ms var(--ease-out);
 }
 
 #page[data-state="saved"][data-animate] .bar-check path {
-  animation: draw 280ms var(--ease-out) 200ms backwards;
+  animation: draw 220ms var(--ease-out) 90ms backwards;
 }
 
 #page:is([data-state="confirm"], [data-state="removing"]) .bar {
@@ -555,6 +584,8 @@ form .button:disabled::after {
   color: var(--fg);
 }
 
+#replace { color: var(--danger); }
+
 .button-secondary:not(:disabled):active {
   border-color: var(--fg);
   background: var(--pressed);
@@ -620,9 +651,10 @@ form .button:disabled::after {
 
 /* ── Review ─────────────────────────────────────────────────────────────── */
 
-#review strong {
-  font-size: var(--text-base);
-  font-weight: 600;
+#review h2 {
+  font: 700 21px/1.22 var(--serif);
+  letter-spacing: -0.012em;
+  margin-bottom: 4px;
 }
 
 #preview {
@@ -632,7 +664,7 @@ form .button:disabled::after {
   border-radius: var(--radius);
   background: var(--sunken);
   white-space: pre-wrap;
-  line-height: 1.55;
+  font: 16px/1.5 var(--serif);
   overflow-wrap: anywhere;
 }
 

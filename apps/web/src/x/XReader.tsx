@@ -1,6 +1,5 @@
 import { xAddress, xHasCopy, xTitle, type XThread, type XSummary } from "@url-keep/shared";
 import {
-  ArrowUp,
   Bookmark,
   CloudCheck,
   Link2Off,
@@ -8,12 +7,13 @@ import {
   RefreshCw,
   WifiOff,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
+import { ContentsDialog, currentSection, type SectionLink } from "../Contents";
 import { ReaderDocument } from "../Reader";
 import { useAuth, useOffline } from "../session";
 import { useTransitionHold } from "../screen-transition";
-import { BackLink, Dialog, Unavailable, formatError } from "../ui";
+import { BackLink, Unavailable, formatError } from "../ui";
 import { toast } from "../toast";
 import { asXBookmark, xLabel, XMark, type LibraryRow } from "./library";
 import { ReadingPost, XOutbound, blockId } from "./Content";
@@ -45,7 +45,7 @@ function Reader({ id }: { id: string }) {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [outline, setOutline] = useState(false);
+  const [outline, setOutline] = useState<string | null>(null);
   const [savedOnly, setSavedOnly] = useState(false);
   const [reload, retry] = useState(0);
   const x = row?.x;
@@ -54,7 +54,7 @@ function Reader({ id }: { id: string }) {
   const canFocusPost = posts.length > 1 && here >= 0;
   const single = savedOnly && canFocusPost;
   const preparing = x?.status === "loading";
-  const postIds = new Set(row?.saves?.map((s) => s.x!.post_id));
+  const postIds = useMemo(() => new Set(row?.saves?.map((s) => s.x!.post_id)), [row?.saves]);
   const canLoad = instance.capabilities.x_threads && online;
   useTransitionHold(loading);
   useXPosition(x?.group_id ?? null, thread?.version, location.hash, single);
@@ -153,22 +153,42 @@ function Reader({ id }: { id: string }) {
   }, [x, canLoad, loading, busy]);
 
   const back = <BackLink fallback="/?tab=x" />;
-  const sections = posts.flatMap(
-    (p) =>
-      p.blocks?.flatMap((b, i) =>
-        b.kind === "heading" || b.kind === "subheading"
-          ? [{ id: blockId(p.id, i), title: b.parts.map((t) => t.text).join("") }]
-          : [],
-      ) ?? [],
-  );
+  const openOutline = () => {
+    const headings = ".x-blocks > :is(h2, h3)[id]";
+    setOutline(currentSection(document.querySelectorAll(posts.length > 1 ? ".x-post, " + headings : headings)));
+  };
+  const sections = useMemo(() => {
+    const links: SectionLink[] = [];
+    for (const [index, post] of posts.entries()) {
+      if (posts.length > 1) {
+        links.push({
+          id: "post-" + post.id,
+          title: xTitle(post.headline || post.parts.map(part => part.text).join(""), post.handle),
+          number: index + 1,
+          saved: postIds.has(post.id),
+        });
+      }
+      post.blocks?.forEach((block, i) => {
+        if (block.kind === "heading" || block.kind === "subheading") {
+          links.push({
+            id: blockId(post.id, i),
+            title: block.parts.map(part => part.text).join(""),
+            number: posts.length === 1 ? links.length + 1 : undefined,
+            nested: posts.length > 1 || block.kind === "subheading",
+          });
+        }
+      });
+    }
+    return links;
+  }, [posts, postIds]);
   const jump = (target: string, focusPost = false) => {
     setSavedOnly(focusPost);
-    setOutline(false);
+    setOutline(null);
     requestAnimationFrame(() => jumpTo(target));
   };
   const show = thread && thread.version === x?.version && xHasCopy(x) ? thread : null;
   const isArticle = x?.article;
-  const showsSummary = posts.length > 1 || isArticle || sections.length > 0;
+  const showsSummary = isArticle || sections.length > 0;
   const checkLabel = isArticle ? "Refresh Article" : "Check for more posts";
   return (
     <div className="page reader-page x-page" aria-busy={loading || preparing}>
@@ -200,13 +220,15 @@ function Reader({ id }: { id: string }) {
           extractionStatus={show ? "complete" : "skipped"}
           moreActions={
             <>
-              {show && (posts.length > 1 || sections.length > 0) && (
+              {show && sections.length > 0 && (
                 <button
                   type="button"
                   className="icon-button icon-button-outline"
                   title="Jump to a post or section"
                   aria-label="Jump to a post or section"
-                  onClick={() => setOutline(true)}
+                  aria-haspopup="dialog"
+                  data-haptic="light"
+                  onClick={openOutline}
                 >
                   <List size={18} />
                 </button>
@@ -304,7 +326,7 @@ function Reader({ id }: { id: string }) {
                       <button
                         type="button"
                         className="text-action x-jump"
-                        onClick={() => (postIds.size > 1 ? setOutline(true) : jump("post-" + x.post_id))}
+                        onClick={() => (postIds.size > 1 ? openOutline() : jump("post-" + x.post_id))}
                       >
                         <Bookmark size={14} />{" "}
                         {postIds.size > 1 ? postIds.size + " saves" : "Saved at " + (here + 1)}
@@ -314,7 +336,8 @@ function Reader({ id }: { id: string }) {
                       <button
                         type="button"
                         className="text-action x-jump"
-                        onClick={() => setOutline(true)}
+                        aria-haspopup="dialog"
+                        onClick={openOutline}
                       >
                         <List size={15} /> {sections.length} sections
                       </button>
@@ -372,39 +395,20 @@ function Reader({ id }: { id: string }) {
           }
         />
       )}
-      {outline && show && (
-        <Dialog
-          className="x-outline"
-          title={posts.length > 1 ? "Jump to post" : "Sections"}
-          onClose={() => setOutline(false)}
+      {outline !== null && show && (
+        <ContentsDialog
+          title={posts.length > 1 ? "Jump to post" : "Contents"}
+          current={outline}
+          links={sections}
+          onClose={() => setOutline(null)}
+          onJump={jump}
         >
-          <nav>
-            <button type="button" onClick={() => jump("")}>
-              <ArrowUp size={15} /> Start
+          {!single && canFocusPost && (
+            <button type="button" onClick={() => jump("", true)}>
+              <Bookmark size={15} /> Saved post only
             </button>
-            {!single && canFocusPost && (
-              <button type="button" onClick={() => jump("", true)}>
-                <Bookmark size={15} /> Saved post only
-              </button>
-            )}
-            {posts.length > 1 &&
-              posts.map((p, i) => (
-                <button type="button" key={p.id} onClick={() => jump("post-" + p.id)}>
-                  <small>{String(i + 1).padStart(2, "0")}</small>
-                  <span>{xTitle(p.headline || p.parts.map((r) => r.text).join(""), p.handle)}</span>
-                  {postIds.has(p.id) && (
-                    <Bookmark aria-label="Saved here" size={15} fill="currentColor" />
-                  )}
-                </button>
-              ))}
-            {sections.map((s, i) => (
-              <button type="button" key={s.id} onClick={() => jump(s.id)}>
-                <small>{String(i + 1).padStart(2, "0")}</small>
-                <span>{s.title}</span>
-              </button>
-            ))}
-          </nav>
-        </Dialog>
+          )}
+        </ContentsDialog>
       )}
     </div>
   );

@@ -6,7 +6,7 @@ import { haptic } from "../haptics";
 import { onDemand } from "../on-demand";
 import { useAuth, useOffline } from "../session";
 import { toast } from "../toast";
-import { BackLink, StandaloneControls, PasswordField, formatDate, formatError } from "../ui";
+import { BackLink, Dialog, StandaloneControls, PasswordField, formatDate, formatError } from "../ui";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { ConfirmButton, Section } from "./controls";
 import {
@@ -333,9 +333,43 @@ function AccessTokens() {
   );
 }
 
+function SignOut() {
+  const { logout } = useAuth();
+  const { manager } = useOffline();
+  const [pending, setPending] = useState<number | "unknown" | null>(null);
+
+  async function checkChanges() {
+    const count = await manager.getLibrary().then(local => local.pending.length).catch(() => "unknown" as const);
+    if (count === 0) await logout();
+    else setPending(count);
+  }
+
+  const cancel = () => setPending(null);
+  return (
+    <>
+      <button className="settings-sign-out" onClick={() => void checkChanges()} type="button">
+        <LogOut aria-hidden size={17} /> Sign out
+      </button>
+      {pending !== null && (
+        <Dialog title="Sign out?" onClose={cancel} dismissable={false}>
+          <p>
+            {pending === "unknown" ? "Couldn’t check for unsent changes."
+              : pending === 1 ? "One change hasn’t synced yet." : `${pending} changes haven’t synced yet.`}
+            {" "}Signing out removes downloads and unsent changes from this device.
+          </p>
+          <div className="dialog-actions">
+            <button className="button button-secondary" data-autofocus onClick={cancel} type="button">Cancel</button>
+            <button className="button button-danger" onClick={() => void logout()} type="button">Sign out</button>
+          </div>
+        </Dialog>
+      )}
+    </>
+  );
+}
+
 export function SettingsPage() {
   const auth = useAuth();
-  const { online, manager } = useOffline();
+  const { online } = useOffline();
 
   const { hash } = useLocation();
   useEffect(() => {
@@ -344,13 +378,6 @@ export function SettingsPage() {
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: "center" });
   }, [hash]);
-
-  async function signOut() {
-    const pending = await manager.getLibrary().then(local => local.pending.length).catch(() => undefined);
-    if (pending !== 0 && !window.confirm("Signing out removes unsent changes and downloads from this device. Sign out?"))
-      return;
-    await auth.logout();
-  }
 
   return (
     <div className="page settings-page">
@@ -377,9 +404,7 @@ export function SettingsPage() {
           <Account />
           <AccessTokens />
           {auth.user?.owner ? <ManageAccess /> : <DeleteAccount />}
-          <button className="settings-sign-out" onClick={() => void signOut()} type="button">
-            <LogOut aria-hidden size={17} /> Sign out
-          </button>
+          <SignOut />
         </div>
       </main>
     </div>

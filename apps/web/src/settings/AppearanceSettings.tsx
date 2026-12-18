@@ -3,7 +3,7 @@ import { useState } from "react";
 import { hapticsEnabled, hapticsSupport, setHapticsEnabled, switchHaptic } from "../haptics";
 import { PalettePicker } from "../PalettePicker";
 import { styles, useTheme, type Style, type ThemePreference } from "../theme";
-import { TypefacePicker } from "../TypefacePicker";
+import { LineSpacingPicker, TextSizePicker, TypefacePicker } from "../Typography";
 import { Segmented } from "../ui";
 import { Section, SettingSwitch } from "./controls";
 
@@ -18,17 +18,12 @@ const modes = (Object.keys(modeIcons) as ThemePreference[]).map((value) => {
 });
 
 export function AppearanceSettings() {
-  const { preference, setPreference, style, setStyle, compact, setCompact } = useTheme();
+  const { preference, setPreference, style, setStyle, compact, setCompact,
+    typeface, textSize, spacing, resetTypography } = useTheme();
   const [haptics, setHaptics] = useState(hapticsEnabled);
 
   return (
     <Section title="appearance">
-      <SettingSwitch
-        label="Compact list"
-        description="Hide thumbnails and reduce the space between saves."
-        checked={compact}
-        onChange={setCompact}
-      />
       <div className="setting-row appearance-row">
         <span>Style</span>
         <Segmented label="style" onChange={setStyle} options={styleOptions} value={style} />
@@ -38,13 +33,32 @@ export function AppearanceSettings() {
         <Segmented label="mode" onChange={setPreference} options={modes} value={preference} />
       </div>
       <div className="setting-row appearance-row">
+        <span>Palette</span>
+        <PalettePicker />
+      </div>
+      <div className="setting-row appearance-row">
         <span>Typeface</span>
         <TypefacePicker />
       </div>
       <div className="setting-row appearance-row">
-        <span>Palette</span>
-        <PalettePicker />
+        <span>Text size</span>
+        <TextSizePicker />
       </div>
+      <div className="setting-row appearance-row">
+        <span>Line spacing</span>
+        <LineSpacingPicker />
+      </div>
+      {(typeface !== styles[style] || textSize !== "m" || spacing !== "normal") && (
+        <button type="button" className="setting-row" data-haptic="selection" onClick={resetTypography}>
+          Reset typography
+        </button>
+      )}
+      <SettingSwitch
+        label="Compact list"
+        description="Hide thumbnails and reduce the space between saves."
+        checked={compact}
+        onChange={setCompact}
+      />
       {hapticsSupport() ? (
         <SettingSwitch
           checked={haptics}

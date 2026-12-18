@@ -2,7 +2,7 @@
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { bindPrivateStorage } from "./offline/db";
-import { readFinished, readPositions, useReadingPosition } from "./reading-position";
+import { readFinished, readPositions, setArticleRead, useReadingPosition } from "./reading-position";
 
 beforeEach(() => {
   localStorage.clear();
@@ -63,6 +63,27 @@ it("does not write pending progress after sign-out or an account change", () => 
   bindPrivateStorage("other");
   reader.unmount();
   expect(localStorage.length).toBe(0);
+});
+
+it("marks a single copy read or unread, without changing the rest of the list", () => {
+  localStorage.setItem("url_keep_reading:test", JSON.stringify({ one: 0.6, two: 0.2, three: 1 }));
+  expect(setArticleRead("one", true)).toBe(true);
+  expect(readPositions()).toEqual({ two: 0.2 });
+  expect(readFinished()).toEqual(new Set(["one", "three"]));
+  const reader = renderHook(() => useReadingPosition("one", ""));
+  expect(window.scrollTo).toHaveBeenLastCalledWith(0, 0);
+  reader.unmount();
+  expect(setArticleRead("one", false)).toBe(true);
+  expect(readFinished()).toEqual(new Set(["three"]));
+  expect(readPositions()).toEqual({ two: 0.2 });
+});
+
+it("reports a failed reading change without assuming device storage is available", () => {
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("full"); });
+  expect(setArticleRead("one", true)).toBe(false);
+  expect(readFinished().size).toBe(0);
+  bindPrivateStorage(null);
+  expect(setArticleRead("one", false)).toBe(false);
 });
 
 it("flushes on pagehide without overwriting a later position from another tab", () => {

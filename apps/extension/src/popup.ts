@@ -51,7 +51,7 @@ type PageState =
 type Note = { label: string; detail?: string; danger?: boolean };
 type Shown = { state: PageState; note?: Note; animate?: boolean; title?: string };
 
-// The bar's name in each state. Only an action shows it; styles.css draws the others.
+// The bar names both the available action and the result.
 const names: Record<PageState, string> = {
   checking: "checking",
   blocked: "save",
@@ -69,6 +69,7 @@ const CLOSE_AFTER_LEAVING = 700;
 let closeTimer: number | undefined;
 let closing = false;
 let pointerInside = false;
+let usingKeyboard = false;
 
 let shown: Shown = { state: "checking" };
 // What a cancelled removal goes back to.
@@ -86,6 +87,7 @@ function setPage(next: Shown) {
   announce("");
   get("save-name").textContent = names[state];
   save.disabled = state !== "ready" && state !== "failed" && state !== "confirm";
+  save.setAttribute("aria-busy", String(state === "checking" || state === "working" || state === "removing"));
   save.title = next.title ?? "";
   toggle.disabled = state === "checking" || state === "working" || state === "removing";
 
@@ -95,10 +97,11 @@ function setPage(next: Shown) {
   const armed = state === "confirm";
   remove.toggleAttribute("data-open", armed);
   remove.setAttribute("aria-label", armed ? "keep this page" : "remove");
-  remove.title = armed ? "Keep" : "Remove";
+  remove.title = armed ? "Cancel removal" : "Remove from library";
 
   closeTips();
   get("host").hidden = Boolean(note);
+  get("note").setAttribute("role", note?.danger ? "alert" : "status");
   get("note").textContent = note?.label ?? "";
   get("note").toggleAttribute("data-danger", note?.danger === true);
   get("note-detail").textContent = note?.detail ?? "";
@@ -110,6 +113,7 @@ function announce(message: string) {
 }
 
 function closeSoon(delay: number) {
+  if (usingKeyboard) return;
   closing = true;
   window.clearTimeout(closeTimer);
   if (!pointerInside) closeTimer = window.setTimeout(() => window.close(), delay);
@@ -207,10 +211,16 @@ function arrive() {
   document.body.classList.remove("booting");
 }
 
+// Keep the full text available on hover when a title or address is clipped.
+function label(element: HTMLElement, text: string) {
+  element.textContent = text;
+  element.title = text;
+}
+
 function displayConnection(current: Connection) {
   session = current;
-  get("email-address").textContent = current.email;
-  get("account-server").textContent = new URL(current.origin).host;
+  label(get("email-address"), current.email);
+  label(get("account-server"), new URL(current.origin).host);
   get("account").hidden = false;
   home.href = current.origin;
   home.title = "Open your reading list";
@@ -327,7 +337,7 @@ async function upload(request: CaptureRequest) {
       show(review);
       toggle.disabled = false;
       get("length").textContent =
-        `${text.length.toLocaleString()} characters · saved ${saved_chars.toLocaleString()}`;
+        `${text.length.toLocaleString()} characters · ${saved_chars.toLocaleString()} in original`;
       get("preview").textContent = text;
       get("keep").onclick = () => window.close();
       get("replace").onclick = () =>
@@ -374,8 +384,7 @@ async function openPage(autoSave: boolean) {
       .finally(arrive);
     const name = current?.title?.trim();
     if (!current?.id || !current.url || !/^https?:\/\//i.test(current.url)) {
-      pageTitle.textContent = name || "This tab";
-      pageTitle.title = pageTitle.textContent;
+      label(pageTitle, name || "This tab");
       setPage({
         state: "blocked",
         note: { label: "can’t be saved", detail: "URL Keep saves web pages. Open one to save it." },
@@ -384,9 +393,8 @@ async function openPage(autoSave: boolean) {
     }
     tab = { id: current.id, url: current.url, title: current.title };
     const host = new URL(tab.url).hostname.replace(/^www\./, "");
-    pageTitle.textContent = name || host;
-    pageTitle.title = pageTitle.textContent;
-    get("host").textContent = name ? host : "";
+    label(pageTitle, name || host);
+    label(get("host"), name ? host : "");
     if (autoSave) {
       await savePage();
       return;
@@ -413,7 +421,7 @@ remove.onclick = () => {
   if (shown.state === "confirm") return setPage(resting ?? { state: "saved" });
   resting = { ...shown, animate: false };
   setPage({ state: "confirm" });
-  announce("press remove to take this page off your list");
+  announce("Remove from library? Press Escape to cancel.");
 };
 
 // ── Connecting ──────────────────────────────────────────────────────────────
@@ -441,7 +449,7 @@ connect.onsubmit = async (event) => {
       const instance = await createClient(origin).instance();
       if (instance.setup_required) throw new Error("Open this server in a browser to finish setup.");
       target = { origin, instance };
-      get("destination").textContent = new URL(origin).host;
+      label(get("destination"), new URL(origin).host);
       show(login);
       get("email").focus();
     } catch (error) {
@@ -562,6 +570,12 @@ function closeTips() {
 }
 
 document.body.onkeydown = (event) => {
+  // Leave the panel open for someone reaching the page actions by keyboard.
+  if (event.key === "Tab") {
+    usingKeyboard = true;
+    closing = false;
+    window.clearTimeout(closeTimer);
+  }
   if (event.key !== "Escape") return;
   if (document.querySelector('.info-tip-trigger[aria-expanded="true"]')) closeTips();
   else if (!settings.hidden) toggle.click();

@@ -1,6 +1,26 @@
 import Foundation
 import Observation
 
+// Use the same clock for video, narrated articles and both player sizes.
+extension TimeInterval {
+    private var wholeSeconds: Int {
+        guard self > 0, self < Double(Int.max) else { return 0 }
+        return Int(self)
+    }
+
+    var playbackTime: String {
+        let seconds = wholeSeconds
+        if seconds >= 3600 {
+            return String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+        }
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+
+    var spokenTime: String {
+        Duration.seconds(wholeSeconds).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide))
+    }
+}
+
 struct WatchPoint: Codable, Equatable {
     let bookmark_id: String
     var sequence = 0
@@ -10,10 +30,7 @@ struct WatchPoint: Codable, Equatable {
 
     var remaining: String? {
         guard duration > 0 else { return nil }
-        let seconds = max(0, duration - position)
-        let time = seconds < 3600
-            ? String(format: "%d:%02d", seconds / 60, seconds % 60)
-            : String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+        let time = TimeInterval(duration - position).playbackTime
         return position == 0 ? time : time + " left"
     }
 }

@@ -201,7 +201,9 @@ function Attribution({ post, images }: { post: XContent; images: Images }) {
           {avatar ? (
             <img width="34" height="34" src={avatar} alt="" />
           ) : (
-            <XMark size={22} aria-hidden="true" />
+            <span className="x-initial" aria-hidden="true">
+              {post.name.match(/[\p{L}\p{N}]/u)?.[0].toUpperCase() ?? post.handle[0]?.toUpperCase()}
+            </span>
           )}
           <span>
             <strong dir="auto">{post.name}</strong>

@@ -8,7 +8,6 @@ struct VideoView: View {
     let video: Entry.Video
     @Environment(\.pageColors) private var colors
     @Environment(\.accessibilityReduceMotion) private var still
-    @AppStorage("typeface") private var typeface: Typeface?
     @AppStorage("readingStyle") private var style = ReadingStyle.standard
     @State private var failed = false
     @State private var pausedByUser = false
@@ -16,6 +15,12 @@ struct VideoView: View {
     @State private var start: Int?
     private var videos: VideoLibrary { library.videos }
     private var point: WatchPoint { videos.point(entry.id) }
+    private var details: String {
+        let source = video.provider == "youtube" ? "YouTube" : entry.domain
+        let channel = entry.bookmark.site_name
+        return [channel == source ? nil : channel, source, point.remaining, point.watched ? "Watched" : nil]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
 
     var body: some View {
         ScrollView {
@@ -23,19 +28,9 @@ struct VideoView: View {
                 Color.black.aspectRatio(16 / 9, contentMode: .fit)
                     .overlay { player }.clipShape(RoundedRectangle(cornerRadius: style.radius))
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(entry.title).font(.system(.title3, design: style.design(typeface), weight: .bold)).tracking(-0.3)
-                    HStack(spacing: 6) {
-                        if let channel = entry.bookmark.site_name {
-                            Text(channel).lineLimit(1)
-                            Text("·").foregroundStyle(colors.faint).accessibilityHidden(true)
-                        }
-                        Text(video.provider == "youtube" ? "YouTube" : entry.domain).lineLimit(1)
-                        if point.watched || point.remaining != nil {
-                            Text("·").foregroundStyle(colors.faint).accessibilityHidden(true)
-                        }
-                        if point.watched { Text("Watched") }
-                        else if let time = point.remaining { Text(time) }
-                    }.font(Keep.meta).foregroundStyle(colors.muted)
+                    ReaderHeadline(title: entry.title)
+                    Text(details).font(Keep.meta).foregroundStyle(colors.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if let error = videos.error { Text(error).font(.callout) }
             }.frame(maxWidth: 840, alignment: .leading).padding(.horizontal, Keep.margin).padding(.vertical, 14)
@@ -55,7 +50,7 @@ struct VideoView: View {
                         .foregroundStyle(point.watched ? colors.accent : colors.ink)
                         .symbolEffect(.bounce, options: .speed(1.6), value: !still && point.watched)
                 }
-                .sensoryFeedback(.selection, trigger: point.watched)
+                .keepFeedback(.selection, trigger: point.watched)
                 .accessibilityLabel(point.watched ? "Mark unwatched" : "Mark watched")
                 ShareLink(item: entry.bookmark.url) { BarIcon("square.and.arrow.up") }
                     .accessibilityLabel("Share")

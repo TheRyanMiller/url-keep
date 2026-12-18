@@ -5,9 +5,10 @@ import {
   type ArticleFailureCode,
   type PublicShareArticle,
 } from "@url-keep/shared";
-import { ArrowUp, ArrowUpRight, BookX, Ellipsis, Link2, Link2Off, Moon, Share2, Sun } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowUp, ArrowUpRight, BookX, Ellipsis, Link2, Link2Off, List, Moon, RefreshCw, Share2, Sun } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useLocation, useParams } from "react-router-dom";
+import { ContentsDialog, currentSection } from "./Contents";
 import { prepareReaderContent } from "./article-sanitize";
 import { Prose, ReaderNotes } from "./ReaderNotes";
 import type { OfflineArticle } from "./offline/db";
@@ -17,13 +18,13 @@ import { useTransitionHold } from "./screen-transition";
 import { API_ORIGIN, useAuth, useOffline } from "./session";
 import { sendLink, useSharing, type Shareable } from "./share";
 import { onDemand } from "./on-demand";
-import { useTheme } from "./theme";
-import { TypefacePicker } from "./TypefacePicker";
+import { useTheme, type ReaderTextSize } from "./theme";
+import { LineSpacingPicker, TextSizePicker, TypefacePicker } from "./Typography";
 import {
   BackLink,
   BrandLogo,
   InfoTip,
-  Segmented,
+  OfflineIndicator,
   Unavailable,
   estimateReadMinutes,
   formatError,
@@ -34,32 +35,6 @@ import {
 } from "./ui";
 
 const ArticleAudio = onDemand(() => import("./audio/ArticleAudio").then(m => m.ArticleAudio), { inline: true });
-
-const READER_TEXT_SIZE_KEY = "url_keep_reader_text_size";
-type ReaderTextSize = "s" | "m" | "l";
-
-const READER_TEXT_SIZE_OPTIONS: Array<{ label: string; name: string; value: ReaderTextSize }> = [
-  { label: "A", name: "S text size", value: "s" },
-  { label: "A", name: "M text size", value: "m" },
-  { label: "A", name: "L text size", value: "l" },
-];
-
-function readStoredReaderTextSize(): ReaderTextSize {
-  try {
-    const raw = window.localStorage.getItem(READER_TEXT_SIZE_KEY);
-    return raw === "s" || raw === "m" || raw === "l" ? raw : "m";
-  } catch {
-    return "m";
-  }
-}
-
-function writeStoredReaderTextSize(value: ReaderTextSize) {
-  try {
-    window.localStorage.setItem(READER_TEXT_SIZE_KEY, value);
-  } catch {
-    // Ignore storage errors and keep the in-memory preference.
-  }
-}
 
 function formatOptionalDate(value: string | null | undefined) {
   if (!value) {
@@ -167,6 +142,52 @@ function ReaderLeadImage({ src, alt = "" }: { src: string; alt?: string }) {
   );
 }
 
+function ArticleContents({ article, sections }: {
+  article: RefObject<HTMLElement | null>;
+  sections: ReturnType<typeof prepareReaderContent>["sections"];
+}) {
+  const [current, setCurrent] = useState<string | null>(null);
+  const firstLevel = sections.reduce((min, section) => Math.min(min, section.level), 6);
+
+  function open() {
+    if (article.current) setCurrent(currentSection(article.current.querySelectorAll("[data-section]")));
+  }
+
+  function jump(id: string) {
+    setCurrent(null);
+    // Let the dialog return focus and release the page scroll before moving.
+    requestAnimationFrame(() => {
+      const target = article.current?.querySelector<HTMLElement>(
+        id ? `[data-section="${id}"]` : ".reader-header h1",
+      );
+      if (!target) return;
+      target.focus({ preventScroll: true });
+      if (id) target.scrollIntoView({ block: "start" });
+      else window.scrollTo(0, 0);
+    });
+  }
+
+  return (
+    <>
+      <button className="icon-button" type="button" title="Contents" aria-label="Contents"
+        aria-haspopup="dialog" data-haptic="light" onClick={open}>
+        <List aria-hidden size={19} />
+      </button>
+      {current !== null && (
+        <ContentsDialog
+          title="Contents"
+          current={current}
+          links={sections.map(({ title, level }, index) => ({
+            id: String(index), title, number: index + 1, nested: level > firstLevel,
+          }))}
+          onJump={jump}
+          onClose={() => setCurrent(null)}
+        />
+      )}
+    </>
+  );
+}
+
 export function ReaderDocument({
   header,
   library,
@@ -178,6 +199,7 @@ export function ReaderDocument({
   publishedDate,
   wordCount,
   preview,
+  previous,
   temporary,
   contentHtml,
   extractionStatus,
@@ -199,6 +221,7 @@ export function ReaderDocument({
   publishedDate?: string | null;
   wordCount?: number | null;
   preview?: boolean;
+  previous?: boolean;
   temporary?: boolean;
   contentHtml?: string | null;
   extractionStatus: ExtractionStatus;
@@ -213,19 +236,15 @@ export function ReaderDocument({
   moreActions?: ReactNode;
   audioControl?: ReactNode;
 }) {
-  const { theme, setPreference } = useTheme();
-  const [textSize, setTextSize] = useState<ReaderTextSize>(() => readStoredReaderTextSize());
+  const { theme, setPreference, textSize } = useTheme();
   const [preferencesMenuOpen, setPreferencesMenuOpen] = useState(false);
   const preferencesControlRef = useRef<HTMLSpanElement | null>(null);
+  const article = useRef<HTMLElement>(null);
   const otherTheme = theme === "light" ? "dark" : "light";
-
-  useEffect(() => {
-    writeStoredReaderTextSize(textSize);
-  }, [textSize]);
 
   useDismiss(preferencesMenuOpen, preferencesControlRef, (reason) => {
     setPreferencesMenuOpen(false);
-    if (reason === "escape") preferencesControlRef.current?.querySelector("button")?.focus();
+    if (reason === "escape") preferencesControlRef.current?.querySelector("button")?.focus({ preventScroll: true });
   });
   usePopupPosition(preferencesMenuOpen, preferencesControlRef);
 
@@ -257,6 +276,9 @@ export function ReaderDocument({
       <header className="page-header reader-page-header">
         <span className="reader-page-leading">{header}</span>
         <span aria-label="Reader controls" className="reader-toolbar" role="group">
+          {readable && !renderBody && content && content.sections.length > 1 && (
+            <ArticleContents article={article} sections={content.sections} />
+          )}
           {shareAction ? (
             <button
               aria-label={shareAction.busy ? "Sharing article" : shareAction.label}
@@ -291,12 +313,7 @@ export function ReaderDocument({
                 role="group"
               >
                 <span className="reader-size-row">
-                  <Segmented
-                    label="Text size"
-                    onChange={setTextSize}
-                    options={READER_TEXT_SIZE_OPTIONS}
-                    value={textSize}
-                  />
+                  <TextSizePicker />
                   <span aria-hidden="true" className="reader-preferences-divider" />
                   <button
                     aria-label={`Switch to ${otherTheme} theme`}
@@ -314,6 +331,7 @@ export function ReaderDocument({
                   </button>
                 </span>
                 <TypefacePicker />
+                <LineSpacingPicker />
                 <PalettePicker />
               </span>
             ) : null}
@@ -348,6 +366,7 @@ export function ReaderDocument({
       )}
       {renderBody ? renderBody(textSize) : <article
         className="reader-shell"
+        ref={article}
         data-long-read={html && html.length > 50_000 ? true : undefined}
       >
         <header className="reader-header">
@@ -366,8 +385,13 @@ export function ReaderDocument({
               </span>
             ) : null}
           </div>
-          <h1 dir="auto">{title}</h1>
+          <h1 dir="auto" tabIndex={-1}>{title}</h1>
           {secondaryAuthorLabel ? <p className="reader-byline">{secondaryAuthorLabel}</p> : null}
+          {previous && (
+            <p className="reader-update" role="status">
+              <RefreshCw size={14} aria-hidden /> Previous download · update pending
+            </p>
+          )}
           {preview ? (
             <p className="reader-preview">
               Possible preview
@@ -642,12 +666,12 @@ function Reader({ id }: { id: string }) {
           header={
             <>
               {back}
-              {article.updating ? <span className="badge">previous download</span>
-                : !offline.online && !article.temporary ? <span className="badge">offline</span> : null}
+              {!offline.online && <OfflineIndicator />}
             </>
           }
           imageUrl={bookmark.image_url}
           preview={article.preview}
+          previous={Boolean(article.updating)}
           temporary={article.temporary}
           publishedDate={article.published_date}
           moreActions={

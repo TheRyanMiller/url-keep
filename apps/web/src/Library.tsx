@@ -11,6 +11,7 @@ import {
   ArrowUpRight,
   Bookmark as BookmarkIcon,
   BookOpen,
+  Circle,
   CircleCheck,
   CloudCheck,
   Download,
@@ -28,7 +29,6 @@ import {
   Smartphone,
   SquarePlay,
   Trash2,
-  WifiOff,
   X,
 } from "lucide-react";
 import { Fragment, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
@@ -40,8 +40,9 @@ import { formatTime } from "./video/progress";
 import { resolveBookmarkDestination } from "./bookmark-destination";
 import { haptic } from "./haptics";
 import type { LibraryBookmark, LocalLibrary, PendingChange } from "./offline/db";
+import type { SyncManager } from "./offline/sync";
 import { libraryRows, searchRows, shelf, xLabel, XMark, type LibraryRow } from "./x/library";
-import { readProgress } from "./reading-position";
+import { readProgress, setArticleRead } from "./reading-position";
 import { useTransitionHold } from "./screen-transition";
 import { SaveDialog, sharedUrl } from "./SaveDialog";
 import { useAuth, useOffline } from "./session";
@@ -52,13 +53,16 @@ import {
   Bars,
   BrandLogo,
   Dialog,
+  OfflineIndicator,
   StandaloneControls,
   dateGroup,
   estimateReadMinutes,
   formatDate,
   formatError,
   getDomain,
+  selectWithArrows,
   useMenu,
+  useSelectionMark,
 } from "./ui";
 
 // Rows render in pages so a library of thousands stays quick to open and search.
@@ -66,7 +70,72 @@ const PAGE_SIZE = 80;
 const videoFilters = ["all", "unwatched", "in progress", "watched"];
 const readingFilters = ["all", "unread", "in progress", "read"];
 const compactCount = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
-let lastListPosition: { key: string; top: number; count: number } | undefined;
+
+type LibraryPlace = {
+  key: string;
+  count: number;
+  top: number;
+  anchor?: string;
+  offset?: number;
+  focus?: { id?: string; index: number };
+};
+const libraryPlaces = new WeakMap<SyncManager, LibraryPlace>();
+
+// Remember the row under the toolbar, even when leaving via the mini player.
+// A pixel offset alone loses the reader's place if list density changes in Settings.
+function currentLibraryPlace(page: Pick<LibraryPlace, "key" | "count">): LibraryPlace {
+  const header = document.querySelector(".library-header")?.getBoundingClientRect().bottom ?? 0;
+  const rows = Array.from(document.querySelectorAll<HTMLElement>(".bookmark-row"));
+  const focused = document.activeElement?.closest<HTMLElement>(".bookmark-row");
+  // Hit testing is unavailable while a view transition is taking its snapshots.
+  const row = window.scrollY > 0
+    ? rows.find(item => item.getBoundingClientRect().top >= Math.max(0, header) - 1)
+    : undefined;
+  return {
+    ...page,
+    top: window.scrollY,
+    anchor: row?.dataset.bookmark,
+    offset: row?.getBoundingClientRect().top,
+    focus: focused ? { id: focused.dataset.bookmark, index: rows.indexOf(focused) } : undefined,
+  };
+}
+
+function focusLibraryItem(row?: HTMLElement, menu = false) {
+  const selector = menu ? ".row-menu > button" : "a.bookmark-link, button.bookmark-link:enabled, .row-menu > button";
+  const target = row?.querySelector<HTMLElement>(selector)
+    ?? document.querySelector<HTMLElement>('.progress-filter [aria-pressed="true"]')
+    ?? document.querySelector<HTMLElement>('.chip[aria-current], .empty .button');
+  target?.focus({ preventScroll: true });
+}
+
+// Marking a row read or watched can take it out of the current filter.
+// Keep keyboard users on the same control in the next available row.
+function retainRowFocus(row: HTMLElement) {
+  return () => {
+    const list = row.parentElement;
+    if (!list || !row.contains(document.activeElement)) return;
+    const menu = !!document.activeElement?.closest(".row-menu");
+    const index = Array.from(list.querySelectorAll(".bookmark-row")).indexOf(row);
+    queueMicrotask(() => {
+      if (!list.isConnected || row.isConnected || document.activeElement !== document.body) return;
+      const rows = list.querySelectorAll<HTMLElement>(".bookmark-row");
+      focusLibraryItem(rows[Math.min(index, rows.length - 1)], menu);
+    });
+  };
+}
+
+function restoreLibraryPlace(place: LibraryPlace) {
+  const rows = Array.from(document.querySelectorAll<HTMLElement>(".bookmark-row"));
+  const anchor = rows.find(row => row.dataset.bookmark === place.anchor);
+  const top = anchor && place.offset !== undefined
+    ? window.scrollY + anchor.getBoundingClientRect().top - place.offset : place.top;
+  window.scrollTo(0, top);
+  if (place.focus) {
+    const focused = rows.find(row => row.dataset.bookmark === place.focus?.id);
+    focusLibraryItem(focused ?? rows[Math.min(place.focus.index, rows.length - 1)]);
+  }
+}
+
 const savedDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
 const tabs = ["all", "reading", "videos", "x", "downloaded"] as const;
 const tabLabels = { all: "All", reading: "Reading", videos: "Videos", x: "Posts", downloaded: "Downloaded" };
@@ -225,7 +294,7 @@ function Listening({ live }: { live: NowPlaying }) {
     <>
       <span className="meta-lead">
         <Bars moving={live.playing} />
-        {live.playing ? "playing" : "paused"}
+        {live.playing ? "Playing" : "Paused"}
       </span>
       {duration > 0 && (
         <span className="meta-duration">
@@ -256,9 +325,9 @@ function BookmarkRow({
   progress,
   finished,
   live,
-  onRemember,
   onDelete,
   onRename,
+  onSetRead,
   sharing,
 }: {
   bookmark: LibraryRow;
@@ -269,9 +338,9 @@ function BookmarkRow({
   finished: boolean;
   /** Set when this save is the one in the player. */
   live: NowPlaying | null;
-  onRemember: () => void;
   onDelete: () => void;
   onRename: () => void;
+  onSetRead: (id: string, read: boolean) => void;
   sharing: ReturnType<typeof useSharing>;
 }) {
   const auth = useAuth();
@@ -292,7 +361,9 @@ function BookmarkRow({
   const copy = xHasCopy(x) ? x?.version : bookmark.extraction_status === "complete" ? bookmark.articleId : null;
   const minutes = estimateReadMinutes(bookmark.wordCount);
   const timed = reader && !bookmark.preview && bookmark.wordCount > 0;
-  const read = video ? watch.watched : timed && finished && !progress;
+  const readableArticle = !video && !x && !bookmark.preview && bookmark.extraction_status === "complete"
+    ? bookmark.articleId : null;
+  const read = video ? watch.watched : !!readableArticle && finished;
   const watching = video && !watch.watched && watch.duration > 0 && watch.position > 0;
   const date = new Date(bookmark.created_at);
   const saved = [Number.isFinite(date.getTime()) && savedDate.format(date), sources[bookmark.saved_via]]
@@ -366,23 +437,23 @@ function BookmarkRow({
               {timed && bookmark.author && (
                 <span className="meta-author"><span dir="auto">{bookmark.author}</span></span>
               )}
-              {timed && (
+              {(timed || (read && !video)) && (
                 <span className="meta-duration">
                   {!!progress && <RowProgress fraction={progress} />}
                   {progress
                     ? `${Math.max(1, Math.ceil(minutes * (1 - progress)))} min left`
                     : read
-                      ? "read"
+                      ? <><CircleCheck aria-hidden size={13} /> Read</>
                       : `${minutes} min`}
                 </span>
               )}
               {bookmark.preview && destination.kind !== "unavailable" && (
                 <span title="only the part before a paywall or sign-up may have been saved">
-                  possible preview
+                  Possible preview
                 </span>
               )}
               {video && watch.watched ? (
-                <span>watched</span>
+                <span className="meta-duration"><CircleCheck aria-hidden size={13} /> Watched</span>
               ) : video && watch.duration > 0 ? (
                 <span className="meta-duration">
                   {watching && <RowProgress fraction={watch.position / watch.duration} />}
@@ -398,15 +469,15 @@ function BookmarkRow({
                 ) : bookmark.extraction_status === "pending" ? (
                   <Working label="preparing reader…" />
                 ) : (
-                  <span>link only</span>
+                  <span>Link only</span>
                 ))}
               {destination.kind === "unavailable" && (
                 copy ? (
                   <span className="meta-mark" title={queued ? "download queued" : "download when online"}>
                     <Download aria-hidden="true" size={13} />
-                    {queued ? "queued" : "download"}
+                    {queued ? "Queued" : "Download"}
                   </span>
-                ) : <span>online only</span>
+                ) : <span>Online only</span>
               )}
               {(bookmark.share_url || available) && (
                 <span className="meta-mark">
@@ -444,6 +515,8 @@ function BookmarkRow({
 
   return (
     <article
+      ref={retainRowFocus}
+      data-bookmark={bookmark.id}
       className={`bookmark-row${compact ? " compact" : ""}${x ? " x-row" : ""}${read && !live ? " is-read" : ""}${live ? " is-live" : ""}`}
     >
       {reader || destination.kind === "watch" || destination.kind === "x" ? (
@@ -451,7 +524,6 @@ function BookmarkRow({
           className="bookmark-link"
           to={destination.href}
           state={{ from: "/" + location.search }}
-          onClick={onRemember}
         >
           {content}
         </Link>
@@ -490,15 +562,21 @@ function BookmarkRow({
           <div {...menu.panel} aria-label="bookmark actions" className="menu">
             <p className="save-details" role="presentation"><span className="visually-hidden">Saved </span>{saved}</p>
             <div className="menu-separator" role="separator" />
+            {readableArticle && (
+              <button className="menu-item" role="menuitem" type="button"
+                onClick={() => onSetRead(readableArticle, !read)}>
+                {read ? <Circle aria-hidden /> : <CircleCheck aria-hidden />} {read ? "Mark unread" : "Mark read"}
+              </button>
+            )}
             {video && (
               <button className="menu-item" role="menuitem" type="button"
                 onClick={() => history.set(bookmark.id, 0, watch.duration, !watch.watched)}>
-                <CircleCheck aria-hidden="true" /> {watch.watched ? "Mark unwatched" : "Mark watched"}
+                {watch.watched ? <Circle aria-hidden /> : <CircleCheck aria-hidden />} {watch.watched ? "Mark unwatched" : "Mark watched"}
               </button>
             )}
             {x && destination.kind === "x" && x.count > 1 && (
               <Link className="menu-item" role="menuitem" to={destination.href + "#post-" + x.post_id}
-                state={{ from: "/" + location.search }} onClick={onRemember}>
+                state={{ from: "/" + location.search }}>
                 <BookOpen aria-hidden="true" /> {x.post_number ? "Jump to post " + x.post_number : "Jump to saved post"}
               </Link>
             )}
@@ -721,9 +799,27 @@ export function Library() {
     }
     return counts;
   }, [matches, readable]);
-  const [{ positions, finished }] = useState(readProgress);
+  const [{ positions, finished }, setProgress] = useState(readProgress);
+  useEffect(() => {
+    const refresh = (event: StorageEvent) => {
+      if (!event.key || event.key.startsWith("url_keep_reading:")) setProgress(readProgress());
+    };
+    window.addEventListener("storage", refresh);
+    return () => window.removeEventListener("storage", refresh);
+  }, []);
   const choices = activeTab === "videos" ? videoFilters : activeTab === "reading" ? readingFilters : [];
   const filter = choices.find(value => value === params.get("show")) ?? "all";
+  const tabMark = useSelectionMark(activeTab);
+  const filterMark = useSelectionMark(filter);
+
+  function markRead(id: string, read: boolean) {
+    if (!setArticleRead(id, read)) {
+      toast.error("Couldn’t save your reading progress");
+      return;
+    }
+    setProgress(readProgress());
+    toast(read ? "Marked read" : "Marked unread");
+  }
   // Download progress and player updates can arrive several times per second. A filter
   // only needs to run again when its rows or its own selection criteria change.
   const downloaded = activeTab === "downloaded" ? readable : undefined;
@@ -770,9 +866,13 @@ export function Library() {
 
   // The page count belongs to one view of the list and starts over when it changes.
   const view = activeTab + "\n" + filter + "\n" + needle;
+  const [returning] = useState(() => {
+    const saved = libraryPlaces.get(offline.manager);
+    return saved?.key === location.key ? saved : undefined;
+  });
   const [page, setPage] = useState(() => ({
     view,
-    count: lastListPosition?.key === location.key ? lastListPosition.count : PAGE_SIZE,
+    count: returning?.count ?? PAGE_SIZE,
   }));
   const count = page.view === view ? page.count : PAGE_SIZE;
   const shown = filtered.slice(0, count);
@@ -805,12 +905,22 @@ export function Library() {
     window.scrollTo(0, 0);
   }, [activeTab, filter]);
 
+  const leaving = useRef({ key: location.key, count });
   useLayoutEffect(() => {
-    if (!loading && lastListPosition?.key === location.key) {
-      window.scrollTo(0, lastListPosition.top);
-      lastListPosition = undefined;
+    leaving.current = { key: location.key, count };
+  }, [location.key, count]);
+  useLayoutEffect(() => {
+    if (loading) return;
+    if (returning) {
+      // The reader flushes its last scroll when the screens swap.
+      setProgress(readProgress());
+      restoreLibraryPlace(returning);
+      libraryPlaces.delete(offline.manager);
     }
-  }, [loading, location.key]);
+    return () => {
+      libraryPlaces.set(offline.manager, currentLibraryPlace(leaving.current));
+    };
+  }, [loading, offline.manager, returning]);
 
   useEffect(() => {
     let active = true;
@@ -919,10 +1029,6 @@ export function Library() {
     });
   }
 
-  function rememberList() {
-    lastListPosition = { key: location.key, top: window.scrollY, count };
-  }
-
   function closeCompose() {
     if (state?.modal) navigate(-1);
     else navigate("/", { replace: true });
@@ -976,11 +1082,7 @@ export function Library() {
             onClose={closeSearch}
           />
           <nav className="nav" aria-label="Main">
-            {!offline.online && (
-              <span className="offline-indicator" title="Offline">
-                <WifiOff aria-label="Offline" role="img" size={17} />
-              </span>
-            )}
+            {!offline.online && <OfflineIndicator />}
             <StandaloneControls />
             <button
               aria-label="open search"
@@ -995,7 +1097,6 @@ export function Library() {
             <Link
               aria-label="settings"
               className="icon-button"
-              onClick={rememberList}
               state={{ from: "/" + location.search }}
               title="Settings"
               to="/settings"
@@ -1037,6 +1138,7 @@ export function Library() {
                 <span className="chip-count" data-short={typeof total === "number" && total >= 1000 ? compactCount.format(total) : undefined}>
                   {total}
                 </span>
+                {activeTab === tab && tabMark}
               </Link>
             );
           })}
@@ -1045,7 +1147,7 @@ export function Library() {
       <main>
         <h1 className="visually-hidden">Library</h1>
         {showFilters && (
-          <div aria-label={`Filter ${kind}`} className="progress-filter" role="group">
+          <div aria-label={`Filter ${kind}`} className="progress-filter" role="group" onKeyDown={selectWithArrows}>
             {choices.map((choice) => (
               <button
                 key={choice}
@@ -1060,6 +1162,7 @@ export function Library() {
                 }}
                 type="button"
               >
+                {filter === choice && filterMark}
                 {choice.charAt(0).toUpperCase() + choice.slice(1)}
               </button>
             ))}
@@ -1096,12 +1199,12 @@ export function Library() {
                   progress={bookmark.articleId ? positions[bookmark.articleId] : undefined}
                   finished={bookmark.articleId ? finished.has(bookmark.articleId) : false}
                   live={nowPlaying?.bookmarkId === bookmark.id ? nowPlaying : null}
-                  onRemember={rememberList}
                   onDelete={() => {
                     setDeleteError(null);
                     setDeleting(bookmark);
                   }}
                   onRename={() => setRenaming(bookmark)}
+                  onSetRead={markRead}
                   sharing={sharing}
                 />
               </Fragment>

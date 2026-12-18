@@ -64,6 +64,7 @@
         <svg class="icon when-closed" aria-hidden="true"><use href="#i-settings" /></svg>
         <svg class="icon when-open" aria-hidden="true"><use href="#i-back" /></svg>
       </button>
+      <h1 class="settings-title">Settings</h1>
     </header>
     <main>
       <form hidden id="connect">
@@ -106,7 +107,7 @@
       </form>
       <section id="page" data-state="checking">
         <div class="item">
-          <div class="item-title" id="title" dir="auto"></div>
+          <h2 class="item-title" id="title" dir="auto"></h2>
           <div class="item-meta">
             <span class="clip" id="host"></span>
             <span class="clip" id="note" role="alert"></span>
@@ -145,24 +146,26 @@
         <button class="bar" id="save" type="button" disabled>
           <span class="bar-band"></span>
           <span class="bar-ok"></span>
-          <span class="bar-name" id="save-name">checking</span>
+          <span class="bar-label">
+            <svg class="icon bar-check" aria-hidden="true" viewBox="0 0 24 24">
+              <path pathLength="1" d="M4.5 12.5 9.5 17.5 19.5 6.5" />
+            </svg>
+            <span class="bar-name" id="save-name">checking</span><span class="remove-suffix"> from library</span>
+          </span>
           <span class="spinner" aria-hidden="true"></span>
-          <svg class="icon bar-check" aria-hidden="true" viewBox="0 0 24 24">
-            <path pathLength="1" d="M4.5 12.5 9.5 17.5 19.5 6.5" />
-          </svg>
         </button>
         <p class="visually-hidden" role="status" id="status"></p>
       </section>
       <section hidden id="review">
         <div>
-          <strong>Review new copy</strong>
+          <h2>Review new copy</h2>
           <p class="muted" id="length"></p>
         </div>
-        <div id="preview" tabindex="0"></div>
+        <div id="preview" tabindex="0" role="region" aria-label="New copy" dir="auto"></div>
         <p class="muted">Replacing removes any public link and audio.</p>
         <div class="pair">
           <button class="button" type="button" id="keep">Keep original</button>
-          <button class="button button-secondary" type="button" id="replace">Replace</button>
+          <button class="button button-secondary" type="button" id="replace">Use new copy</button>
         </div>
       </section>
       <section hidden id="settings">

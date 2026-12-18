@@ -1,5 +1,5 @@
 import { ApiError } from "@url-keep/api-client";
-import { ArrowLeft, Eye, EyeOff, Info, LockKeyhole, RefreshCw, X, type LucideIcon } from "lucide-react";
+import { ArrowLeft, Eye, EyeOff, Info, LockKeyhole, RefreshCw, WifiOff, X, type LucideIcon } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   useEffect,
@@ -13,7 +13,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { switchHaptic } from "./haptics";
+import { hapticsEnabled, switchHaptic } from "./haptics";
 import { detectStandaloneMode } from "./pwa";
 
 export async function copyToClipboard(value: string) {
@@ -110,6 +110,14 @@ export function BrandLogo() {
     <Link aria-label="URL Keep home" className="brand-mark" to="/">
       <img alt="URL Keep" height={100} src="/url-keep-logo.svg" width={500} />
     </Link>
+  );
+}
+
+export function OfflineIndicator() {
+  return (
+    <span className="offline-indicator" title="Offline">
+      <WifiOff aria-label="Offline" role="img" size={17} />
+    </span>
   );
 }
 
@@ -233,10 +241,10 @@ export function usePopupPosition(open: boolean, control: RefObject<HTMLElement |
       if (!parent) return;
       const rect = anchor.getBoundingClientRect();
       const bounds = parent.getBoundingClientRect();
-      const header = document.querySelector(".page-header");
+      const header = document.querySelector(".library-header, .page-header");
       const player = document.querySelector(".audio-dock");
       const onPlayer = player?.contains(anchor);
-      const top = header && !header.contains(anchor) ? header.getBoundingClientRect().bottom : 0;
+      const top = header && !header.contains(anchor) ? Math.max(0, header.getBoundingClientRect().bottom) : 0;
       const bottom = player && !onPlayer ? player.getBoundingClientRect().top : window.innerHeight;
       const edge = player && onPlayer ? player.getBoundingClientRect().top : rect.top;
       const below = bottom - rect.bottom - 16;
@@ -282,7 +290,8 @@ export function useMenu<Container extends HTMLElement>() {
     const checked = focus.current === "current"
       ? container.current?.querySelector<HTMLElement>('[aria-checked="true"]:not(:disabled)')
       : null;
-    (checked ?? items[focus.current === "last" ? items.length - 1 : 0])?.focus();
+    const item = checked ?? items[focus.current === "last" ? items.length - 1 : 0];
+    if (item) focusMenuItem(item);
   }, [open]);
 
   const button = {
@@ -312,6 +321,18 @@ export function useMenu<Container extends HTMLElement>() {
   return { container, button, panel, open };
 }
 
+/** Scroll only the panel. Scrolling the page can flip a menu out from under the pointer. */
+function focusMenuItem(item: HTMLElement) {
+  item.focus({ preventScroll: true });
+  const panel = item.closest<HTMLElement>('[role="menu"]');
+  if (!panel) return;
+  const top = item.offsetTop;
+  if (top < panel.scrollTop) panel.scrollTop = top;
+  else if (top + item.offsetHeight > panel.scrollTop + panel.clientHeight) {
+    panel.scrollTop = top + item.offsetHeight - panel.clientHeight;
+  }
+}
+
 /** Arrow, Home and End keys move between the enabled items of a menu. */
 function moveMenuFocus(event: ReactKeyboardEvent<HTMLElement>) {
   const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
@@ -328,7 +349,7 @@ function moveMenuFocus(event: ReactKeyboardEvent<HTMLElement>) {
       : event.key === "End"
         ? items.length - 1
         : (current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
-  items[next]!.focus();
+  focusMenuItem(items[next]!);
 }
 
 /**
@@ -484,7 +505,7 @@ export function Switch({
   return (
     <input
       {...input}
-      {...{ switch: "" }}
+      {...(hapticsEnabled() && { switch: "" })}
       className="switch"
       onChange={(event) => {
         switchHaptic();
@@ -494,6 +515,46 @@ export function Switch({
       type="checkbox"
     />
   );
+}
+
+/** Slide only the ink under the selection. Text and hit targets stay still. */
+export function useSelectionMark(value: string) {
+  const mark = useRef<HTMLSpanElement>(null);
+  const previous = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const line = mark.current;
+    const from = previous.current;
+    const to = line?.parentElement;
+    previous.current = to ?? null;
+    if (!line?.animate || !from?.isConnected || !to || from === to ||
+        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const start = from.getBoundingClientRect();
+    const end = to.getBoundingClientRect();
+    if (!end.width || Math.abs(start.top - end.top) > 1) return;
+    const x = start.left - end.left + (start.width - end.width) / 2;
+    line.animate(
+      [{ transform: `translateX(${x}px) scaleX(${start.width / end.width})` }, { transform: "none" }],
+      { duration: 200, easing: "cubic-bezier(.2, 0, 0, 1)" },
+    );
+  }, [value]);
+  return <span ref={mark} aria-hidden className="selection-mark" />;
+}
+
+// Let people compare adjacent choices with the keyboard. Use the click path so
+// the reader can pin the current passage before any typography change.
+export function selectWithArrows(event: ReactKeyboardEvent<HTMLElement>) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented) return;
+  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+  const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button[aria-pressed]:enabled"));
+  const index = items.indexOf(event.target as HTMLButtonElement);
+  if (index === -1) return;
+  event.preventDefault();
+  const step = event.key === "ArrowLeft" ? -1 : 1;
+  const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+    : (index + step + items.length) % items.length;
+  if (index === next) return;
+  items[next]!.focus();
+  items[next]!.click();
 }
 
 export function Segmented<Value extends string>({
@@ -509,8 +570,9 @@ export function Segmented<Value extends string>({
   value: Value;
   onChange: (value: Value) => void;
 }) {
+  const selection = useSelectionMark(value);
   return (
-    <span aria-label={label} className="segmented" role="group">
+    <span aria-label={label} className="segmented" role="group" onKeyDown={selectWithArrows}>
       {options.map((option) => (
         <button
           aria-label={option.name}
@@ -521,6 +583,7 @@ export function Segmented<Value extends string>({
           onClick={() => onChange(option.value)}
           type="button"
         >
+          {option.value === value && selection}
           {option.label}
         </button>
       ))}

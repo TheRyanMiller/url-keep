@@ -27,10 +27,17 @@
 
 .listen-time, .listen-saved {
   display: inline-flex;
+  align-items: center;
   color: var(--muted);
   font-size: var(--meta-size);
   font-weight: var(--meta-weight);
   font-variant-numeric: tabular-nums;
+}
+
+.listen-time[data-active="true"] {
+  margin-left: auto;
+  gap: 8px;
+  color: var(--accent);
 }
 
 .listen-play,
@@ -48,7 +55,7 @@
 }
 
 .listen-play { width: 32px; height: 32px; }
-.listen-play .lucide-play, .play-symbol .lucide-play { margin-left: 2px; }
+.listen-play .play-symbol { width: 16px; height: 16px; }
 .listen-play.is-quiet { background: var(--sunken); color: var(--fg); }
 
 .listen-action:active .listen-play,
@@ -65,21 +72,27 @@
   content: "";
 }
 
+/* The two halves of the play triangle separate into pause bars. Overlap
+   the seam by a pixel so it stays solid through subpixel rounding. */
 .play-symbol {
-  display: grid;
-  place-items: center;
+  position: relative;
+  width: 20px;
+  height: 20px;
 }
 
-.play-symbol svg {
-  grid-area: 1 / 1;
-  transition: opacity var(--fast), transform var(--base) var(--ease-out);
+.play-symbol::before,
+.play-symbol::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+  background: currentColor;
+  transition: clip-path 180ms var(--ease-out);
 }
 
-.play-symbol[data-active="true"] .lucide-play,
-.play-symbol[data-active="false"] .lucide-pause {
-  opacity: 0;
-  transform: scale(0.55);
-}
+.play-symbol::before { clip-path: polygon(19% 14%, 21% 10%, 26% 9%, 60% 28%, 60% 72%, 26% 91%, 21% 90%, 19% 86%); }
+.play-symbol::after  { clip-path: polygon(53% 24%, 58% 27%, 89% 44%, 93% 48%, 93% 52%, 89% 56%, 58% 73%, 53% 76%); }
+.play-symbol[data-active="true"]::before { clip-path: polygon(15% 15%, 20% 10%, 35% 10%, 40% 15%, 40% 85%, 35% 90%, 20% 90%, 15% 85%); }
+.play-symbol[data-active="true"]::after  { clip-path: polygon(60% 15%, 65% 10%, 80% 10%, 85% 15%, 85% 85%, 80% 90%, 65% 90%, 60% 85%); }
 
 /* The recording's loading ring is independent of the play/pause transition. */
 .article-audio-ring {
@@ -162,13 +175,14 @@
 .article-audio-skip-button {
   position: relative;
   color: var(--fg);
+  border-radius: 50%;
 }
 
 .skip-arrow {
   display: grid;
-  width: 26px;
-  height: 26px;
-  transition: transform 350ms cubic-bezier(0.3, 0, 0.18, 1);
+  width: 28px;
+  height: 28px;
+  transition: transform 310ms cubic-bezier(0.28, 0.02, 0.16, 1);
 }
 
 .skip-arrow svg { overflow: visible; }
@@ -177,12 +191,13 @@
   inset: 0;
   display: grid;
   place-items: center;
-  font: 700 9px/1 var(--sans);
+  font: 700 10px/1 var(--sans);
   letter-spacing: -0.025em;
   pointer-events: none;
 }
 
 .article-audio-timeline {
+  position: relative;
   display: grid;
   flex: 1;
   grid-template-columns: auto minmax(52px, 1fr) auto;
@@ -193,12 +208,28 @@
 }
 
 .article-audio-time {
+  min-width: var(--time-width, 0);
   color: var(--muted);
   font-size: var(--text-xs);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   line-height: 1;
   white-space: nowrap;
+}
+.article-audio-duration { text-align: right; }
+
+.scrub-preview {
+  position: absolute;
+  grid-column: 2 / 3;
+  bottom: 100%;
+  left: var(--audio-progress);
+  transform: translateX(-50%);
+  padding: 7px 10px;
+  border-radius: var(--radius);
+  background: var(--fg);
+  color: var(--bg);
+  pointer-events: none;
+  animation: fade-in var(--fast) linear;
 }
 
 .article-audio-seek {
@@ -245,8 +276,10 @@
   transition: transform var(--fast) var(--ease-out);
 }
 
-.article-audio-seek:active::-webkit-slider-thumb { transform: scale(1.32); }
-.article-audio-seek:active::-moz-range-thumb { transform: scale(1.32); }
+@media (prefers-reduced-motion: no-preference) {
+  .article-audio-seek:active::-webkit-slider-thumb { transform: scale(1.32); }
+  .article-audio-seek:active::-moz-range-thumb { transform: scale(1.32); }
+}
 
 .article-audio-speed-control { position: relative; flex: none; }
 .article-audio-speed-button {
@@ -338,11 +371,13 @@
   color: var(--accent);
 }
 
-.mini-player-status .bars { gap: 1.5px; height: 11px; }
-.mini-player-status .bars i { width: 1.5px; }
+.mini-player-error { color: var(--danger); font-size: var(--text-xs); }
+.mini-player-status .bars, .listen-time .bars { gap: 1.5px; height: 11px; }
+.mini-player-status .bars i, .listen-time .bars i { width: 1.5px; }
 .mini-player .article-audio-transport { gap: 2px; }
 .mini-player .article-audio-play { width: 38px; height: 38px; }
-.mini-player .skip-arrow { width: 24px; height: 24px; }
+.mini-player .skip-arrow { width: 25px; height: 25px; }
+.mini-player .article-audio-skip-label { font-size: 9px; }
 
 .mini-player-progress {
   position: absolute;

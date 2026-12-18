@@ -153,6 +153,7 @@ export default function Watch() {
     };
   }, [initialized, manager, id, syncVersion]);
   const state = history.get(id ?? "");
+  const source = item?.video?.provider === "youtube" ? "YouTube" : item && new URL(item.url).hostname;
   const action = state.watched ? "Mark unwatched" : "Mark watched";
   return (
     <main className="page watch">
@@ -201,11 +202,13 @@ export default function Watch() {
           </section>
           <h1 dir="auto">{item.title}</h1>
           <div className="reader-meta">
-            {item.site_name && <span>{item.site_name}</span>}
-            <span>
-              {item.video?.provider === "youtube" ? "YouTube" : new URL(item.url).hostname}
-            </span>
-            {state.duration > 0 && <span>{formatTime(state.duration)}</span>}
+            {item.site_name && item.site_name !== source && <span>{item.site_name}</span>}
+            <span>{source}</span>
+            {state.duration > 0 && (
+              <span>{!state.watched && state.position > 0
+                ? formatTime(Math.max(0, state.duration - state.position)) + " left"
+                : formatTime(state.duration)}</span>
+            )}
             {state.watched && <span>Watched</span>}
           </div>
         </>

@@ -1,5 +1,5 @@
 import { useMenu } from "../ui";
-import { Check, Pause, Play, RefreshCw, X } from "lucide-react";
+import { Check, RefreshCw, X } from "lucide-react";
 import {
   useEffect,
   useRef,
@@ -73,6 +73,10 @@ function SkipButton({ forward, ready }: { forward: boolean; ready: boolean }) {
   );
 }
 
+export function PlaySymbol({ active }: { active: boolean }) {
+  return <span aria-hidden="true" className="play-symbol" data-active={active} />;
+}
+
 /** Play, pause, or try again. A ring around it shows a recording on its way. */
 function PlayButton({ playback }: { playback: Playback }) {
   const { status, playing, starting, progress } = playback;
@@ -101,10 +105,7 @@ function PlayButton({ playback }: { playback: Playback }) {
       {failed ? (
         <RefreshCw aria-hidden="true" size={16} strokeWidth={2} />
       ) : (
-        <span aria-hidden="true" className="play-symbol" data-active={active}>
-          <Play fill="currentColor" size={18} strokeWidth={1} />
-          <Pause fill="currentColor" size={18} strokeWidth={1} />
-        </span>
+        <PlaySymbol active={active} />
       )}
       {loading ? (
         <svg
@@ -162,6 +163,7 @@ function Timeline() {
   const input = useRef<HTMLInputElement | null>(null);
   const ready = status === "ready" && duration > 0;
   const shown = Math.min(scrub ?? time, duration);
+  const length = formatPlaybackTime(duration);
   const progress = duration > 0 ? Math.min(100, Math.max(0, (shown / duration) * 100)) : 0;
 
   function preview(next: number | null) {
@@ -199,18 +201,22 @@ function Timeline() {
     };
     if (event.key in steps) skip(steps[event.key]);
     else if (event.key === "Home") seek(0);
+    else if (event.key === "End") seek(duration);
     else return;
     event.preventDefault();
   }
 
   return (
-    <span className="article-audio-timeline">
+    <span
+      className="article-audio-timeline"
+      style={{ "--audio-progress": `${progress}%`, "--time-width": `${length.length}ch` } as CSSProperties}
+    >
       <span aria-hidden="true" className="article-audio-time">
         {formatPlaybackTime(shown)}
       </span>
       <input
         aria-label="Article audio position"
-        aria-valuetext={`${formatPlaybackTime(shown)} of ${formatPlaybackTime(duration)}`}
+        aria-valuetext={`${formatPlaybackTime(shown)} of ${length}`}
         className="article-audio-seek"
         disabled={!ready}
         max={duration > 0 ? duration : 0}
@@ -234,12 +240,14 @@ function Timeline() {
         onPointerUp={commit}
         ref={input}
         step="1"
-        style={{ "--audio-progress": `${progress}%` } as CSSProperties}
         type="range"
         value={duration > 0 ? shown : 0}
       />
+      {scrub !== null && (
+        <span className="scrub-preview article-audio-time" aria-hidden="true">{formatPlaybackTime(shown)}</span>
+      )}
       <span aria-hidden="true" className="article-audio-time article-audio-duration">
-        {formatPlaybackTime(duration)}
+        {length}
       </span>
     </span>
   );

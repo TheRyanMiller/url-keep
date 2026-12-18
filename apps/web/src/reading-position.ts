@@ -55,23 +55,29 @@ export function readProgress() {
   return { positions: readPositions(all), finished: readFinished(all) };
 }
 
-function savePosition(id: string, ratio: number) {
+/** A deliberate change in the list can reset a finished copy, unlike simply scrolling up. */
+export function setArticleRead(id: string, read: boolean) {
+  return savePosition(id, read ? FINISHED : 0, true);
+}
+
+function savePosition(id: string, ratio: number, explicit = false) {
   const scope = activeScope();
-  if (!scope) return;
+  if (!scope) return false;
   const all = readAll();
   const was = all.find(([key]) => key === id)?.[1];
   const rest = all.filter(([key]) => key !== id);
   // Going back to the top of a finished article leaves it finished.
   if (inProgress(ratio)) rest.push([id, ratio]);
-  else if (ratio >= 0.97 || finished(was)) rest.push([id, FINISHED]);
+  else if (ratio >= 0.97 || (!explicit && finished(was))) rest.push([id, FINISHED]);
   const recent = [
     ...rest.filter(([, kept]) => finished(kept)).slice(-FINISHED_LIMIT),
     ...rest.filter(([, kept]) => inProgress(kept)).slice(-LIMIT),
   ];
   try {
     localStorage.setItem("url_keep_reading:" + scope, JSON.stringify(Object.fromEntries(recent)));
+    return true;
   } catch {
-    // Reading works without local storage.
+    return false;
   }
 }
 

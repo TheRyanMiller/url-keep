@@ -111,7 +111,19 @@ function prepare(contentHtml: string, apiOrigin: string, preview: boolean) {
     });
   }
   const images = Array.from(root.querySelectorAll("img[src]"), image => image.getAttribute("src")!);
-  return { html: template.innerHTML, notes, images };
+  // Index the cleaned copy once, after removing notes. Generated targets keep duplicate
+  // headings distinct and never rely on a publisher's URLs, IDs or markup.
+  const sections: { title: string; level: number }[] = [];
+  if (!preview) {
+    for (const node of root.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6")) {
+      const title = node.textContent?.replace(/\s+/g, " ").trim();
+      if (!title || node.closest("blockquote, figure, table")) continue;
+      node.dataset.section = String(sections.length);
+      node.tabIndex = -1;
+      sections.push({ title, level: Number(node.tagName[1]) });
+    }
+  }
+  return { html: template.innerHTML, notes, images, sections };
 }
 
 // Switching between a few long reads should not reparse thousands of elements on every tap.

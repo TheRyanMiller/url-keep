@@ -123,8 +123,14 @@ export function MiniPlayer({ location }: { location: Location }) {
             {track.title}
           </Link>
           <span className="mini-player-status">
-            {image?.loaded ? <Bars moving={playback.playing} /> : null}
-            <Remaining duration={playback.duration} />
+            {playback.status === "failed" ? (
+              <span className="mini-player-error" role="status">Can’t play audio</span>
+            ) : (
+              <>
+                {image?.loaded ? <Bars moving={playback.playing} /> : null}
+                <Remaining duration={playback.duration} />
+              </>
+            )}
           </span>
         </span>
         <Transport playback={playback} />

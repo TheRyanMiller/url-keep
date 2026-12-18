@@ -19,6 +19,22 @@ afterEach(() => {
   delete root.dataset.palette;
   delete root.dataset.style;
   delete root.dataset.typeface;
+  delete root.dataset.spacing;
+});
+
+it("resets the reader to the current style while preserving mode, palette and density", () => {
+  render(<AppearanceSettings />);
+  for (const name of ["classic", "dark", "sage", "serif", "Large text size", "tight line spacing"]) {
+    fireEvent.click(option(name));
+  }
+  fireEvent.click(compact());
+  fireEvent.click(option("Reset typography"));
+  expect(root.dataset).toMatchObject({
+    style: "classic", typeface: "mono", theme: "dark", palette: "sage", spacing: "normal",
+  });
+  expect(option("Medium text size")).toHaveAttribute("aria-pressed", "true");
+  expect(compact()).toBeChecked();
+  expect(screen.queryByRole("button", { name: "Reset typography" })).toBeNull();
 });
 
 it("selects the style’s font and remembers a later font choice independently", () => {

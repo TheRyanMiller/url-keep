@@ -14,9 +14,17 @@ Search by title, author, site or URL. On the web, press `/` to focus search. Cho
 
 Once you’ve started reading, choose **Reading → In progress** to pick up where you left off on this device. **Unread** shows full articles you haven’t started and **Read** shows those you’ve finished. Use **All** within Reading to include links and previews.
 
+Already read an article elsewhere? Open its **…** menu in the library and choose **Mark read**. **Mark unread** clears your place in that copy. On iPhone and iPad, swipe right on a row to reveal the same actions. Reading progress stays on this device.
+
 ## Adjust the reading view
 
-URL Keep starts with the **Press** style and the black-and-white **Paper** palette. To change the typeface, colors or list density, open **Settings → Appearance** on the web or **Settings → Reading** on iPhone.
+URL Keep starts with the **Press** style and the black-and-white **Paper** palette. Open **Settings → Appearance** to change the style, colors or list density. While reading, use **Aa** to adjust the typeface, text size or line spacing. On the web, the left and right arrow keys move between choices.
+
+In articles with multiple headings, open **Contents** in the toolbar to jump to a section. A checkmark shows where you are. Choose **Start** to return to the title.
+
+## Listen to an article
+
+When narration is available, choose **Listen** to play a recording. Use the curved arrows to skip ten seconds, drag the slider to a passage, or select **1×** to change speed. Go back to the library to keep listening. Tap the title in the mini player to return to the article.
 
 ## Offline reading
 
@@ -26,7 +34,7 @@ Before a trip, check the counts in **Settings → Downloads** on iPhone or **Set
 
 Headphones on iPhone mark downloaded audio. On the web, open a narrated article to save the recording if offline audio is enabled and space allows. Some publisher images may still need a connection.
 
-Without a connection you can search, read, resume, mark videos watched, add links, rename saves and delete them. Changes stay on this device across restarts. On iPhone, tap the pending count to read a captured Safari page while it waits to send. A link alone needs the server to fetch its text. Open URL Keep when connected to send pending changes and check any that need attention. A deletion takes down the public link only after the server accepts it.
+Without a connection you can search, read, resume, mark videos watched, add links, rename saves and delete them. Changes stay on this device across restarts. On iPhone, tap the pending count and choose **Read saved page** to read a Safari capture while it waits to send. A link alone needs the server to fetch its text. Open URL Keep when connected to send pending changes and check any that need attention. A deletion takes down the public link only after the server accepts it.
 
 If your session expires, sign back in to the same account to send pending links, renames, deletions and video progress. Signing out yourself or clearing site data removes local copies and can discard unsent changes. Keep the app signed in while traveling. Browser storage can also be evicted if the device runs low on space.
 

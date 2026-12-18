@@ -15,6 +15,30 @@ struct ArticleBlock: Identifiable {
     }
 }
 
+/// Keep the block ID, so headings with the same title still lead to different passages.
+struct ReaderSection<ID: Hashable>: Identifiable, Equatable {
+    let id: ID
+    let number: Int?
+    let title: String
+    let level: Int
+    var saved = false
+}
+
+typealias ArticleSection = ReaderSection<Int>
+
+extension ReaderSection where ID == Int {
+    static func contents(_ blocks: [ArticleBlock]) -> [ArticleSection] {
+        var sections = [ArticleSection]()
+        for block in blocks {
+            guard case .heading(let level) = block.kind else { continue }
+            let title = String(block.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty else { continue }
+            sections.append(ArticleSection(id: block.id, number: sections.count + 1, title: title, level: level))
+        }
+        return sections
+    }
+}
+
 // Parse the saved HTML as data. No browser, script execution or document fetches.
 final class ArticleText {
     private struct Style {

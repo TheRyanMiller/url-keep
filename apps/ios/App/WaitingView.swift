@@ -6,6 +6,9 @@ struct WaitingView: View {
     let library: Library
     @Environment(\.dismiss) private var dismiss
     @Environment(\.pageColors) private var colors
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @AppStorage("readingStyle") private var style = ReadingStyle.standard
+    @AppStorage("typeface") private var typeface: Typeface?
     private struct Review: Identifiable {
         let item: QueuedSave
         let capture: CaptureReview
@@ -26,34 +29,50 @@ struct WaitingView: View {
                     .lineLimit(3)
             }.card(colors)
             ForEach(library.unsent) { item in
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(name(item)).lineLimit(2)
-                    Text("\(item.url.host ?? "") · \(status(item))").font(.footnote.weight(.medium))
-                        .foregroundStyle(colors.muted).lineLimit(1)
+                Section {
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(name(item)).font(Keep.title(style, typeface)).foregroundStyle(colors.ink)
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
+                            Text([item.url.host, status(item)].compactMap { $0 }.joined(separator: " · "))
+                                .font(Keep.meta).foregroundStyle(colors.muted)
+                        }
+                        Spacer(minLength: 0)
+                        ShareLink(item: item.url) { BarIcon("square.and.arrow.up") }
+                            .buttonStyle(.borderless).tint(colors.ink).accessibilityLabel("Share original")
+                            .padding(.trailing, -10)
+                    }
                     if item.html != nil, item.unseen != true {
-                        NavigationLink("Read saved page") { WaitingPage(item: item) }
+                        NavigationLink { WaitingPage(item: item) } label: {
+                            Label("Read saved page", systemImage: "book")
+                        }
                     }
-                    ShareLink(item: item.url) { Label("Share original", systemImage: "link") }
-                        .buttonStyle(.borderless).font(.footnote)
                     if item.held != nil {
-                        HStack(spacing: 20) {
+                        HStack(spacing: 12) {
                             if item.held == .conflict {
-                                Button("Review new copy") { Task { await review(item) } }
+                                Button("Review new copy", systemImage: "doc.text.magnifyingglass") { Task { await review(item) } }
                             } else {
-                                Button("Retry") { Task { await retry(item) } }
+                                Button("Retry", systemImage: "arrow.clockwise") { Task { await retry(item) } }
                             }
-                            Button("Discard", role: .destructive) { discarding = item }
-                        }.buttonStyle(.borderless).font(.footnote).padding(.top, 2)
+                            Spacer(minLength: 0)
+                            Button(role: .destructive) { discarding = item } label: { BarIcon("trash") }
+                                .accessibilityLabel("Discard").padding(.trailing, -10)
+                        }.buttonStyle(.borderless).tint(colors.accent)
                     }
-                }
-            }.card(colors)
+                }.card(colors)
+            }
             if let problem { Text(problem).foregroundStyle(.red).card(colors) }
         }
         .disabled(busy)
         .readingForm()
         .navigationTitle("Waiting to send").navigationBarTitleDisplayMode(.inline)
-        .toolbar { DoneButton { dismiss() } }
-        .presentationDetents([.medium, .large])
+        .toolbar {
+            if busy {
+                ToolbarItem(placement: .topBarLeading) { ProgressView().accessibilityLabel("Checking copy") }.flat()
+            }
+            DoneButton { dismiss() }
+        }
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         .sheet(item: $reviewing) { pending in
             CaptureReviewView(review: pending.capture) {
                 reviewing = nil
@@ -121,25 +140,52 @@ struct WaitingView: View {
 // A captured page can be read before the server has extracted the article. Render text only.
 private struct WaitingPage: View {
     let item: QueuedSave
-    @State private var paragraphs: [String]?
+    var typography = ReaderTypography()
+    @Environment(\.pageColors) private var colors
+    @State private var paragraphs: [ArticleBlock]?
+    @State private var sections = [ArticleSection]()
+    @State private var position: Int?
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
-                Text(item.title ?? item.url.absoluteString).font(.title2.bold())
+            LazyVStack(alignment: .leading, spacing: typography.paragraphSpacing) {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let host = item.url.host { Text(host).font(Keep.meta).foregroundStyle(colors.muted) }
+                    ReaderHeadline(title: item.title ?? item.url.absoluteString)
+                }.id(-1)
                 if let paragraphs {
-                    if paragraphs.isEmpty { Text("No readable text in this page.").foregroundStyle(.secondary) }
-                    ForEach(paragraphs.indices, id: \.self) { i in Text(paragraphs[i]) }
+                    if paragraphs.isEmpty { Text("No readable text on this page.").foregroundStyle(colors.muted) }
+                    ForEach(paragraphs) { block in
+                        let text = Text(verbatim: String(block.text.characters))
+                        if case let .heading(level) = block.kind {
+                            text.font(typography.heading(level)).foregroundStyle(colors.ink).accessibilityAddTraits(.isHeader)
+                        } else {
+                            text.font(typography.font).lineSpacing(typography.lineSpacing).foregroundStyle(colors.readerInk)
+                        }
+                    }
                 } else { ProgressView() }
-            }.textSelection(.enabled).padding(24)
+            }
+            .scrollTargetLayout()
+            .textSelection(.enabled)
+            .frame(maxWidth: 640, alignment: .leading).padding(24)
         }
-        .navigationTitle("Saved page").navigationBarTitleDisplayMode(.inline)
+        .scrollPosition(id: $position, anchor: .top)
+        .background(colors.page.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            ReaderBar {
+                ArticleContentsButton(sections: sections, position: $position)
+                ReadingStyleButton()
+            }
+        }
         .task {
-            paragraphs = await Task.detached(priority: .userInitiated) {
+            let parsed = await Task.detached(priority: .userInitiated) {
                 guard let html = item.html, let blocks = try? ArticleText.parse(Data(html.utf8), base: item.url)
-                else { return [String]() }
-                return blocks.compactMap { $0.text.characters.isEmpty ? nil : String($0.text.characters) }
+                else { return [ArticleBlock]() }
+                return blocks.filter { !$0.text.characters.isEmpty }
             }.value
+            paragraphs = parsed
+            sections = ArticleSection.contents(parsed)
         }
     }
 }

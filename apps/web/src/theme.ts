@@ -7,12 +7,16 @@ export type Typeface = (typeof styles)[Style];
 export const palettes = ["paper", "graphite", "sage", "atlantic", "plum"] as const;
 export type Palette = (typeof palettes)[number];
 export type ThemePreference = "system" | "light" | "dark";
+export type ReaderTextSize = "s" | "m" | "l";
+export type LineSpacing = "tight" | "normal" | "loose";
 
 type Appearance = {
   preference: ThemePreference;
   palette: Palette;
   style: Style;
   typeface: Typeface;
+  textSize: ReaderTextSize;
+  spacing: LineSpacing;
   compact: boolean;
 };
 
@@ -21,6 +25,8 @@ const keys = {
   palette: "url_keep_palette",
   style: "url_keep_style",
   typeface: "url_keep_typeface",
+  textSize: "url_keep_reader_text_size",
+  spacing: "url_keep_reader_spacing",
   compact: "url_keep_compact",
 };
 
@@ -34,11 +40,15 @@ function read(): Appearance {
     const style = preset === "classic" || preset === "calm" ? preset : "press";
     const palette = localStorage.getItem(keys.palette);
     const face = localStorage.getItem(keys.typeface);
+    const size = localStorage.getItem(keys.textSize);
+    const spacing = localStorage.getItem(keys.spacing);
     return {
       preference: mode === "light" || mode === "dark" ? mode : "system",
       palette: palettes.find((name) => name === palette) ?? "paper",
       style,
       typeface: face === "mono" || face === "serif" || face === "sans" ? face : styles[style],
+      textSize: size === "s" || size === "l" ? size : "m",
+      spacing: spacing === "tight" || spacing === "loose" ? spacing : "normal",
       compact: localStorage.getItem(keys.compact) === "true",
     };
   } catch {
@@ -47,6 +57,8 @@ function read(): Appearance {
       palette: "paper",
       style: "press",
       typeface: styles.press,
+      textSize: "m",
+      spacing: "normal",
       compact: false,
     };
   }
@@ -67,6 +79,7 @@ function apply(choice: Appearance) {
   root.dataset.palette = current.palette;
   root.dataset.style = current.style;
   root.dataset.typeface = current.typeface;
+  root.dataset.spacing = current.spacing;
   // The browser's own bars take the page color, whichever scheme the system reports.
   const page = getComputedStyle(root).backgroundColor;
   for (const bar of document.querySelectorAll('meta[name="theme-color"]')) {
@@ -117,6 +130,9 @@ export function useTheme() {
     setPalette: (palette: Palette) => update({ palette }),
     setStyle: (style: Style) => update({ style, typeface: styles[style] }),
     setTypeface: (typeface: Typeface) => update({ typeface }),
+    setTextSize: (textSize: ReaderTextSize) => update({ textSize }),
+    setSpacing: (spacing: LineSpacing) => update({ spacing }),
+    resetTypography: () => update({ textSize: "m", spacing: "normal", typeface: styles[current.style] }),
     setCompact: (compact: boolean) => update({ compact }),
   };
 }

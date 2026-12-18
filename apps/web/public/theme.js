@@ -11,12 +11,13 @@
     atlantic: ["#f3f6f9", "#0e1218"],
     plum: ["#f9f4f6", "#120f11"],
   };
-  let theme, style, face, palette;
+  let theme, style, face, palette, spacing;
   try {
     theme = localStorage.getItem("url_keep_theme");
     style = localStorage.getItem("url_keep_style");
     palette = localStorage.getItem("url_keep_palette");
     face = localStorage.getItem("url_keep_typeface");
+    spacing = localStorage.getItem("url_keep_reader_spacing");
   } catch {}
   if (theme !== "dark" && theme !== "light") {
     theme = window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
@@ -27,6 +28,7 @@
   root.dataset.palette = palette;
   root.dataset.style = style;
   root.dataset.typeface = Object.values(faces).includes(face) ? face : faces[style];
+  root.dataset.spacing = spacing === "tight" || spacing === "loose" ? spacing : "normal";
 
   // The browser's bars start in the chosen scheme even when the system is in the other one.
   const page = pages[palette][theme === "dark" ? 1 : 0];

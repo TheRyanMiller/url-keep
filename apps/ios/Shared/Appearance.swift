@@ -104,6 +104,30 @@ enum Keep {
     static let label = Font.system(.caption, weight: .semibold)
 }
 
+/// One primary action, from connecting a server to adding the first save.
+struct KeepActionStyle: ButtonStyle {
+    var expanded = false
+    var busy = false
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.pageColors) private var colors
+    @Environment(\.accessibilityReduceMotion) private var still
+    @AppStorage("readingStyle") private var style = ReadingStyle.standard
+
+    func makeBody(configuration: Configuration) -> some View {
+        let quiet = !enabled && !busy
+        configuration.label
+            .font(Keep.control)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 8)
+            .frame(maxWidth: expanded ? .infinity : nil, minHeight: expanded ? 50 : 44)
+            .foregroundStyle(quiet ? colors.faint : colors.onAccent)
+            .background(quiet ? colors.accent.opacity(0.09) : colors.accent, in: RoundedRectangle(cornerRadius: style.radius))
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .scaleEffect(configuration.isPressed && !still ? 0.98 : 1)
+            .animation(still ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
+    }
+}
+
 /// The thin line between two things on a page.
 struct Hairline: View {
     var strong = false
@@ -116,9 +140,13 @@ struct Hairline: View {
 }
 
 extension View {
+    func keepFeedback<T: Equatable>(_ feedback: SensoryFeedback, trigger: T) -> some View {
+        sensoryFeedback(feedback, trigger: trigger) { _, _ in KeepAppearance.hapticsEnabled }
+    }
+
     /// A group's label: small capitals in the quietest text.
-    func groupLabel(_ colors: PageColors) -> some View {
-        font(Keep.label).textCase(.uppercase).tracking(1).foregroundStyle(colors.faint)
+    func groupLabel(_ colors: PageColors, prominent: Bool = false) -> some View {
+        font(Keep.label).textCase(.uppercase).tracking(1).foregroundStyle(prominent ? colors.ink : colors.faint)
     }
 }
 
@@ -127,9 +155,10 @@ extension EnvironmentValues {
 }
 
 struct KeepAppearance: ViewModifier {
-    // What follows the user into the share sheet: the mode, the palette, and a request to forget
-    // the sites they signed in to there. The app clears its own store separately.
+    // The share sheet follows the app's colors and haptics, and can be asked to clear its sign-ins.
     static let forgetSites = "forgetWebsiteSignIns"
+    static let hapticsKey = "hapticFeedback"
+    static var hapticsEnabled: Bool { store.object(forKey: hapticsKey) as? Bool ?? true }
     static let store: UserDefaults = {
         guard let group = Bundle.main.object(forInfoDictionaryKey: "URLKeepAppGroup") as? String,
               FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) != nil,

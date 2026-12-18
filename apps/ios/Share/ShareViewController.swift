@@ -63,6 +63,7 @@ final class ShareViewController: UIViewController {
 
 private struct SaveView: View {
     @Environment(\.pageColors) private var colors
+    @Environment(\.accessibilityReduceMotion) private var still
     let share: ShareSave
 
     var body: some View {
@@ -79,7 +80,9 @@ private struct SaveView: View {
         .font(.callout)
         .foregroundStyle(colors.ink, colors.muted)
         .accessibilityElement(children: .contain)
-        .sensoryFeedback(.impact(weight: .light), trigger: share.placed) { _, placed in placed }
+        .sensoryFeedback(.impact(weight: .light), trigger: share.placed) { _, placed in
+            placed && KeepAppearance.hapticsEnabled
+        }
         .onChange(of: share.placed) { _, placed in
             if placed { UIAccessibility.post(notification: .announcement, argument: "Saved") }
         }
@@ -89,12 +92,12 @@ private struct SaveView: View {
     private var moment: some View {
         VStack(spacing: 10) {
             Mark(sliding: share.sliding, placed: share.placed)
-                .animation(.easeOut(duration: ShareSave.slip), value: share.sliding)
+                .animation(still ? nil : .easeOut(duration: ShareSave.slip), value: share.sliding)
             Text("Saved").font(.headline)
                 .opacity(share.placed ? 1 : 0)
                 .accessibilityHidden(!share.placed)
         }
-        .animation(.easeOut(duration: 0.09), value: share.placed)
+        .animation(still ? nil : .easeOut(duration: 0.09), value: share.placed)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 

@@ -41,6 +41,7 @@ struct LibraryEdit: Codable, Identifiable, Equatable {
 struct ReadingPlace: Codable, Equatable {
     let block: Int
     let fraction: Double
+    static let finished = ReadingPlace(block: -1, count: 0, atEnd: true)
 
     init(block: Int, count: Int, atEnd: Bool) {
         self.block = min(block, count - 1)

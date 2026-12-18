@@ -22,12 +22,10 @@ struct XReaderView<Actions: View>: View {
     let entry: Entry
     @ViewBuilder let actions: () -> Actions
     @Environment(\.pageColors) private var colors
-    @Environment(\.colorScheme) private var scheme
     @State private var thread: XThread?
     @State private var requesting = false
     @State private var requested = false
     @State private var error: String?
-    @State private var preferences = false
     @State private var single = false
     @State private var outline = false
     @State private var jump: String?
@@ -59,8 +57,7 @@ struct XReaderView<Actions: View>: View {
                     Button { outline = true } label: { BarIcon("list.bullet") }
                         .accessibilityLabel("Jump to post or section")
                 }
-                Button { preferences = true } label: { BarIcon("textformat.size") }
-                    .accessibilityLabel("Reading style")
+                ReadingStyleButton()
                 Menu {
                     if let thread {
                         Button("Start", systemImage: "arrow.up.to.line") { single = false; jump = "start" }
@@ -79,16 +76,6 @@ struct XReaderView<Actions: View>: View {
                     actions()
                 } label: { BarIcon("ellipsis") }.accessibilityLabel("X reader actions")
             }
-        }
-        .sheet(isPresented: $preferences) {
-            NavigationStack {
-                Form { ReaderPreferences().card(colors) }
-                    .readingForm()
-                    .navigationTitle("Reading style").navigationBarTitleDisplayMode(.inline)
-                    .toolbar { DoneButton { preferences = false } }
-            }
-            .preferredColorScheme(scheme)
-            .presentationDetents([.height(530), .large])
         }
         .task(id: x?.copyID) {
             if x?.copyID != nil { await read() }
@@ -123,7 +110,7 @@ struct XReaderView<Actions: View>: View {
     private var unavailable: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Text(entry.title).font(.title2.bold()).foregroundStyle(colors.ink)
+                ReaderHeadline(title: entry.title, compact: true)
                 if let handle = x?.handle { Text("@" + handle).font(.callout).foregroundStyle(.secondary) }
                 if busy || (x?.copyID != nil && error == nil) {
                     ProgressView(busy ? "Getting the author’s posts…" : "Opening…")
@@ -208,19 +195,13 @@ private struct XDocument: View {
     @Environment(\.pageColors) private var colors
     @Environment(\.scenePhase) private var phase
     @Environment(\.colorScheme) private var scheme
-    @AppStorage("readerSize") private var size = 19
-    @AppStorage("typeface") private var typeface: Typeface?
-    @AppStorage("readerSpacing") private var spacing = "Normal"
-    @AppStorage("readingStyle") private var style = ReadingStyle.standard
-    @ScaledMetric private var scale = 1.0
+    var typography = ReaderTypography()
     @State private var position: String?
     @State private var atEnd = false
     @State private var progress = ReadingProgress()
     @State private var adding: URL?
     @State private var items = [XThread.SectionItem]()
 
-    private var leading: CGFloat { spacing == "Tight" ? 0.20 : spacing == "Loose" ? 0.48 : 0.31 }
-    private var font: Font { .system(size: CGFloat(size) * scale, design: style.design(typeface)) }
     private var saved: [Entry] { entry.saves(in: library.entries) }
     private var ids: Set<String> { Set(saved.compactMap { $0.x?.post_id }) }
 
@@ -232,7 +213,7 @@ private struct XDocument: View {
     var body: some View {
         let anchors = ids
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 18 * leading / 0.31) {
+            LazyVStack(alignment: .leading, spacing: typography.paragraphSpacing) {
                 if hasHeader { overview.id("start") }
                 ForEach(single ? items.filter { $0.post.id == entry.x?.post_id } : items) { item in
                     section(item, saved: anchors.contains(item.post.id)).id(item.id)
@@ -251,8 +232,8 @@ private struct XDocument: View {
                 progress.fraction = value
                 atEnd = value == 1
             }
-            .font(font)
-            .lineSpacing(CGFloat(size) * scale * leading)
+            .font(typography.font)
+            .lineSpacing(typography.lineSpacing)
             .textSelection(.enabled)
             .frame(maxWidth: 640, alignment: .leading)
             .padding(.horizontal, 22).padding(.vertical, 22)
@@ -280,11 +261,12 @@ private struct XDocument: View {
         .onDisappear { remember() }
         .onChange(of: phase) { if phase != .active { remember() } }
         .sheet(isPresented: $outline) {
-            contents.preferredColorScheme(scheme).presentationDetents([.medium, .large])
+            contents.preferredColorScheme(scheme)
         }
         .sheet(isPresented: .init(get: { adding != nil }, set: { if !$0 { adding = nil } })) {
             NavigationStack { EditView(library: library, entry: nil, initialURL: adding) }
                 .preferredColorScheme(scheme)
+                .presentationDetents([.medium, .large])
         }
     }
 
@@ -325,40 +307,29 @@ private struct XDocument: View {
 
     private var contents: some View {
         let anchors = ids
-        return NavigationStack {
-            List {
-                Button("Start", systemImage: "arrow.up.to.line") { go("start") }.card(colors)
-                ForEach(items) { item in
-                    switch item.kind {
-                    case let .opening(headline) where copy.posts.count > 1:
-                        Button {
-                            go(item.id)
-                        } label: {
-                            HStack(alignment: .firstTextBaseline, spacing: 14) {
-                                Text(String(format: "%02d", item.index + 1)).font(Keep.meta).foregroundStyle(colors.muted)
-                                Text(headline ?? item.post.parts.first?.text ?? "Post \(item.index + 1)").lineLimit(2)
-                                Spacer()
-                                if anchors.contains(item.post.id) {
-                                    Image(systemName: "bookmark.fill").accessibilityLabel("Saved here")
-                                }
-                            }
-                        }.card(colors)
-                    case let .block(block):
-                        if let title = block.title {
-                            Button(title) { go(item.id) }
-                                .padding(.leading, block.kind == "subheading" ? 20 : 0).card(colors)
-                        }
-                    default: EmptyView()
-                    }
+        var sections = [ReaderSection<String>]()
+        var current = "start"
+        for item in items {
+            switch item.kind {
+            case let .opening(headline) where copy.posts.count > 1:
+                sections.append(.init(id: item.id, number: item.index + 1,
+                                     title: headline ?? item.post.parts.first?.text ?? "Post \(item.index + 1)",
+                                     level: 0, saved: anchors.contains(item.post.id)))
+            case let .block(block):
+                if let title = block.title {
+                    sections.append(.init(id: item.id, number: copy.posts.count == 1 ? sections.count + 1 : nil,
+                                          title: title, level: block.kind == "subheading" ? 2 : 1))
                 }
+            default: break
             }
-            .readingForm()
-            .navigationTitle("Jump to").navigationBarTitleDisplayMode(.inline)
-            .toolbar { DoneButton { outline = false } }
+            if item.id == position { current = sections.last?.id ?? "start" }
+        }
+        return ReaderContents(title: copy.posts.count > 1 ? "Jump to post" : "Contents",
+                              sections: sections, start: "start", current: current) { target in
+            single = false
+            jump = target
         }
     }
-
-    private func go(_ target: String) { single = false; outline = false; jump = target }
 
     @ViewBuilder private func section(_ item: XThread.SectionItem, saved: Bool) -> some View {
         let post = item.post
@@ -376,15 +347,14 @@ private struct XDocument: View {
                 }
                 if let headline {
                     Text(headline)
-                        .font(.system(size: CGFloat(size) * scale * (item.index == 0 ? 1.54 : 1.29),
-                                      weight: .semibold, design: style.design(typeface)))
+                        .font(typography.heading(item.index == 0 ? 1 : 2))
                         .lineSpacing(3).foregroundStyle(colors.ink).accessibilityAddTraits(.isHeader)
                 }
                 XByline(copy: copy, post: post)
             }
         case let .paragraph(parts): XText(parts: parts)
         case .attachments: XAttachments(copy: copy, post: post)
-        case let .block(block): XBlockView(copy: copy, post: post, block: block, font: font)
+        case let .block(block): XBlockView(copy: copy, post: post, block: block)
         case .closing:
             VStack(alignment: .leading, spacing: 18) {
                 if post.preview {
@@ -478,8 +448,10 @@ private struct XByline: View {
                         if let avatar {
                             Image(uiImage: avatar).resizable().scaledToFill().frame(width: 36, height: 36).clipShape(Circle())
                         } else {
-                            XMark().frame(width: 20, height: 20).frame(width: 36, height: 36)
-                                .background(colors.sunken, in: Circle())
+                            let initial = post.name.first { $0.isLetter || $0.isNumber } ?? post.handle.first
+                            Text(initial?.uppercased() ?? "").font(Keep.control).lineLimit(1).minimumScaleFactor(0.6)
+                                .frame(width: 36, height: 36).background(colors.ink.opacity(0.07), in: Circle())
+                                .accessibilityHidden(true)
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(post.name).font(.subheadline.weight(.semibold)).foregroundStyle(colors.ink).lineLimit(2)
@@ -511,19 +483,14 @@ private struct XBlockView: View {
     let copy: XThread
     let post: XThread.Post
     let block: XThread.Block
-    let font: Font
+    var typography = ReaderTypography()
     @Environment(\.pageColors) private var colors
-    @AppStorage("readerSize") private var size = 19
-    @AppStorage("typeface") private var typeface: Typeface?
-    @AppStorage("readingStyle") private var style = ReadingStyle.standard
-    @ScaledMetric private var scale = 1.0
 
     var body: some View {
         let text = XText(parts: block.parts)
         switch block.kind {
         case "heading", "subheading":
-            text.font(.system(size: CGFloat(size) * scale * (block.kind == "heading" ? 1.3 : 1.12),
-                              weight: .semibold, design: style.design(typeface)))
+            text.font(typography.heading(block.kind == "heading" ? 2 : 3))
                 .lineSpacing(3).foregroundStyle(colors.ink).padding(.top, 12).accessibilityAddTraits(.isHeader)
         case "list", "number":
             HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -537,8 +504,8 @@ private struct XBlockView: View {
                 .overlay(alignment: .leading) { Rectangle().fill(colors.accent.opacity(0.5)).frame(width: 3) }
         case "code":
             ScrollView(.horizontal) {
-                text.font(font.monospaced()).fixedSize().padding(14)
-            }.background(colors.sunken, in: RoundedRectangle(cornerRadius: 6))
+                text.monospaced().fixedSize().padding(14)
+            }.background(colors.sunken, in: RoundedRectangle(cornerRadius: typography.radius))
         case "divider": Divider().padding(.vertical, 8)
         case "media":
             if let image = block.image { XPhoto(copy: copy, post: post, media: image) }
@@ -572,7 +539,7 @@ private struct XQuote: View {
             if !long || expanded {
                 XAttachments(copy: copy, post: post)
                 ForEach(Array((post.blocks ?? []).enumerated()), id: \.offset) { _, block in
-                    XBlockView(copy: copy, post: post, block: block, font: .callout)
+                    XBlockView(copy: copy, post: post, block: block)
                 }
             }
             if long {

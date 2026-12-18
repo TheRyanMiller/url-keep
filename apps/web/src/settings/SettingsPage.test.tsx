@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import { Videos } from "../video/context";
@@ -13,12 +13,14 @@ const client = {
   issueCode: vi.fn(),
 };
 const setFull = vi.fn();
+const logout = vi.fn();
+const manager = { getLibrary: vi.fn() };
 const persist = vi.fn();
 const worker = Object.assign(new EventTarget(), { controller: null as object | null });
 
 vi.mock("../session", () => ({
-  useAuth: () => ({ client, user: { owner: true }, instance: { capabilities: {} } }),
-  useOffline: () => ({ online: true, full: false, setFull, coverage: { stored: 20, total: 96 } }),
+  useAuth: () => ({ client, logout, user: { owner: true }, instance: { capabilities: {} } }),
+  useOffline: () => ({ manager, online: true, full: false, setFull, coverage: { stored: 20, total: 96 } }),
 }));
 
 beforeEach(() => {
@@ -41,6 +43,35 @@ afterEach(() => {
 it("shows the actual offline count without suggesting that limited downloads failed", () => {
   expect(screen.getByText("20 of 96 items on this device")).toBeVisible();
   expect(screen.queryByText(/retry downloads/)).toBeNull();
+});
+
+it("signs out directly when all changes have synced", async () => {
+  manager.getLibrary.mockResolvedValue({ pending: [] });
+  await act(async () => { fireEvent.click(screen.getByText("Sign out")); });
+  expect(logout).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("protects unsent changes even when the local queue can’t be checked", async () => {
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+    close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } },
+  });
+  manager.getLibrary.mockResolvedValueOnce({ pending: [{}, {}] }).mockRejectedValueOnce(new Error());
+  const button = screen.getByText("Sign out");
+  fireEvent.click(button);
+  const dialog = await screen.findByRole("dialog", { name: "Sign out?" });
+  expect(dialog).toHaveTextContent("2 changes haven’t synced yet");
+  const cancel = within(dialog).getByText("Cancel");
+  expect(cancel).toHaveFocus();
+  fireEvent.click(cancel);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(button);
+  const warning = await screen.findByRole("dialog", { name: "Sign out?" });
+  expect(warning).toHaveTextContent("Couldn’t check for unsent changes");
+  expect(logout).not.toHaveBeenCalled();
+  fireEvent.click(within(warning).getByText("Sign out"));
+  expect(logout).toHaveBeenCalledOnce();
 });
 
 it("warns until the browser has installed the app even when articles have already downloaded", () => {

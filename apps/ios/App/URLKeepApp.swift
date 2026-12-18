@@ -143,7 +143,7 @@ private struct ConnectionView: View {
                     heading(server.info.setup_required ? "Set up your library" : redeeming ? "Set a password" : "Sign in")
                     credentials
                     if !server.info.setup_required {
-                        Button(redeeming ? "Back to sign in" : "Use a setup or recovery code",
+                        Button(redeeming ? "Back to sign in" : "Use an invitation or recovery code",
                                systemImage: redeeming ? "arrow.left" : "key") {
                             redeeming.toggle()
                             password = ""
@@ -161,10 +161,10 @@ private struct ConnectionView: View {
                             .font(.callout).foregroundStyle(colors.muted)
                     }
                     VStack(alignment: .leading, spacing: 8) {
-                        label("Server URL")
+                        label("Server address")
                         field(.address, symbol: "link") {
                             TextField("https://keep.example.com", text: $address)
-                                .accessibilityLabel("Server URL")
+                                .accessibilityLabel("Server address")
                                 .keyboardType(.URL).textContentType(.URL)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                                 .focused($focus, equals: .address).submitLabel(.go)
@@ -262,7 +262,7 @@ private struct ConnectionView: View {
     }
 
     private func heading(_ text: String) -> some View {
-        Text(text).font(.system(.title2, design: style.design(nil), weight: .bold)).tracking(-0.4)
+        Text(text).font(.system(.title, design: style.design(nil), weight: .bold)).tracking(-0.5)
     }
 
     private func label(_ text: String) -> some View {
@@ -271,26 +271,14 @@ private struct ConnectionView: View {
 
     // The one filled button on the screen. While it works it shows a spinner in place of its words.
     private func action(_ label: String, disabled: Bool, run: @escaping () async -> Void) -> some View {
-        // With nothing to send yet the button is quiet, and its word stays readable.
-        let quiet = disabled && !busy
-        return Button { Task { await run() } } label: {
+        Button { Task { await run() } } label: {
             ZStack {
                 Text(label).opacity(busy ? 0 : 1)
                 if busy { ProgressView().tint(colors.onAccent) }
             }
-            .font(Keep.control).frame(maxWidth: .infinity, minHeight: 50)
-            .foregroundStyle(quiet ? colors.faint : colors.onAccent)
-            .background(quiet ? colors.accent.opacity(0.09) : colors.accent, in: RoundedRectangle(cornerRadius: style.radius))
         }
-        .buttonStyle(FilledButton()).disabled(disabled)
+        .buttonStyle(KeepActionStyle(expanded: true, busy: busy)).disabled(disabled)
         .accessibilityLabel(label).accessibilityValue(busy ? "Working" : "")
-    }
-
-    // Draws the label as given: the system would fade a disabled one, and this one sets its own colours.
-    private struct FilledButton: ButtonStyle {
-        func makeBody(configuration: Configuration) -> some View {
-            configuration.label.opacity(configuration.isPressed ? 0.8 : 1)
-        }
     }
 
     private func connect() async {

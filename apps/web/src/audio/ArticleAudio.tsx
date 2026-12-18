@@ -1,9 +1,9 @@
 import type { UrlKeepClient } from "@url-keep/api-client";
 import type { ReadyNarrationSummary } from "@url-keep/shared";
-import { AudioLines, CircleArrowDown, CloudCheck, Play, RefreshCw } from "lucide-react";
+import { AudioLines, CircleArrowDown, CloudCheck, RefreshCw } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { Bars } from "../ui";
-import { AudioPlayer, SpeedControl } from "./AudioPlayer";
+import { AudioPlayer, formatPlaybackTime, PlaySymbol, SpeedControl } from "./AudioPlayer";
 import { warmAudio } from "./offline-audio";
 import {
   close,
@@ -31,9 +31,15 @@ function minutes(seconds: number) {
 }
 
 function Remaining() {
-  const { duration } = usePlayback();
+  const { duration, playing } = usePlayback();
   const time = usePlaybackTime();
-  return <>{minutes(Math.max(0, duration - time))} left</>;
+  return (
+    <>
+      <Bars moving={playing} />
+      <span className="visually-hidden">Time remaining </span>
+      <span><span aria-hidden="true">−</span>{formatPlaybackTime(Math.max(0, duration - time))}</span>
+    </>
+  );
 }
 
 function ReadyAudio({
@@ -100,19 +106,15 @@ function ReadyAudio({
             type="button"
           >
             <span className="listen-play" aria-hidden="true">
-              {failure ? <RefreshCw size={16} /> : active && playing ? (
-                <Bars moving={playback.playing} />
-              ) : (
-                <Play fill="currentColor" size={15} strokeWidth={1} />
-              )}
+              {failure ? <RefreshCw size={16} /> : <PlaySymbol active={active && playing} />}
             </span>
             {active ? action : "Listen"}
           </button>
-          <span className="listen-time" id={playerId + "-time"}>
+          <span className="listen-time" data-active={active} id={playerId + "-time"}>
             {active ? <Remaining /> : minutes(summary.duration_ms / 1000)}
           </span>
         </div>
-        {saved ? (
+        {active ? null : saved ? (
           <span className="listen-saved" title="Saved on this device">
             <CloudCheck aria-label="Saved on this device" role="img" size={17} />
           </span>

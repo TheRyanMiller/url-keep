@@ -87,8 +87,12 @@ describe("AudioPlayer", () => {
     expect(media.time).toBe(10);
     expect(JSON.parse(window.localStorage.getItem(positionKey)!)).toEqual({ position: 10 });
 
-    fireEvent.click(screen.getByRole("button", { name: "Pause article audio" }));
+    const pause = screen.getByRole("button", { name: "Pause article audio" });
+    const symbol = pause.querySelector(".play-symbol");
+    expect(symbol).toHaveAttribute("data-active", "true");
+    fireEvent.click(pause);
     expect(getPlayback().playing).toBe(false);
+    expect(symbol).toHaveAttribute("data-active", "false");
     fireEvent.click(screen.getByRole("button", { name: "Play article audio" }));
     expect(await screen.findByRole("button", { name: "Pause article audio" })).toBeInTheDocument();
 
@@ -140,12 +144,27 @@ describe("AudioPlayer", () => {
 
     fireEvent.change(position, { target: { value: "75" } });
     expect(position).toHaveAttribute("aria-valuetext", "1:15 of 2:00");
+    expect(document.querySelector(".scrub-preview")).toHaveTextContent("1:15");
     // The recording keeps playing where it was until the thumb is let go.
     expect(media.time).toBe(0);
 
     fireEvent.pointerUp(position);
+    expect(document.querySelector(".scrub-preview")).toBeNull();
     expect(media.time).toBe(75);
     expect(JSON.parse(window.localStorage.getItem(positionKey)!)).toEqual({ position: 75 });
+  });
+
+  it("discards a canceled scrub without seeking or saving the provisional position", async () => {
+    render(<AudioPlayer />);
+    await playing();
+    const slider = screen.getByRole("slider");
+    act(() => media.advance(42));
+    fireEvent.change(slider, { target: { value: "81" } });
+    fireEvent.pointerCancel(slider);
+    fireEvent.pointerUp(slider);
+    expect(slider).toHaveAttribute("aria-valuetext", "0:42 of 2:00");
+    expect(media.time).toBe(42);
+    expect(document.querySelector(".scrub-preview")).toBeNull();
   });
 
   it("moves in useful steps from the keyboard", async () => {
@@ -160,6 +179,8 @@ describe("AudioPlayer", () => {
     expect(media.time).toBe(15);
     fireEvent.keyDown(position, { key: "Home" });
     expect(media.time).toBe(0);
+    fireEvent.keyDown(position, { key: "End" });
+    expect(media.time).toBe(120);
   });
 
   it("offers a retry in place of play when the recording cannot be had", async () => {

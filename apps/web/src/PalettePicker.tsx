@@ -1,9 +1,10 @@
 import { palettes, useTheme } from "./theme";
+import { selectWithArrows } from "./ui";
 
 export function PalettePicker() {
   const { palette, setPalette } = useTheme();
   return (
-    <span className="palette-options" role="group" aria-label="palette">
+    <span className="palette-options" role="group" aria-label="palette" onKeyDown={selectWithArrows}>
       {palettes.map((name) => (
         <button
           key={name}
@@ -13,10 +14,7 @@ export function PalettePicker() {
           onClick={() => setPalette(name)}
           type="button"
         >
-          <span className="palette-preview" aria-hidden="true">
-            <span data-palette={name}>Aa</span>
-            <span data-palette={name}>Aa</span>
-          </span>
+          <span className="palette-preview" data-palette={name} aria-hidden="true">Aa</span>
           <span className="palette-caption">{name}</span>
         </button>
       ))}

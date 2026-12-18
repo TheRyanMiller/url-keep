@@ -20,6 +20,7 @@ afterEach(() => {
   delete root.dataset.palette;
   delete root.dataset.style;
   delete root.dataset.typeface;
+  delete root.dataset.spacing;
 });
 
 it("starts in the Press style with light bars when nothing is saved", () => {
@@ -28,6 +29,7 @@ it("starts in the Press style with light bars when nothing is saved", () => {
     theme: "light",
     style: "press",
     typeface: "serif",
+    spacing: "normal",
     palette: "paper",
   });
   expect(bars()).toEqual(["#fdfdfd", "#fdfdfd"]);
@@ -51,14 +53,17 @@ it("paints both browser bars with the selected palette in either mode before Rea
 });
 
 it("keeps a typeface chosen apart from the style and ignores values it does not know", () => {
+  localStorage.setItem("url_keep_reader_spacing", "tight");
   localStorage.setItem("url_keep_style", "calm");
   localStorage.setItem("url_keep_palette", "constructor");
   localStorage.setItem("url_keep_typeface", "mono");
   new Function(boot)();
+  expect(root.dataset.spacing).toBe("tight");
   expect(root.dataset).toMatchObject({ style: "calm", typeface: "mono", palette: "paper" });
 
   localStorage.setItem("url_keep_style", "other");
+  localStorage.setItem("url_keep_reader_spacing", "other");
   localStorage.setItem("url_keep_typeface", "other");
   new Function(boot)();
-  expect(root.dataset).toMatchObject({ style: "press", typeface: "serif" });
+  expect(root.dataset).toMatchObject({ style: "press", typeface: "serif", spacing: "normal" });
 });

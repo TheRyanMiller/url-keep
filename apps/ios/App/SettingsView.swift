@@ -7,6 +7,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.pageColors) private var colors
     @AppStorage("compactList") private var compactList = false
+    @AppStorage(KeepAppearance.hapticsKey, store: KeepAppearance.store) private var haptics = true
     @State private var signingOut = false
     @State private var clearing = false
     @State private var forgetting = false
@@ -33,13 +34,14 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section {
+                ReaderPreferences()
                 Toggle(isOn: $compactList) {
                     Text("Compact list").frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                         .onTapGesture { compactList.toggle() }
                 }.tint(colors.accent)
-                ReaderPreferences()
-            } header: { head("Reading") }.card(colors)
+                Toggle("Haptic feedback", isOn: $haptics).tint(colors.accent)
+            } header: { head("Appearance") }.card(colors)
             Section {
                 MenuRow("Download", selection: $library.policy) {
                     ForEach(DownloadPolicy.allCases, id: \.self) { policy in
@@ -198,6 +200,23 @@ struct InfoTip: View {
     }
 }
 
+struct ReaderPreferencesSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.pageColors) private var colors
+
+    var body: some View {
+        NavigationStack {
+            Form { ReaderPreferences().card(colors) }
+                .readingForm()
+                .navigationTitle("Reading style").navigationBarTitleDisplayMode(.inline)
+                .toolbar { DoneButton { dismiss() } }
+        }
+        .tint(colors.accent)
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(530), .large])
+    }
+}
+
 struct ReaderPreferences: View {
     @AppStorage("appearance", store: KeepAppearance.store) private var mode = "System"
     @AppStorage("palette", store: KeepAppearance.store) private var palette = Palette.standard
@@ -260,10 +279,12 @@ struct ReaderPreferences: View {
             Spacer()
             Text("\(size)").foregroundStyle(.secondary).monospacedDigit()
             HStack(spacing: 0) {
-                Button { size -= 1 } label: { Image(systemName: "minus").frame(width: 46, height: 40).contentShape(Rectangle()) }
+                Button { size -= 1 } label: { Image(systemName: "minus").frame(width: 46, height: 44).contentShape(Rectangle()) }
+                    .accessibilityLabel("Smaller text")
                     .disabled(size <= 15)
                 colors.strongLine.frame(width: 1, height: 16)
-                Button { size += 1 } label: { Image(systemName: "plus").frame(width: 46, height: 40).contentShape(Rectangle()) }
+                Button { size += 1 } label: { Image(systemName: "plus").frame(width: 46, height: 44).contentShape(Rectangle()) }
+                    .accessibilityLabel("Larger text")
                     .disabled(size >= 28)
             }
             .font(.subheadline.weight(.medium)).buttonStyle(.borderless).tint(colors.ink)
@@ -279,8 +300,9 @@ struct ReaderPreferences: View {
         } current: {
             Text(spacing)
         }
-        Button("Reset typography") { size = 19; typeface = style.typeface; spacing = "Normal" }.tint(colors.ink)
-            .disabled(size == 19 && selected == style.typeface && spacing == "Normal")
+        if size != 19 || selected != style.typeface || spacing != "Normal" {
+            Button("Reset typography") { size = 19; typeface = style.typeface; spacing = "Normal" }.tint(colors.ink)
+        }
     }
 }
 
@@ -333,6 +355,7 @@ private struct PalettePicker: View {
     let face: Typeface
     @Environment(\.pageColors) private var colors
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         if typeSize.isAccessibilitySize {
@@ -346,15 +369,15 @@ private struct PalettePicker: View {
                     let outline = RoundedRectangle(cornerRadius: style.radius)
                     Button { selection = palette } label: {
                         VStack(spacing: 8) {
-                            HStack(spacing: 0) {
-                                sample(palette.colors(.light))
-                                sample(palette.colors(.dark))
-                            }
-                            .clipShape(outline)
-                            .overlay(outline.strokeBorder(colors.ink.opacity(0.15)))
-                            .overlay {
-                                if selected { outline.inset(by: -3).stroke(colors.ink, lineWidth: 2) }
-                            }
+                            let sample = palette.colors(scheme)
+                            Text("Aa").font(.system(size: 20, weight: .semibold, design: face.design))
+                                .foregroundStyle(sample.accent)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(sample.page, in: outline)
+                                .overlay(outline.strokeBorder(colors.ink.opacity(0.16)))
+                                .overlay {
+                                    if selected { outline.inset(by: -3).stroke(colors.ink, lineWidth: 2) }
+                                }
                             Text(palette.rawValue).font(.caption)
                                 .fontWeight(selected ? .semibold : .regular)
                                 .foregroundStyle(selected ? colors.ink : colors.muted)
@@ -367,18 +390,11 @@ private struct PalettePicker: View {
                 }
             }
             .padding(.vertical, 6)
-            .sensoryFeedback(.selection, trigger: selection)
+            .keepFeedback(.selection, trigger: selection)
             .accessibilityElement(children: .contain).accessibilityLabel("Palette")
         }
     }
 
-    private func sample(_ colors: PageColors) -> some View {
-        VStack(spacing: 5) {
-            Text("Aa").font(.system(size: 17, weight: .semibold, design: face.design))
-                .lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(colors.ink)
-            Rectangle().fill(colors.accent).frame(width: 16, height: 2)
-        }.frame(maxWidth: .infinity, minHeight: 48).background(colors.page)
-    }
 }
 
 struct EditView: View {
@@ -391,7 +407,9 @@ struct EditView: View {
     @State private var address = ""
     @State private var saving = false
     @State private var problem: String?
-    @FocusState private var focused: Bool
+    @State private var customTitle = false
+    private enum Field { case address, title }
+    @FocusState private var focused: Field?
 
     private var clean: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canSave: Bool {
@@ -409,39 +427,50 @@ struct EditView: View {
 
     var body: some View {
         Form {
-            if let entry {
-                Text(entry.bookmark.url.absoluteString).font(.footnote).foregroundStyle(colors.muted).lineLimit(3)
-                    .card(colors)
-            } else {
+            if entry == nil {
                 Section {
                     HStack(spacing: 10) {
                         Image(systemName: "link").foregroundStyle(colors.muted).accessibilityHidden(true)
                         TextField("https://example.com", text: $address)
                             .accessibilityLabel("URL")
                             .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .focused($focused).tint(colors.accent)
+                            .focused($focused, equals: .address).tint(colors.accent)
                             .submitLabel(.go)
-                            .onSubmit { if canSave { Task { await save() } } }
+                            .onSubmit {
+                                if canSave { Task { await save() } }
+                                else { focused = nil }
+                            }
                         if !address.isEmpty {
-                            Button { address = ""; focused = true } label: {
+                            Button { address = ""; focused = .address } label: {
                                 Image(systemName: "xmark.circle.fill").foregroundStyle(colors.faint)
-                                    .frame(width: 36, height: 36).contentShape(Rectangle())
+                                    .frame(width: 44, height: 44).contentShape(Rectangle())
                             }.buttonStyle(.borderless).accessibilityLabel("Clear URL")
                         }
                     }
-                    if !address.isEmpty && page == nil && !focused {
-                        Text("Enter a valid web address.").font(.footnote).foregroundStyle(.red)
+                    if !customTitle {
+                        Button("Add title", systemImage: "pencil") { customTitle = true }
+                            .font(Keep.control).tint(colors.ink)
                     }
-                } header: { Text("URL").groupLabel(colors) }.card(colors)
+                } footer: {
+                    if !address.isEmpty && page == nil && focused != .address {
+                        Text("Enter a valid web address.").foregroundStyle(.red)
+                    } else if library.offline {
+                        Text("We’ll send the link when you’re back online.")
+                    }
+                }.card(colors)
             }
-            Section {
-                if entry != nil {
-                    TextField("Title", text: $title, axis: .vertical).focused($focused).tint(colors.accent)
-                } else {
-                    TextField("Use the page title", text: $title, axis: .vertical).tint(colors.accent)
-                }
-                if clean.utf16.count > 300 { Text("Use 300 characters or fewer.").foregroundStyle(.red) }
-            } header: { Text(entry == nil ? "Title (optional)" : "Title").groupLabel(colors) }.card(colors)
+            if entry != nil || customTitle {
+                Section {
+                    TextField(entry == nil ? "Use the page title" : "Title", text: $title, axis: .vertical)
+                        .accessibilityLabel("Title").focused($focused, equals: .title).tint(colors.accent)
+                        .onAppear { focused = .title }
+                    if clean.utf16.count > 300 { Text("Use 300 characters or fewer.").foregroundStyle(.red) }
+                } header: {
+                    Text(entry == nil ? "Title (optional)" : "Title").groupLabel(colors)
+                } footer: {
+                    if let entry { Text(entry.bookmark.url.absoluteString).lineLimit(3).textSelection(.enabled) }
+                }.card(colors)
+            }
             if let problem { Text(problem).foregroundStyle(.red).card(colors) }
         }
         .readingForm()
@@ -449,7 +478,7 @@ struct EditView: View {
         .onAppear {
             title = entry?.title ?? ""
             address = initialURL?.absoluteString ?? ""
-            focused = initialURL == nil
+            if entry == nil && initialURL == nil { focused = .address }
         }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {

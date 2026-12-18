@@ -117,6 +117,19 @@ it("shows a page already in the list as saved, without the show or the exit", as
   expect(close).not.toHaveBeenCalled();
 });
 
+it("leaves keyboard users time to reach the saved page actions", async () => {
+  const panel = await open();
+  await panel.reaches("saved");
+  document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(close).not.toHaveBeenCalled();
+  panel.button("remove").click();
+  expect(panel.state()).toBe("confirm");
+  document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  expect(panel.state()).toBe("saved");
+  expect(panel.requests.some(request => request.startsWith("DELETE"))).toBe(false);
+});
+
 it("offers to save a page that is not in the list", async () => {
   const panel = await open({
     quick: false,
@@ -237,7 +250,7 @@ it("shows what would replace the saved copy, and sends that page if approved", a
   const review = { approval: "a".repeat(64), saved_chars: 5310, text: "Only the teaser." };
   const panel = await open({ capture: { outcome: "review", html: "<p>teaser</p>", review } });
   await vi.waitFor(() => expect(panel.get("review").hidden).toBe(false));
-  expect(panel.get("length").textContent).toBe("16 characters · saved 5,310");
+  expect(panel.get("length").textContent).toBe("16 characters · 5,310 in original");
   expect(panel.get("preview").textContent).toBe("Only the teaser.");
   expect(document.activeElement).toBe(panel.get("keep"));
 

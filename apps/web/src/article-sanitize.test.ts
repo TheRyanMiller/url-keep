@@ -4,6 +4,21 @@ import { ARTICLE_SANITIZER_HOSTILE_FIXTURES } from "../../../packages/shared/src
 import { prepareReaderContent, sanitizeArticleHtml } from "./article-sanitize";
 
 describe("reader sanitizer", () => {
+  it("indexes real section headings in order, including repeated titles, only in complete copies", () => {
+    const html = `<h2>On <em>water</em></h2><p>Text</p><h3> Depth </h3>
+      <blockquote><h3>Quote</h3></blockquote><h2> </h2><h2>On water</h2>`;
+    const content = prepareReaderContent(html, "https://example.test");
+    expect(content.sections).toEqual([
+      { title: "On water", level: 2 }, { title: "Depth", level: 3 }, { title: "On water", level: 2 },
+    ]);
+    const template = document.createElement("template");
+    template.innerHTML = content.html;
+    const targets = Array.from(template.content.querySelectorAll<HTMLElement>("[data-section]"));
+    expect(targets.map(node => node.dataset.section)).toEqual(["0", "1", "2"]);
+    expect(targets.every(node => node.tabIndex === -1)).toBe(true);
+    expect(prepareReaderContent(html, "https://example.test", true).sections).toEqual([]);
+  });
+
   it("reuses prepared text only within one library and evicts older articles", () => {
     const library = {};
     const origin = "https://example.test";
