@@ -3,7 +3,10 @@
 /* A palette is three surfaces, three tiers of text and one accent, in a light and a dark
    scheme. Page, raised (cards, the player, menus, dialogs) and sunken (fields, tiles); ink
    (titles, body), muted (metadata) and faint (labels, counts, quiet icons). theme.js paints the
-   page colour before this loads. */
+   page colour before this loads.
+
+   The accent alone carries a palette's colour. Surfaces hold a trace of it and text stays close
+   to grey, so the accent has something neutral to stand against. */
 :root,
 [data-palette="graphite"] {
   --bg: light-dark(#fcfcfb, #0e0f11);
@@ -16,42 +19,42 @@
 }
 
 [data-palette="paper"] {
-  --bg: light-dark(#fbf8f1, #141210);
-  --raised: light-dark(#fffdf9, #1f1c18);
-  --sunken: light-dark(#f2ede2, #0d0b0a);
-  --fg: light-dark(#1d1915, #f3ede2);
-  --muted: light-dark(#5c5449, #aea494);
-  --faint: light-dark(#72695c, #8d8476);
-  --accent: light-dark(#b8431f, #f0975f);
+  --bg: light-dark(#faf9f5, #121110);
+  --raised: light-dark(#ffffff, #1d1c1a);
+  --sunken: light-dark(#f0eee8, #0b0a09);
+  --fg: light-dark(#131311, #f0eee9);
+  --muted: light-dark(#555450, #a9a6a0);
+  --faint: light-dark(#6c6a66, #8a8782);
+  --accent: light-dark(#131311, #f0eee9);
 }
 
 [data-palette="sage"] {
-  --bg: light-dark(#f4f8f4, #0d1513);
-  --raised: light-dark(#ffffff, #161f1c);
-  --sunken: light-dark(#e8efe8, #090f0d);
-  --fg: light-dark(#0f1c18, #f0f6f3);
-  --muted: light-dark(#4a5c54, #9fb2a9);
-  --faint: light-dark(#5e6e66, #788a82);
-  --accent: light-dark(#11775a, #4fd6a2);
+  --bg: light-dark(#f5f7f5, #101413);
+  --raised: light-dark(#ffffff, #191e1c);
+  --sunken: light-dark(#eaeeea, #0b0e0d);
+  --fg: light-dark(#161a19, #f2f5f4);
+  --muted: light-dark(#535956, #a8afab);
+  --faint: light-dark(#656b68, #808784);
+  --accent: light-dark(#007a3c, #4ed894);
 }
 
 [data-palette="atlantic"] {
-  --bg: light-dark(#f1f6fc, #0a121d);
-  --raised: light-dark(#ffffff, #131d2b);
-  --sunken: light-dark(#e4edf7, #070d15);
-  --fg: light-dark(#0c2036, #eaf1f8);
-  --muted: light-dark(#44586e, #98aabd);
-  --faint: light-dark(#576b82, #75879c);
+  --bg: light-dark(#f3f6f9, #0e1218);
+  --raised: light-dark(#ffffff, #171d25);
+  --sunken: light-dark(#e7edf3, #090d11);
+  --fg: light-dark(#1c2024, #edf0f4);
+  --muted: light-dark(#51575d, #a2a9b0);
+  --faint: light-dark(#646a71, #80868d);
   --accent: light-dark(#0f62c4, #4dabff);
 }
 
 [data-palette="plum"] {
-  --bg: light-dark(#fcf3f6, #150d14);
-  --raised: light-dark(#ffffff, #21161f);
-  --sunken: light-dark(#f4e6ec, #0e080d);
-  --fg: light-dark(#2a1626, #f7ecf2);
-  --muted: light-dark(#644a5c, #b99eaf);
-  --faint: light-dark(#776271, #947d8c);
+  --bg: light-dark(#f9f4f6, #120f11);
+  --raised: light-dark(#ffffff, #1d191c);
+  --sunken: light-dark(#efe8eb, #0c090b);
+  --fg: light-dark(#201d1f, #f2eef0);
+  --muted: light-dark(#575255, #aba5a9);
+  --faint: light-dark(#6d676b, #898387);
   --accent: light-dark(#b12a6b, #ff86bd);
 }
 
@@ -119,6 +122,13 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
+}
+
+/* Paper is newsprint, and its accent is its ink. Ink cannot gain contrast, so a filled control
+   eases towards the page instead. */
+:root[data-palette="paper"] {
+  --accent-hover: color-mix(in srgb, var(--accent) 80%, var(--bg));
+  --accent-pressed: color-mix(in srgb, var(--accent) 65%, var(--bg));
 }
 
 /* Titles and articles use the chosen face. The interface, and every line of metadata, is set
@@ -2496,8 +2506,21 @@ kbd {
   width: 18px;
   height: 3px;
   margin-left: -9px;
+  display: flex;
+  overflow: hidden;
   border-radius: 2px;
+}
+
+/* Each half of the line is the accent of the page it lies on. */
+.palette-preview b::before,
+.palette-preview b::after {
+  flex: 1;
   background: var(--accent);
+  color-scheme: light;
+  content: "";
+}
+
+.palette-preview b::after {
   color-scheme: dark;
 }
 

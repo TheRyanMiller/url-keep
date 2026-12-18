@@ -6,10 +6,10 @@
   // Page colors before the stylesheet loads. Keep in sync with styles.css.
   const pages = {
     graphite: ["#fcfcfb", "#0e0f11"],
-    paper: ["#fbf8f1", "#141210"],
-    sage: ["#f4f8f4", "#0d1513"],
-    atlantic: ["#f1f6fc", "#0a121d"],
-    plum: ["#fcf3f6", "#150d14"],
+    paper: ["#faf9f5", "#121110"],
+    sage: ["#f5f7f5", "#101413"],
+    atlantic: ["#f3f6f9", "#0e1218"],
+    plum: ["#f9f4f6", "#120f11"],
   };
   let theme, style, face, palette;
   try {
