@@ -9,6 +9,7 @@
     "build": "npm run build:app && npm run build:extension",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "vitest run",
+    "test:iphone": "bash scripts/test-iphone.sh",
     "dev:web": "npm run dev --workspace @url-keep/web",
     "dev:api": "npm run dev --workspace @url-keep/api",
     "build:web": "npm run build --workspace @url-keep/web",

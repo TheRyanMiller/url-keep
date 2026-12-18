@@ -66,9 +66,24 @@ private final class FixturePage: BackgroundPage {
     }
 }
 
-final class ShareTests: XCTestCase {
-    let url = URL(string: "https://example.com/story")!
+class ShareTestCase: XCTestCase {
+    let session = Session(
+        origin: URL(string: "https://keep.example")!,
+        instance: Instance(capabilities: .init(narration: false, public_sharing: false),
+                           id: String(repeating: "a", count: 32), epoch: String(repeating: "e", count: 32),
+                           protocol: 1, setup_required: false, limits: .init(capture_bytes: 5_242_880)),
+        libraryID: UUID(), token: "fixture", user: .init(id: "u", email: "reader@example.com"))
 
+    func response(_ outcome: String = "queued", base: String? = nil) -> String {
+        let article = base.map { #"{"id":"\#($0)","status":"complete","preview":false}"# } ?? "null"
+        return #"{"item":{"bookmark":{"id":"b"},"article":\#(article)},"outcome":"\#(outcome)"}"#
+    }
+
+    func sent(_ request: URLRequest?) -> String { String(decoding: request?.httpBody ?? Data(), as: UTF8.self) }
+}
+
+/// Integration checks that open WebKit pages or work with the browser's website data.
+final class WebKitTests: ShareTestCase {
     @MainActor
     func testAnAddressIsOpenedHereAndItsPageSentUnderThatAddress() async throws {
         let html = ["Content-Type": "text/html; charset=utf-8"]
@@ -167,6 +182,10 @@ final class ShareTests: XCTestCase {
             XCTAssertFalse(PageCapture.readerMatches(story, URL(string: other)!))
         }
     }
+}
+
+final class ShareTests: ShareTestCase {
+    let url = URL(string: "https://example.com/story")!
 
     @MainActor
     func testAPageServedFromAnotherAddressIsNotTheOneShared() {
@@ -187,7 +206,9 @@ final class ShareTests: XCTestCase {
         XCTAssertFalse(same("https://example.com/story", "https://accounts.example.com/story"))
         XCTAssertFalse(same("https://short.example/abc", "https://example.com/story"))
     }
+}
 
+extension WebKitTests {
     @MainActor
     func testWebsiteSignInsBelongToOneSignInAndCanBeForgotten() async throws {
         let name = "share-tests-\(UUID().uuidString)"
@@ -247,7 +268,9 @@ final class ShareTests: XCTestCase {
         XCTAssertTrue(page.html?.contains("Subscriber-only text") == true)
         XCTAssertFalse(page.html?.contains("secret-draft") == true)
     }
+}
 
+extension ShareTests {
     func testSafariPageBeatsURL() async throws {
         let item = NSExtensionItem()
         let plist: NSDictionary = [NSExtensionJavaScriptPreprocessingResultsKey: [
@@ -276,11 +299,6 @@ final class ShareTests: XCTestCase {
         XCTAssertNil(SharedPage(URL(filePath: "/tmp/file")))
         XCTAssertNil(SharedPage(URL(string: "https://user:pass@example.com")!))
         XCTAssertNil(SharedPage(url, html: String(repeating: "é", count: SharedPage.maxBytes / 2 + 1))?.html)
-    }
-
-    private func response(_ outcome: String = "queued", base: String? = nil) -> String {
-        let article = base.map { #"{"id":"\#($0)","status":"complete","preview":false}"# } ?? "null"
-        return #"{"item":{"bookmark":{"id":"b"},"article":\#(article)},"outcome":"\#(outcome)"}"#
     }
 
     private func runSave(_ responses: [String], html: String? = "live", replacing: CaptureReview? = nil) async throws -> (SaveResult, [URLRequest]) {
@@ -367,13 +385,6 @@ final class ShareTests: XCTestCase {
         XCTAssertEqual(sent[0].value(forHTTPHeaderField: "X-URL-Keep-Replace"), "proof")
         XCTAssertEqual(sent[0].value(forHTTPHeaderField: "X-URL-Keep-Base"), "original")
     }
-
-    private let session = Session(
-        origin: URL(string: "https://keep.example")!,
-        instance: Instance(capabilities: .init(narration: false, public_sharing: false),
-                           id: String(repeating: "a", count: 32), epoch: String(repeating: "e", count: 32),
-                           protocol: 1, setup_required: false, limits: .init(capture_bytes: 5_242_880)),
-        libraryID: UUID(), token: "fixture", user: .init(id: "u", email: "reader@example.com"))
 
     // One share through the sheet, against a server that gives these answers in turn. `before` runs
     // as each request reaches the server, before it answers.
@@ -811,7 +822,15 @@ private final class Publishers {
     deinit { listener.cancel() }
 }
 
-extension ShareTests {
+extension WebKitTests {
+    // The site knows this reader, as it does once they have signed in to it.
+    @MainActor
+    private func signInWithCookie(in sites: WKWebsiteDataStore) async {
+        await sites.httpCookieStore.setCookie(HTTPCookie(properties: [
+            .name: "c_session", .value: "subscriber", .domain: "127.0.0.1", .path: "/cookie",
+            .expires: Date.now.addingTimeInterval(3600)])!)
+    }
+
     private func whole(_ page: SharedPage?) -> Bool { page?.html?.contains("Paragraph 40 of the full story") == true }
 
     // The reader signs in on a page in this store, as they would in the app's reader or the sheet.
@@ -1024,16 +1043,6 @@ extension ShareTests {
 /// What becomes of a paid article when the first copy of its share is not the whole of it: in the
 /// sheet for as long as iOS lets it run, and in the app after that.
 extension ShareTests {
-    // The site knows this reader, as it does once they have signed in to it.
-    @MainActor
-    private func signInWithCookie(in sites: WKWebsiteDataStore) async {
-        await sites.httpCookieStore.setCookie(HTTPCookie(properties: [
-            .name: "c_session", .value: "subscriber", .domain: "127.0.0.1", .path: "/cookie",
-            .expires: Date.now.addingTimeInterval(3600)])!)
-    }
-
-    private func sent(_ request: URLRequest?) -> String { String(decoding: request?.httpBody ?? Data(), as: UTF8.self) }
-
     @MainActor
     func testTheRestOfAnArticleIsSentWhateverBecameOfItsOpening() async throws {
         let outbox = Outbox(folder: .temporaryDirectory.appending(path: UUID().uuidString))
@@ -1310,7 +1319,7 @@ extension ShareTests {
     }
 }
 
-extension ShareTests {
+extension WebKitTests {
     // A site hands its sign-in to another service in a window of its own, and waits where it is for the
     // answer. The page under the reader's eyes has to stay, or there is nobody left to hear it.
     @MainActor
@@ -1421,7 +1430,7 @@ extension ShareTests {
     }
 }
 
-extension ShareTests {
+extension WebKitTests {
     // The reader asked for an article in full and is on its publisher's page. The article is taken
     // by itself once its own page shows it, and nothing on the way there is.
     @MainActor
@@ -1484,7 +1493,7 @@ extension ShareTests {
     }
 }
 
-extension ShareTests {
+extension WebKitTests {
     // The reader went to the publisher's page for one article and closed it without saving. If that
     // article is still a preview the app opens it as a share would, whether or not one asked.
     @MainActor
