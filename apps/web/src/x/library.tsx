@@ -51,7 +51,7 @@ export function asXBookmark(item: LibraryBookmark): LibraryBookmark {
 
 export type LibraryRow = LibraryBookmark & { saves?: LibraryBookmark[] };
 
-export function libraryRows(items: LibraryBookmark[], query: string) {
+export function libraryRows(items: LibraryBookmark[], query = "") {
   const rows: LibraryRow[] = [];
   const groups = new Map<string, LibraryRow>();
   for (const raw of items) {
@@ -76,14 +76,21 @@ export function libraryRows(items: LibraryBookmark[], query: string) {
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
     if (renamed) group.title = renamed.title;
   }
-  return !query
-    ? rows
-    : rows.filter((row) =>
-        (row.saves ?? [row]).some((b) =>
-          [b.title, b.url, b.site_name, b.x?.name, b.x?.handle && "@" + b.x.handle]
-            .join(" ")
-            .toLowerCase()
-            .includes(query),
-        ),
-      );
+  return searchRows(rows, query);
+}
+
+// Rows are immutable within a snapshot. Build the search text only when someone searches.
+const searchIndex = new WeakMap<LibraryBookmark, string>();
+export function searchRows(rows: LibraryRow[], query: string) {
+  if (!query) return rows;
+  function matches(b: LibraryBookmark) {
+    let text = searchIndex.get(b);
+    if (text === undefined) {
+      text = [b.title, b.url, b.site_name, b.author, b.x?.name, b.x?.handle && "@" + b.x.handle]
+        .join(" ").toLowerCase();
+      searchIndex.set(b, text);
+    }
+    return text.includes(query);
+  }
+  return rows.filter(row => row.saves ? row.saves.some(matches) : matches(row));
 }

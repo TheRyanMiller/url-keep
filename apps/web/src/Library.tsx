@@ -2,6 +2,7 @@ import {
   ARTICLE_TITLE_MAX_CHARS,
   classifyBookmarkUrl,
   toReadableBookmarkUrl,
+  xHasCopy,
   type Bookmark,
 } from "@url-keep/shared";
 import {
@@ -9,6 +10,7 @@ import {
   BookOpen,
   CircleCheck,
   CloudCheck,
+  Download,
   Ellipsis,
   Globe,
   Link2,
@@ -21,15 +23,15 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useListeningProgress, useNowPlaying, type NowPlaying } from "./audio/now-playing";
 import { useVideos } from "./video/context";
 import { formatTime } from "./video/progress";
 import { resolveBookmarkDestination } from "./bookmark-destination";
 import { haptic } from "./haptics";
-import { getOfflineReadableBookmarkIds, type LibraryBookmark } from "./offline/db";
-import { libraryRows, shelf, xLabel, XMark, type LibraryRow } from "./x/library";
+import type { LibraryBookmark, PendingChange } from "./offline/db";
+import { libraryRows, searchRows, shelf, xLabel, XMark, type LibraryRow } from "./x/library";
 import { readFinished, readPositions } from "./reading-position";
 import { useTransitionHold } from "./screen-transition";
 import { SaveDialog, sharedUrl } from "./SaveDialog";
@@ -53,11 +55,9 @@ import {
 // Rows render in pages so a library of thousands stays quick to open and search.
 const PAGE_SIZE = 80;
 let lastListPosition: { key: string; top: number; count: number } | undefined;
-// The list as last read, per session, so coming back to it shows it at once and in place.
-const lastList = new WeakMap<object, { items: LibraryBookmark[]; ids: Set<string> }>();
 const savedDate = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", year: "numeric" });
-const tabs = ["all", "reading", "videos", "x"] as const;
-const bucketIcons = { reading: BookOpen, videos: SquarePlay, x: XMark };
+const tabs = ["all", "reading", "videos", "x", "downloaded"] as const;
+const bucketIcons = { reading: BookOpen, videos: SquarePlay, x: XMark, downloaded: CloudCheck };
 const sources = {
   web: "web",
   mobile_web: "mobile web",
@@ -86,6 +86,7 @@ export function DeleteConfirmation({
   return (
     <Dialog busy={busy} dismissable={false} onClose={onCancel} title={multiple ? "remove saved posts?" : "delete bookmark?"}>
       <p>&ldquo;{bookmark.title}&rdquo;</p>
+      {bookmark.share_url && <p>The public link will stop working once this device syncs.</p>}
       {multiple && <label className="field"><span>remove</span>
         <select value={choice} onChange={e => setChoice(e.target.value)} disabled={busy}>
           {saves.map((item, index) => (
@@ -122,7 +123,6 @@ export function DeleteConfirmation({
 }
 
 function RenameDialog({ bookmark, onClose }: { bookmark: Bookmark; onClose: () => void }) {
-  const auth = useAuth();
   const offline = useOffline();
   const [title, setTitle] = useState(bookmark.title);
   const [busy, setBusy] = useState(false);
@@ -130,7 +130,7 @@ function RenameDialog({ bookmark, onClose }: { bookmark: Bookmark; onClose: () =
   const next = title.trim().replace(/\s+/g, " ");
 
   async function save() {
-    if (busy || !offline.online || !next) return;
+    if (busy || !next) return;
     if (next === bookmark.title) {
       onClose();
       return;
@@ -138,8 +138,8 @@ function RenameDialog({ bookmark, onClose }: { bookmark: Bookmark; onClose: () =
     setBusy(true);
     setError("");
     try {
-      await auth.client.updateBookmarkTitle(bookmark.id, { title: next });
-      await offline.refresh(true);
+      await offline.manager.queue([{ kind: "rename", id: bookmark.id, original: bookmark.title, title: next }]);
+      if (offline.online) void offline.refresh(true);
       toast("title updated");
       onClose();
     } catch (caught) {
@@ -190,7 +190,7 @@ function RenameDialog({ bookmark, onClose }: { bookmark: Bookmark; onClose: () =
           <button className="button button-secondary" disabled={busy} onClick={onClose} type="button">
             cancel
           </button>
-          <button className="button" disabled={busy || !offline.online || !next} type="submit">
+          <button className="button" disabled={busy || !next} type="submit">
             {busy ? "saving…" : "save"}
           </button>
         </div>
@@ -272,6 +272,7 @@ function BookmarkRow({
     classifyBookmarkUrl(bookmark.normalized_url).autoExtract &&
     bookmark.extraction_status !== "complete";
   const x = bookmark.x;
+  const copy = xHasCopy(x) ? x?.version : bookmark.extraction_status === "complete" ? bookmark.articleId : null;
   const minutes = estimateReadMinutes(bookmark.wordCount);
   const timed = reader && !bookmark.preview && bookmark.wordCount > 0;
   const read = video ? watch.watched : timed && finished && !progress;
@@ -300,6 +301,19 @@ function BookmarkRow({
       await offline.refresh(true);
     } catch (caught) {
       toast.error(formatError(caught, "couldn’t retry the reader copy"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function download() {
+    setBusy(true);
+    try {
+      await offline.manager.requestDownload(bookmark.id);
+      toast(offline.online ? "queued for download" : "will download when online");
+      if (offline.online) void offline.refresh();
+    } catch {
+      toast.error("Couldn’t queue this download");
     } finally {
       setBusy(false);
     }
@@ -483,6 +497,11 @@ function BookmarkRow({
                 <ArrowUpRight aria-hidden="true" /> open original
               </a>
             )}
+            {copy && !available && (
+              <button className="menu-item" role="menuitem" type="button" onClick={() => void download()}>
+                <Download aria-hidden="true" /> {offline.online ? "download" : "download when online"}
+              </button>
+            )}
             {sharing.canShareReaderView(bookmark) && (
               <button
                 className="menu-item"
@@ -515,7 +534,6 @@ function BookmarkRow({
             )}
             <button
               className="menu-item"
-              disabled={!offline.online}
               onClick={onRename}
               role="menuitem"
               type="button"
@@ -537,7 +555,6 @@ function BookmarkRow({
             <button
               className="menu-item"
               data-haptic="warning"
-              disabled={!offline.online}
               onClick={onDelete}
               role="menuitem"
               type="button"
@@ -558,17 +575,51 @@ function BookmarkRow({
   );
 }
 
+function Waiting({ changes }: { changes: PendingChange[] }) {
+  const { manager } = useOffline();
+  const navigate = useNavigate();
+  if (!changes.length) return null;
+  const failed = changes.filter(change => change.problem).length;
+  return (
+    <details className="waiting-changes" open={failed > 0 || undefined}>
+      <summary>
+        {failed ? failed + " couldn’t sync" : changes.length + " waiting to send"}
+      </summary>
+      {changes.map(change => (
+        <div key={change.key}>
+          <span>{change.kind === "save" ? change.input.url : change.kind === "rename"
+            ? "Rename to “" + change.title + "”" : "Delete “" + change.original + "”"}</span>
+          {change.problem && <>
+            <p role="alert">{change.problem}</p>
+            {change.kind === "save" && (
+              <button className="text-action" type="button"
+                onClick={() => navigate("/add", { state: { modal: true, url: change.input.url } })}>
+                edit link
+              </button>
+            )}
+            <button className="text-action" type="button"
+              onClick={() => void manager.dismiss(change.key!).catch(() => toast.error("Couldn’t dismiss this change"))}>
+              dismiss
+            </button>
+          </>}
+        </div>
+      ))}
+    </details>
+  );
+}
+
 export function Library() {
   const { compact } = useTheme();
   const nowPlaying = useNowPlaying();
   const { history } = useVideos();
-  const { client } = useAuth();
   const offline = useOffline();
   const location = useLocation();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const [remembered] = useState(() => lastList.get(offline.manager));
+  const [remembered] = useState(() => offline.manager.peekLibrary());
   const [bookmarks, setBookmarks] = useState<LibraryBookmark[]>(remembered?.items ?? []);
+  const [changes, setChanges] = useState<PendingChange[]>(remembered?.pending ?? []);
+  const [partialList, setPartialList] = useState(!!remembered?.state?.initial);
   const [readable, setReadable] = useState(remembered?.ids ?? new Set<string>());
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(!remembered);
@@ -586,10 +637,20 @@ export function Library() {
   const composing = shared || location.pathname === "/add";
   const activeTab = tabs.find((tab) => tab === params.get("tab")) ?? "all";
   const query = shared ? "" : (params.get("q") ?? "");
-  const needle = query.trim().toLowerCase();
-  const matches = useMemo(() => libraryRows(bookmarks, needle), [bookmarks, needle]);
+  const needle = useDeferredValue(query.trim().toLowerCase());
+  const rows = useMemo(() => libraryRows(bookmarks), [bookmarks]);
+  const matches = useMemo(() => searchRows(rows, needle), [rows, needle]);
+  const totals = useMemo(() => {
+    const counts = { all: matches.length, reading: 0, videos: 0, x: 0, downloaded: 0 };
+    for (const row of matches) {
+      counts[shelf(row)]++;
+      if (readable.has(row.id)) counts.downloaded++;
+    }
+    return counts;
+  }, [matches, readable]);
   const videoFilter = activeTab === "videos" ? params.get("show") ?? "all" : "all";
   const filtered = activeTab === "all" ? matches : matches.filter((b) => {
+    if (activeTab === "downloaded") return readable.has(b.id);
     if (shelf(b) !== activeTab) return false;
     switch (videoFilter) {
       case "watched": return history.get(b.id).watched;
@@ -600,14 +661,15 @@ export function Library() {
   });
   const pending = loading || !offline.initialized;
   // A playable video gets its title and channel from the provider shortly after it is saved.
-  const preparing = bookmarks.some(
-    (item) =>
-      item.x?.status === "loading" || item.extraction_status === "pending" ||
-      (item.video &&
-        item.video.provider !== "file" &&
-        !item.site_name &&
-        Date.now() - Date.parse(item.created_at) < 60000),
-  );
+  const pollUntil = useMemo(() => {
+    let until = 0;
+    for (const item of bookmarks) {
+      if (item.x?.status === "loading" || item.extraction_status === "pending") return Infinity;
+      if (item.video && item.video.provider !== "file" && !item.site_name)
+        until = Math.max(until, Date.parse(item.created_at) + 60000 || 0);
+    }
+    return until;
+  }, [bookmarks]);
   const [positions] = useState(readPositions);
   const [finished] = useState(readFinished);
 
@@ -636,12 +698,13 @@ export function Library() {
   }, [view, count, filtered.length > count]);
 
   useEffect(() => {
-    if (!preparing || !offline.online) return;
+    if (pollUntil <= Date.now() || !offline.online) return;
     const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void offline.refresh();
+      if (Date.now() >= pollUntil) window.clearInterval(timer);
+      else if (document.visibilityState === "visible") void offline.refresh();
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [preparing, offline.online, offline.refresh]);
+  }, [pollUntil, offline.online, offline.refresh]);
 
   useLayoutEffect(() => {
     if (!loading && lastListPosition?.key === location.key) {
@@ -652,15 +715,13 @@ export function Library() {
 
   useEffect(() => {
     let active = true;
-    void Promise.all([
-      offline.manager.getBookmarks(),
-      getOfflineReadableBookmarkIds(),
-    ])
-      .then(([items, ids]) => {
+    void offline.manager.getLibrary()
+      .then((local) => {
         if (!active) return;
-        lastList.set(offline.manager, { items, ids });
-        setBookmarks(items);
-        setReadable(ids);
+        setBookmarks(local.items);
+        setReadable(local.ids);
+        setChanges(local.pending);
+        setPartialList(!!local.state?.initial);
         setError("");
       })
       .catch(() => {
@@ -676,10 +737,21 @@ export function Library() {
 
   useEffect(() => {
     let active = true;
-    const downloaded = () => void getOfflineReadableBookmarkIds()
-      .then(ids => { if (active) setReadable(ids); }).catch(() => {});
-    window.addEventListener("url-keep:x-ready", downloaded);
-    return () => { active = false; window.removeEventListener("url-keep:x-ready", downloaded); };
+    let timer = 0;
+    const downloaded = () => {
+      if (timer) return;
+      timer = window.setTimeout(() => {
+        timer = 0;
+        void offline.manager.getLibrary()
+          .then(local => { if (active) setReadable(new Set(local.ids)); }).catch(() => {});
+      }, 150);
+    };
+    window.addEventListener("url-keep:copy-ready", downloaded);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      window.removeEventListener("url-keep:copy-ready", downloaded);
+    };
   }, [offline.manager]);
 
   useEffect(() => {
@@ -738,19 +810,15 @@ export function Library() {
 
   async function confirmDelete(ids: string[]) {
     if (!deleting || deleteBusy) return;
-    if (!offline.online) {
-      setDeleteError("deleting requires a connection");
-      return;
-    }
     setDeleteBusy(true);
     try {
-      for (const id of ids) {
-        await client.deleteBookmark(id);
-        setBookmarks(items => items.filter(item => item.id !== id));
-      }
+      const selected = new Set(ids);
+      await offline.manager.queue(bookmarks.filter(item => selected.has(item.id)).map(item => ({
+        kind: "delete", id: item.id, original: item.title, articleId: item.articleId,
+      })));
       setDeleting(null);
-      toast("deleted");
-      await offline.refresh(true);
+      toast(offline.online ? "deleted" : "removed here · will delete when online");
+      if (offline.online) void offline.refresh(true);
     } catch (caught) {
       haptic("error");
       setDeleteError(formatError(caught, "delete failed"));
@@ -791,8 +859,7 @@ export function Library() {
               next.delete("show");
               if (tab === "all") next.delete("tab");
               else next.set("tab", tab);
-              const total =
-                tab === "all" ? matches.length : matches.filter((b) => shelf(b) === tab).length;
+              const total = totals[tab];
               return (
                 <Link
                   key={tab}
@@ -868,6 +935,12 @@ export function Library() {
             {error}
           </p>
         )}
+        <Waiting changes={changes} />
+        {partialList && (
+          <p className="muted" role="status">
+            {offline.online ? "Loading older saves…" : "Reconnect to finish downloading older saves."}
+          </p>
+        )}
         <section aria-busy={pending} aria-label="bookmarks">
           {shown.map((bookmark) => {
             // The list is already newest first, so a new heading starts wherever the label changes.
@@ -921,11 +994,13 @@ export function Library() {
               ) : videoFilter !== "all" ? (
                 <p>no videos in this view</p>
               ) : bookmarks.length > 0 ? (
-                <p>no {activeTab === "x" ? "X posts, threads or articles" : activeTab === "videos" ? "videos" : "links"} here yet</p>
+                activeTab === "downloaded" ? (
+                  <p>No downloads yet. Open an article online or choose download from its menu.</p>
+                ) : <p>no {activeTab === "x" ? "X posts, threads or articles" : activeTab === "videos" ? "videos" : "links"} here yet</p>
               ) : (
                 <>
                   <p>nothing saved yet</p>
-                  {offline.online && (
+                  {changes.length === 0 && (
                     <p>
                       <Link
                         className="text-action"

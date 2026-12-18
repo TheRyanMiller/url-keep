@@ -7,8 +7,10 @@ function worker() {
   const handlers = new Map<string, (event: unknown) => void>();
   const match = vi.fn().mockResolvedValue("cached");
   const fetch = vi.fn().mockRejectedValue(new TypeError("offline"));
+  const addAll = vi.fn().mockResolvedValue(undefined);
+  const skipWaiting = vi.fn();
   const caches = {
-    open: vi.fn(async () => ({ match })),
+    open: vi.fn(async () => ({ match, addAll })),
     keys: async () => ["url-keep-shell-old", "url-keep-shell-new", "url-keep-audio"],
     delete: vi.fn(),
   };
@@ -17,14 +19,18 @@ function worker() {
     self: {
       location: { origin },
       clients: { claim: vi.fn() },
+      skipWaiting,
       addEventListener: handlers.set.bind(handlers),
     },
     caches,
     fetch,
     AbortSignal,
     URL,
+    Request: class extends Request {
+      constructor(path: string, init: RequestInit) { super(new URL(path, origin), init); }
+    },
     VERSION: "new",
-    FILES: ["/index.html", "/app.js"],
+    FILES: ["/index.html", "/app.js", "/assets/AudioPlayer-abc.js", "/assets/Watch-abc.js"],
   });
   function request(path: string, mode = "cors", auth = false) {
     const respondWith = vi.fn();
@@ -39,19 +45,34 @@ function worker() {
     });
     return respondWith.mock.calls[0]?.[0];
   }
-  return { request, handlers, match, caches, fetch };
+  return { request, handlers, match, caches, fetch, addAll, skipWaiting };
 }
 
 describe("offline app shell", () => {
-  it("loads the latest form on reload while the next worker installs", async () => {
+  it("installs all lazy routes and controls together or leaves the working build in place", async () => {
+    const { handlers, addAll, skipWaiting } = worker();
+    const install = () => new Promise(resolve => handlers.get("install")!({ waitUntil: resolve }));
+    addAll.mockRejectedValueOnce(new TypeError("interrupted"));
+    await expect(install()).rejects.toThrow("interrupted");
+    expect(skipWaiting).not.toHaveBeenCalled();
+    await install();
+    expect(skipWaiting).toHaveBeenCalledOnce();
+    expect(addAll.mock.calls[1][0].map((r: Request) => [new URL(r.url).pathname, r.cache])).toEqual([
+      ["/index.html", "reload"], ["/app.js", "reload"],
+      ["/assets/AudioPlayer-abc.js", "default"], ["/assets/Watch-abc.js", "default"],
+    ]);
+  });
+
+  it("uses a complete installed build without waiting on even a successful network", async () => {
     const { request, fetch, match } = worker();
     const updated = new Response("updated", { headers: { "Content-Type": "text/html; charset=utf-8" } });
     fetch.mockResolvedValueOnce(updated);
-    expect(await request("/login", "navigate")).toBe(updated);
-    expect(fetch).toHaveBeenCalledWith("/index.html", expect.objectContaining({ cache: "no-store" }));
-    expect(match).not.toHaveBeenCalled();
+    expect(await request("/login", "navigate")).toBe("cached");
+    expect(match).toHaveBeenCalledWith("/index.html");
     expect(await request("/app.js")).toBe("cached");
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).not.toHaveBeenCalled();
+    match.mockResolvedValueOnce(undefined);
+    expect(await request("/settings", "navigate")).toBe(updated);
   });
 
   it("uses the installed shell during a server restart", async () => {

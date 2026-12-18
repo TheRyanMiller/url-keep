@@ -3,7 +3,6 @@ import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, ArrowUpRight, CheckCircle2, Circle, Share2 } from "lucide-react";
 import type { Bookmark } from "@url-keep/shared";
 import { useOffline } from "../session";
-import { getOfflineDb } from "../offline/db";
 import { sendLink } from "../share";
 import { useVideos } from "./context";
 import { formatTime } from "./progress";
@@ -131,7 +130,7 @@ function Player({ item, stop }: { item: Bookmark; stop: RefObject<(() => void) |
 
 export default function Watch() {
   const { id } = useParams();
-  const { initialized, online, syncVersion } = useOffline();
+  const { initialized, manager, syncVersion } = useOffline();
   const { history } = useVideos();
   const [item, setItem] = useState<Bookmark | null>();
   const stop = useRef<(() => void) | null>(null);
@@ -140,16 +139,10 @@ export default function Watch() {
   useEffect(() => {
     if (!initialized || !id) return;
     let alive = true;
-    void Promise.all([
-      getOfflineDb().then((db) => db.get("bookmarks", id)),
-      online
-        ? Promise.race([
-            history.sync().catch(() => {}),
-            new Promise((resolve) => setTimeout(resolve, 1500)),
-          ])
-        : null,
-    ])
-      .then(([b]) => {
+    // Videos already synchronizes playback history. Open at the local checkpoint immediately.
+    void manager.getBookmarks()
+      .then(items => {
+        const b = items.find(item => item.id === id);
         if (alive) setItem(b?.video ? b : null);
       })
       .catch(() => {
@@ -158,7 +151,7 @@ export default function Watch() {
     return () => {
       alive = false;
     };
-  }, [initialized, online, history, id, syncVersion]);
+  }, [initialized, manager, id, syncVersion]);
   const state = history.get(id ?? "");
   const action = state.watched ? "mark unwatched" : "mark watched";
   return (

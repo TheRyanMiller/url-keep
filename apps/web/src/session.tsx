@@ -57,9 +57,14 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
   const [coverage, setCoverage] = useState<OfflineState["coverage"]>(null);
   const audio = auth.instance.capabilities.narration;
   const manager = useMemo(
-    () => new SyncManager(auth.client, setPartial, full, setCoverage, audio),
+    () => new SyncManager(
+      auth.client, setPartial, full,
+      (next) => setCoverage(prev => prev?.stored === next.stored && prev.total === next.total ? prev : next),
+      audio, () => setSyncVersion(version => version + 1),
+    ),
     [auth.client, audio],
   );
+  useEffect(() => manager.listen(), [manager]);
   const setFull = useCallback(
     (enabled: boolean) => {
       changeFull(enabled);
@@ -73,19 +78,17 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setInitialized(false);
-  }, [manager]);
+    if (!auth.user) return;
+    let active = true;
+    void manager.getLibrary().then(local => {
+      if (active && local.state) setInitialized(true);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [manager, auth.user]);
 
   useEffect(() => {
-    const workers = "serviceWorker" in navigator ? navigator.serviceWorker : null;
     const key = activeScope();
-    const keepAudioControls = () =>
-      void workers?.ready.then((reg) => {
-        if (key === activeScope()) reg.active?.postMessage("cache-audio-controls");
-      });
     if (auth.user && audio) {
-      keepAudioControls();
-      // An update starts over with an empty store. Fill it while this page can still reach the server.
-      workers?.addEventListener("controllerchange", keepAudioControls);
       void import("./audio/offline-audio")
         .then((mod) => (key === activeScope() ? mod.auditOfflineAudio() : undefined))
         .catch(() => {});
@@ -95,26 +98,25 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
     };
     window.addEventListener("url-keep:database-blocked", onBlocked);
     return () => {
-      workers?.removeEventListener("controllerchange", keepAudioControls);
       window.removeEventListener("url-keep:database-blocked", onBlocked);
     };
-  }, []);
+  }, [audio, auth.user]);
 
   const refresh = useCallback(
     async (afterMutation = false) => {
       if (!auth.user) return;
       if (!connected) return manager.reportCoverage();
       try {
+        await auth.verify?.();
         if (afterMutation) await manager.syncAfterMutation();
         else await manager.syncOnce();
-        setSyncVersion((version) => version + 1);
         setFailure(null);
       } catch (error) {
         setFailure(error instanceof ApiError && error.status === 0 ? "offline" : "sync");
         await manager.reportCoverage();
       }
     },
-    [manager, auth.user, connected],
+    [manager, auth.user, auth.verify, connected],
   );
 
   // A reader link made or turned off here shows at once, even if the sync that follows fails.
@@ -122,7 +124,6 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
   const setShareUrl = useCallback(
     async (bookmarkId: string, articleId: string | null, shareUrl: string | null) => {
       await manager.setShareUrl(bookmarkId, articleId, shareUrl).catch(() => {});
-      setSyncVersion((version) => version + 1);
       await refresh(true);
     },
     [manager, refresh],
@@ -145,6 +146,16 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [refresh]);
+
+  // Phones can announce connectivity a little before the first request can get through.
+  // Retry briefly, then leave sustained outages to foreground and minute checks.
+  useEffect(() => {
+    if (!auth.user || !connected || failure !== "offline") return;
+    const timers = [1200, 5000, 15000].map(delay => window.setTimeout(() => {
+      if (document.visibilityState === "visible") void refresh();
+    }, delay));
+    return () => timers.forEach(timer => window.clearTimeout(timer));
+  }, [connected, failure, refresh, auth.user]);
 
   const problem =
     failure === "offline"

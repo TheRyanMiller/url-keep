@@ -1,20 +1,25 @@
 import { ApiError, type UrlKeepClient } from "@url-keep/api-client";
-import { MANIFEST_MAX_LIMIT, type ManifestItem, type XThread } from "@url-keep/shared";
+import { MANIFEST_BATCH_LIMIT, MANIFEST_MAX_LIMIT, type ManifestItem, type XThread } from "@url-keep/shared";
 import {
-  deleteUnreferencedBodies,
+  activeScope,
+  appendFirstSync,
   getBodyCoverage,
   getOfflineArticle,
   getPrivateStorageGeneration,
   isPrivateStorageGenerationCurrent,
-  getOfflineBookmarks,
+  getOfflineLibrary,
+  type LocalLibrary,
+  type Change,
   getOfflineSyncState,
-  getReadyNarrations,
   putOfflineArticleBody,
   getOfflineX,
   putOfflineX,
   replaceOfflineManifest,
+  requestOfflineCopy,
   setOfflineShareUrl,
+  withQueuedChanges,
 } from "./db";
+import { discardRejected, queueChanges, sendWaiting } from "./outbox";
 
 function quotaExceeded(caught: unknown): boolean {
   return caught instanceof DOMException && caught.name === "QuotaExceededError";
@@ -27,6 +32,9 @@ export class SyncManager {
   private readonly downloads = new Map<string, Promise<void>>();
   private hydrateAgain = false;
   private threadDownloads = new Map<string, Promise<XThread>>();
+  private library?: Promise<LocalLibrary>;
+  private snapshot?: LocalLibrary;
+  private channel?: BroadcastChannel;
 
   constructor(
     private readonly client: UrlKeepClient,
@@ -34,9 +42,52 @@ export class SyncManager {
     private full = false,
     private readonly onCoverage: (counts: { stored: number; total: number }) => void = () => {},
     private readonly audio = false,
+    private readonly onChange: () => void = () => {},
   ) {}
+
+  // Keep a second tab up to date even when the server revision hasn't changed (e.g. offline).
+  listen() {
+    if (typeof BroadcastChannel === "undefined" || !activeScope()) return;
+    const channel = this.channel = new BroadcastChannel("url-keep:library:" + activeScope());
+    channel.onmessage = ({ data }) => {
+      if (data === "changed") this.invalidate(false);
+      else if (typeof data?.copy === "string" && this.library)
+        void this.downloaded(data.copy, false).catch(() => {});
+    };
+    return () => {
+      channel.close();
+      if (this.channel === channel) this.channel = undefined;
+    };
+  }
+
+  peekLibrary() { return this.snapshot; }
+
+  private invalidate(notify = true, updated?: LocalLibrary) {
+    this.library = updated && Promise.resolve(updated);
+    this.snapshot = updated;
+    if (!isPrivateStorageGenerationCurrent(this.generation)) return;
+    this.onChange();
+    if (notify) this.channel?.postMessage("changed");
+  }
+
+  async queue(changes: Change[]) {
+    const added = await queueChanges(changes, this.generation);
+    this.invalidate(true, this.snapshot && withQueuedChanges(this.snapshot, added));
+  }
+
+  async dismiss(key: number) {
+    await discardRejected(key, this.generation);
+    this.invalidate();
+  }
+
+  async requestDownload(bookmarkId: string) {
+    if (!isPrivateStorageGenerationCurrent(this.generation)) throw new Error("Library changed");
+    if (await requestOfflineCopy(bookmarkId, this.generation)) this.invalidate();
+  }
+
   setFullLibrary(enabled: boolean) {
     this.full = enabled;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     this.startHydration();
   }
 
@@ -55,31 +106,63 @@ export class SyncManager {
   }
 
   private async sync(): Promise<void> {
+    await this.pull();
+    if (!isPrivateStorageGenerationCurrent(this.generation)) return;
+    if (await sendWaiting(this.client, this.generation, () => this.invalidate())) await this.pull();
+    this.startHydration();
+  }
+
+  private async pull() {
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      if (await this.tryStableSync()) return;
+      if (await this.tryStableSync(attempt === 0)) return;
     }
     throw new Error("metadata snapshot changed while syncing");
   }
 
-  private async tryStableSync(): Promise<boolean> {
-    if (!isPrivateStorageGenerationCurrent(this.generation)) return true;
-    const start = (await this.client.getSyncRevision()).revision;
+  private async tryStableSync(resume: boolean): Promise<boolean> {
     if (!isPrivateStorageGenerationCurrent(this.generation)) return true;
     const local = await getOfflineSyncState();
+    if (!isPrivateStorageGenerationCurrent(this.generation)) return true;
+    const since = local?.accepted_revision ?? local?.base_revision;
+    const { revision: start, changes } = await this.client.getSyncRevision(since);
+    if (!isPrivateStorageGenerationCurrent(this.generation)) return true;
     if (local?.accepted_revision === start) {
-      this.startHydration();
+      // Another tab may have installed the current revision since we last read the list.
+      if (this.library && (await this.library).state?.accepted_revision !== start) this.invalidate(false);
       return true;
+    }
+
+    if (changes && changes.since === since && start > since) {
+      const { items, removed } = changes;
+      const ids = [...removed, ...items.map(item => item.bookmark.id)];
+      const copies = items.flatMap(item => item.article ? [item.article.id] : []);
+      if (ids.length > 0 && ids.length <= MANIFEST_MAX_LIMIT &&
+          ids.length === new Set(ids).size && copies.length === new Set(copies).size) {
+        if (!await replaceOfflineManifest(items, start, this.generation, changes)) return false;
+        this.installed();
+        return true;
+      }
     }
 
     const items = new Map<string, ManifestItem>();
     const articleIds = new Set<string>();
     const seenCursors = new Set<string>();
-    let cursor: string | undefined;
+    const initial = resume && local?.initial?.revision === start ? local.initial : undefined;
+    let cursor = initial?.cursor;
+    let appending = !!initial;
+    let batched = !!initial;
+    let published = 0;
+    if (initial) this.startHydration();
     do {
-      const response = await this.client.getManifest(cursor, MANIFEST_MAX_LIMIT);
-      if (response.items.length > MANIFEST_MAX_LIMIT) {
+      const limit = batched ? MANIFEST_BATCH_LIMIT : MANIFEST_MAX_LIMIT;
+      const response = await this.client.getManifest(cursor, limit);
+      if (!isPrivateStorageGenerationCurrent(this.generation)) return true;
+      if (response.items.length > limit) {
         throw new Error("manifest page exceeded its limit");
       }
+      if (response.revision != null && response.revision !== start) return false;
+      if (appending && response.revision !== start) return false;
+      batched = response.revision === start;
       for (const item of response.items) {
         if (items.has(item.bookmark.id)) {
           throw new Error("manifest returned a duplicate bookmark");
@@ -90,31 +173,49 @@ export class SyncManager {
         }
         items.set(item.bookmark.id, item);
       }
-      if (!response.next_cursor) {
-        cursor = undefined;
-      } else {
-        if (seenCursors.has(response.next_cursor)) {
+      if (response.next_cursor) {
+        if (!response.items.length || response.next_cursor === cursor || seenCursors.has(response.next_cursor)) {
           throw new Error("manifest returned a repeated cursor");
         }
         seenCursors.add(response.next_cursor);
-        cursor = response.next_cursor;
       }
+      if (appending || (!local && !cursor && response.next_cursor && batched)) {
+        const appended = await appendFirstSync(response.items, start, cursor, response.next_cursor, this.generation);
+        if (!appended && appending) return false;
+        appending = appended;
+        if (appending && !response.next_cursor) {
+          this.installed();
+          return true;
+        }
+        // Show the first page and fetch its text right away. Throttle later renders on large imports.
+        if (appending && Date.now() - published >= 1500) {
+          this.invalidate();
+          if (!published && !initial) this.startHydration();
+          published = Date.now();
+        }
+      }
+      cursor = response.next_cursor || undefined;
     } while (cursor);
 
-    const end = (await this.client.getSyncRevision()).revision;
+    const end = batched ? start : (await this.client.getSyncRevision()).revision;
     if (start !== end) return false;
     if (!isPrivateStorageGenerationCurrent(this.generation)) return true;
     await replaceOfflineManifest([...items.values()], end, this.generation);
-    if (!isPrivateStorageGenerationCurrent(this.generation)) return true;
-    this.startHydration();
-    if (this.audio)
-      void Promise.all([getReadyNarrations(), import("../audio/offline-audio")])
-        .then(([rows, mod]) => {
+    this.installed();
+    return true;
+  }
+
+  private installed() {
+    if (!isPrivateStorageGenerationCurrent(this.generation)) return;
+    this.invalidate();
+    if (this.audio) {
+      void Promise.all([this.getLibrary(), import("../audio/offline-audio")])
+        .then(([snapshot, mod]) => {
           if (isPrivateStorageGenerationCurrent(this.generation))
-            return mod.retainCurrentNarrations(rows);
+            return mod.retainCurrentNarrations(snapshot.narrations);
         })
         .catch(() => {});
-    return true;
+    }
   }
 
   private startHydration() {
@@ -139,7 +240,7 @@ export class SyncManager {
   async reportCoverage() {
     if (!isPrivateStorageGenerationCurrent(this.generation)) return;
     try {
-      const { stored, total } = await getBodyCoverage();
+      const { stored, total } = await getBodyCoverage(0, await this.getLibrary());
       if (isPrivateStorageGenerationCurrent(this.generation)) this.onCoverage({ stored, total });
     } catch {
       this.onPartialCoverage(true);
@@ -148,17 +249,19 @@ export class SyncManager {
 
   private async hydrateMissingBodies() {
     const startedFull = this.full;
-    const { missing, stored, total } = await getBodyCoverage(startedFull ? Infinity : 20);
+    const { missing, stored, total } = await getBodyCoverage(startedFull ? Infinity : 20, await this.getLibrary());
     if (!isPrivateStorageGenerationCurrent(this.generation)) return;
     let count = stored;
     this.onCoverage({ stored, total });
     this.onPartialCoverage(false);
     let index = 0;
     let stop = false;
+    let lastUpdate = 0;
     await Promise.all(
       Array.from({ length: Math.min(2, missing.length) }, async () => {
         while (
           !stop &&
+          !this.hydrateAgain &&
           (!startedFull || this.full) &&
           index < missing.length &&
           isPrivateStorageGenerationCurrent(this.generation)
@@ -168,12 +271,16 @@ export class SyncManager {
             if (meta.thread) await this.hydrateThread(meta.bookmark_id, meta.id);
             else await this.hydrateArticle(meta.id);
             if (!isPrivateStorageGenerationCurrent(this.generation)) return;
-            this.onCoverage({ stored: ++count, total });
+            if (!meta.updating) count++;
+            if (Date.now() - lastUpdate >= 250) {
+              this.onCoverage({ stored: count, total });
+              lastUpdate = Date.now();
+            }
           } catch (caught) {
             this.onPartialCoverage(true);
             if (
               quotaExceeded(caught) ||
-              (caught instanceof ApiError && (caught.status === 0 || caught.status === 401))
+              (caught instanceof ApiError && [0, 401, 429].includes(caught.status))
             )
               stop = true;
           }
@@ -182,8 +289,16 @@ export class SyncManager {
     );
     if (!isPrivateStorageGenerationCurrent(this.generation)) return;
     if (missing.length) await this.reportCoverage();
-    if (isPrivateStorageGenerationCurrent(this.generation))
-      await deleteUnreferencedBodies(25).catch(() => 0);
+  }
+
+  private async downloaded(id: string, notify = true) {
+    if (!isPrivateStorageGenerationCurrent(this.generation)) return;
+    const local = await this.getLibrary();
+    if (!isPrivateStorageGenerationCurrent(this.generation)) return;
+    for (const bookmark of local.copies.get(id) ?? []) local.ids.add(bookmark);
+    local.updating.delete(id);
+    if (notify) this.channel?.postMessage({ copy: id });
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("url-keep:copy-ready"));
   }
 
   async getThread(bookmarkId: string) {
@@ -198,8 +313,7 @@ export class SyncManager {
       if (thread.version !== version || !isPrivateStorageGenerationCurrent(this.generation) ||
           !await putOfflineX(bookmarkId, thread, this.generation))
         throw new Error("Thread changed");
-      if (typeof window !== "undefined" && isPrivateStorageGenerationCurrent(this.generation))
-        window.dispatchEvent(new Event("url-keep:x-ready"));
+      await this.downloaded(version);
       return thread;
     }).finally(() => this.threadDownloads.delete(version));
     this.threadDownloads.set(version, download);
@@ -212,18 +326,32 @@ export class SyncManager {
     if (active) return active;
     const download = this.client
       .getArticleBody(articleId)
-      .then((html) => {
-        if (isPrivateStorageGenerationCurrent(this.generation))
-          return putOfflineArticleBody(articleId, html, this.generation);
+      .then(async (html) => {
+        if (!isPrivateStorageGenerationCurrent(this.generation)) return;
+        if (await putOfflineArticleBody(articleId, html, this.generation)) await this.downloaded(articleId);
       })
       .finally(() => this.downloads.delete(articleId));
     this.downloads.set(articleId, download);
     return download;
   }
 
+  getLibrary() {
+    if (!isPrivateStorageGenerationCurrent(this.generation)) return Promise.reject(new Error("Library changed"));
+    if (!this.library) {
+      const read = getOfflineLibrary();
+      this.library = read;
+      void read.then(snapshot => {
+        if (this.library === read) this.snapshot = snapshot;
+      }, () => {
+        if (this.library === read) this.library = undefined;
+      });
+    }
+    return this.library;
+  }
+
   async getBookmarks() {
     if (!isPrivateStorageGenerationCurrent(this.generation)) return [];
-    return getOfflineBookmarks();
+    return (await this.getLibrary()).items;
   }
 
   async getArticle(bookmarkId: string) {
@@ -234,6 +362,7 @@ export class SyncManager {
   async setShareUrl(bookmarkId: string, articleId: string | null, shareUrl: string | null) {
     if (!isPrivateStorageGenerationCurrent(this.generation)) return;
     await setOfflineShareUrl(bookmarkId, articleId, shareUrl, this.generation);
+    this.invalidate();
   }
 
   async waitForHydrationForTests() {

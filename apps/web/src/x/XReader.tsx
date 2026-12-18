@@ -88,6 +88,7 @@ function Reader({ id }: { id: string }) {
       }
       let copy = await manager.getThread(id);
       if (!active) return;
+      if (!copy && !online) await manager.requestDownload(id);
       if (!copy && online) {
         copy = await manager.hydrateThread(id, summary.version);
         void manager.reportCoverage();
@@ -236,7 +237,8 @@ function Reader({ id }: { id: string }) {
                 <div className="stack">
                   <p role="status">
                     {error ||
-                      (loading ? "Opening…" : !online ? "Connect to download this copy." : message(x))}
+                      (loading ? "Opening…" : !online && xHasCopy(x) ? "This copy will download when you reconnect."
+                        : !online ? "Connect to check for a copy." : message(x))}
                   </p>
                   {x.status === "unavailable" && xAddress(row.url)?.article && (
                     <p className="x-explain">

@@ -337,7 +337,14 @@ function AccessTokens() {
 
 export function SettingsPage() {
   const auth = useAuth();
-  const { online } = useOffline();
+  const { online, manager } = useOffline();
+
+  async function signOut() {
+    const pending = await manager.getLibrary().then(local => local.pending.length).catch(() => undefined);
+    if (pending !== 0 && !window.confirm("Signing out removes unsent changes and downloads from this device. Sign out?"))
+      return;
+    await auth.logout();
+  }
 
   return (
     <div className="page settings-page">
@@ -362,7 +369,7 @@ export function SettingsPage() {
         <Account />
         <AccessTokens />
         {auth.user?.owner ? <ManageAccess /> : <DeleteAccount />}
-        <button className="settings-sign-out" onClick={() => void auth.logout()} type="button">
+        <button className="settings-sign-out" onClick={() => void signOut()} type="button">
           sign out
         </button>
       </main>

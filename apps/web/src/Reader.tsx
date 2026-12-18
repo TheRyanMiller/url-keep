@@ -553,8 +553,14 @@ function Reader({ id }: { id: string }) {
           throw new Error("article not found");
         }
         if (content.status === "complete" && !content.content_html) {
-          if (!offline.online) throw new Error("article not available offline");
-          await offline.manager.hydrateArticle(content.id);
+          try {
+            if (!offline.online) throw new ApiError(0, "offline", "Offline");
+            await offline.manager.hydrateArticle(content.id);
+          } catch (error) {
+            if (!(error instanceof ApiError && error.status === 0)) throw error;
+            await offline.manager.requestDownload(id);
+            throw new Error("This copy will download when you reconnect.");
+          }
           content = await offline.manager.getArticle(id);
           if (!content?.content_html) throw new Error("article content is not available");
           void offline.manager.reportCoverage();
@@ -562,6 +568,13 @@ function Reader({ id }: { id: string }) {
         if (active) {
           setArticle(content);
           setLoading(false);
+          if (content.updating && offline.online) {
+            // Read the previous download immediately, even if its replacement stalls.
+            void offline.manager.hydrateArticle(content.updating)
+              .then(() => offline.manager.getArticle(id))
+              .then(updated => { if (active && updated?.content_html) setArticle(updated); })
+              .catch(() => {});
+          }
         }
       } catch (caught) {
         if (active) {
@@ -590,7 +603,7 @@ function Reader({ id }: { id: string }) {
           url: bookmark.url,
           share_url: bookmark.share_url,
           extraction_status: article.status,
-          articleId: article.status === "complete" ? article.id : null,
+          articleId: article.status === "complete" && !article.updating ? article.id : null,
         }
       : null;
   const readerView = shareable ? sharing.canShareReaderView(shareable) : false;
@@ -635,6 +648,7 @@ function Reader({ id }: { id: string }) {
         <ReaderDocument
           audioControl={
             auth.instance.capabilities.narration &&
+            !article.updating &&
             article.status === "complete" &&
             article.content_html ? (
               <Suspense fallback={<TransitionHold />}>
@@ -657,7 +671,8 @@ function Reader({ id }: { id: string }) {
           header={
             <>
               {back}
-              {!offline.online ? <span className="badge">offline</span> : null}
+              {article.updating ? <span className="badge">previous download</span>
+                : !offline.online ? <span className="badge">offline</span> : null}
             </>
           }
           imageUrl={bookmark.image_url}

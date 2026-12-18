@@ -9,6 +9,7 @@ export function useOnlineStatus() {
 
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
+    setOnline(navigator.onLine);
 
     return () => {
       window.removeEventListener("online", handleOnline);

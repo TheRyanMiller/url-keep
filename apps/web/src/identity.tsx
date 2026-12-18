@@ -1,13 +1,14 @@
-import { ApiError, UrlKeepClient } from "@url-keep/api-client";
+import { UrlKeepClient } from "@url-keep/api-client";
 import { instanceSchema, userSchema, type Instance, type User } from "@url-keep/shared";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { activeScope, bindPrivateStorage, clearDetachedStorage, storageScope } from "./offline/db";
 
 const sessionKey = "url-keep:reader";
 type Identity = { instance: Instance; user: User | null };
-type Session = Identity & { client: UrlKeepClient; controller: AbortController };
+type Session = Identity & { client: UrlKeepClient; controller: AbortController; verify: () => Promise<void> };
 type AuthState = Identity & {
   client: UrlKeepClient;
+  verify: () => Promise<void>;
   setSession: (user: User) => void;
   logout: () => Promise<void>;
 };
@@ -35,39 +36,10 @@ function cached(): Identity | null {
 const browser = (signal?: AbortSignal, userId?: string, onUnauthorized?: () => void) =>
   new UrlKeepClient({ baseUrl: "/api", browser: true, signal, userId, onUnauthorized });
 
-async function identify(signal: AbortSignal): Promise<Identity> {
-  const previous = cached();
-  if (!navigator.onLine && previous) return previous;
-  const client = browser(signal);
-  let instance: Instance;
-  try {
-    instance = await client.instance();
-  } catch (error) {
-    if (previous && error instanceof ApiError && error.status === 0) return previous;
-    throw error;
-  }
-  // A local logout is final even when the server was unreachable.
-  if (
-    !previous?.user ||
-    instance.setup_required ||
-    previous.instance.id !== instance.id ||
-    previous.instance.epoch !== instance.epoch
-  )
-    return { instance, user: null };
-  try {
-    const { user } = await client.me();
-    return { instance, user: user.id === previous.user.id ? user : null };
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 401) return { instance, user: null };
-    if (error instanceof ApiError && error.status === 0) return { instance, user: previous.user };
-    throw error;
-  }
-}
-
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<Session | null>(null);
   const [error, setError] = useState("");
-  function activate(identity: Identity) {
+  function activate(identity: Identity, restored = false) {
     const { instance, user } = identity;
     const previous = cached();
     const old =
@@ -85,13 +57,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       controller.abort();
       activate({ instance, user: null });
     });
-    setState({ ...identity, client, controller });
+    // Local reads need no round trip. Only synchronize a restored session after verifying it.
+    // A failed connection leaves this check pending for the next retry or reconnect.
+    let verified = !restored;
+    let checking: Promise<void> | undefined;
+    async function verify() {
+      controller.signal.throwIfAborted();
+      if (verified || !user) return;
+      checking ??= Promise.all([client.instance(), client.me()]).then(([next, me]) => {
+        controller.signal.throwIfAborted();
+        if (next.setup_required || next.id !== instance.id || next.epoch !== instance.epoch || user.id !== me.user.id) {
+          controller.abort();
+          activate({ instance: next, user: null });
+          throw new Error("Library changed");
+        }
+        verified = true;
+        const updated = { instance: next, user: me.user };
+        if (JSON.stringify(identity) !== JSON.stringify(updated)) {
+          try { localStorage.setItem(sessionKey, JSON.stringify(updated)); } catch {}
+          setState({ ...updated, client, controller, verify });
+        }
+      }).finally(() => { checking = undefined; });
+      return checking;
+    }
+    setState({ ...identity, client, controller, verify });
+    return controller;
   }
   useEffect(() => {
+    const saved = cached();
+    if (saved && (saved.user || !navigator.onLine)) {
+      const controller = activate(saved, true);
+      return () => controller.abort();
+    }
     const controller = new AbortController();
-    void identify(controller.signal)
-      .then((identity) => {
-        if (!controller.signal.aborted) activate(identity);
+    void browser(controller.signal).instance()
+      .then((instance) => {
+        if (!controller.signal.aborted) activate({ instance, user: null });
       })
       .catch((error) => {
         if (!controller.signal.aborted) setError(error.message || "Server unavailable");
@@ -141,7 +142,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   return (
     <AuthContext.Provider
       key={activeScope() ?? "public"}
-      value={{ instance, user, client, setSession, logout }}
+      value={{ instance, user, client, setSession, logout, verify: state.verify }}
     >
       {children}
     </AuthContext.Provider>

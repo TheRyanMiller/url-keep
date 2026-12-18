@@ -19,7 +19,7 @@ import {
   type ReactNode,
 } from "react";
 import { haptic, installHaptics } from "./haptics";
-import { useShownLocation } from "./screen-transition";
+import { TransitionHold, useShownLocation } from "./screen-transition";
 import { AuthProvider, OfflineProvider, useAuth } from "./session";
 import { useTheme } from "./theme";
 import { Toaster } from "./toast";
@@ -245,14 +245,14 @@ function AppRoutes() {
         />
         <Route path="/x/:id" element={
           <RequireAuth>
-            <Suspense fallback={null}><XReader /></Suspense>
+            <Suspense fallback={<TransitionHold />}><XReader /></Suspense>
           </RequireAuth>
         } />
         <Route
           path="/watch/:id"
           element={
             <RequireAuth>
-              <Suspense fallback={null}>
+              <Suspense fallback={<TransitionHold />}>
                 <Watch />
               </Suspense>
             </RequireAuth>
@@ -263,7 +263,7 @@ function AppRoutes() {
           path="/settings"
           element={
             <RequireAuth>
-              <Suspense fallback={null}>
+              <Suspense fallback={<TransitionHold />}>
                 <SettingsPage />
               </Suspense>
             </RequireAuth>

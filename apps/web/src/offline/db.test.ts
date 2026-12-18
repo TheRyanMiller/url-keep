@@ -22,13 +22,14 @@ describe("offline account storage", () => {
   it("creates the scoped read-model schema", async () => {
     const db = await getOfflineDb();
     expect(db.name).toBe("url-keep:test");
-    expect(db.version).toBe(2);
+    expect(db.version).toBe(3);
     expect([...db.objectStoreNames]).toEqual([
       "article_bodies",
       "article_meta",
       "audio_settings",
       "bookmarks",
       "offline_audio",
+      "outbox",
       "sync_meta",
       "x_threads",
     ]);
@@ -36,6 +37,9 @@ describe("offline account storage", () => {
 
   it("clears private read-model rows and media caches but preserves audio settings", async () => {
     const db = await getOfflineDb();
+    await db.add("outbox", {
+      kind: "save", input: { url: "https://example.org", saved_via: "web" }, queued: "2026-01-01",
+    });
     await db.put("bookmarks", {
       id: "bookmark-1",
       url: "https://example.com",
@@ -84,6 +88,7 @@ describe("offline account storage", () => {
     await clearOfflineData();
 
     expect(await db.count("bookmarks")).toBe(0);
+    expect(await db.count("outbox")).toBe(0);
     expect(await db.count("article_meta")).toBe(0);
     expect(await db.count("article_bodies")).toBe(0);
     expect(await db.count("sync_meta")).toBe(0);
@@ -91,6 +96,27 @@ describe("offline account storage", () => {
     expect(await db.get("audio_settings", "audio")).toMatchObject({ enabled: true });
     expect(deleteCache).toHaveBeenCalledWith("url-keep-audio:test");
   });
+});
+
+it("keeps a version 2 library readable offline while adding the change queue", async () => {
+  const before = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open("url-keep:test", 2);
+    request.onupgradeneeded = () => {
+      const library = request.result;
+      library.createObjectStore("sync_meta", { keyPath: "key" }).put({ key: "state", accepted_revision: 12 });
+      library.createObjectStore("article_bodies", { keyPath: "article_id" })
+        .put({ article_id: "old", content_html: "<p>Already downloaded</p>" });
+      library.createObjectStore("x_threads", { keyPath: "version" }).put({ version: "thread" });
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  before.close();
+  const db = await getOfflineDb();
+  expect(await db.get("sync_meta", "state")).toMatchObject({ accepted_revision: 12 });
+  expect(await db.get("article_bodies", "old")).toMatchObject({ content_html: "<p>Already downloaded</p>" });
+  expect(await db.getAllKeys("x_threads")).toEqual(["thread"]);
+  expect(await db.count("outbox")).toBe(0);
 });
 
 it("upgrades a version 1 library in place, keeping saved bodies and requesting new metadata", async () => {

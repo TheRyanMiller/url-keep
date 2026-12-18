@@ -5,9 +5,11 @@ import type { ManifestItem } from "@url-keep/shared";
 import {
   bindPrivateStorage,
   clearOfflineData,
+  closeOfflineDb,
   getOfflineDb,
   getOfflineSyncState,
   replaceOfflineManifest,
+  storageScope,
 } from "./db";
 import { SyncManager } from "./sync";
 
@@ -49,7 +51,7 @@ function item(title: string, ordinal = 1): ManifestItem {
 
 function client(options: {
   revisions: number[];
-  pages: Array<{ items: ManifestItem[]; next_cursor: string | null }>;
+  pages: Array<{ items: ManifestItem[]; next_cursor: string | null; revision?: number }>;
   body?: (articleId: string) => Promise<string>;
 }) {
   const getSyncRevision = vi.fn();
@@ -72,7 +74,331 @@ beforeEach(async () => {
   await clearOfflineData();
 });
 
+describe("changes made on the phone", () => {
+  const instance = { id: "server", epoch: "first", setup_required: false };
+  const scope = storageScope("https://example.test", instance, "me");
+  const original = item("First");
+  const removed = item("Second", 2);
+  const added = item("New", 3);
+  const save = { kind: "save", input: { url: added.bookmark.url, saved_via: "mobile_web" } } as const;
+  const rename = { kind: "rename", id: original.bookmark.id, original: "First", title: "Edited" } as const;
+  const deletion = {
+    kind: "delete", id: removed.bookmark.id, original: "Second", articleId: removed.article!.id,
+  } as const;
+  const edited = { ...original, bookmark: { ...original.bookmark, title: "Edited", title_source: "user" as const } };
+
+  function api() {
+    const read = client({ revisions: [1, 2, 2], pages: [{ items: [added, edited], next_cursor: null }] });
+    return Object.assign(read.api, {
+      instance: vi.fn().mockResolvedValue(instance),
+      saveBookmark: vi.fn().mockResolvedValue({ item: added, outcome: "queued" }),
+      updateBookmarkTitle: vi.fn().mockResolvedValue({ item: edited }),
+      deleteBookmark: vi.fn().mockResolvedValue(undefined),
+    });
+  }
+
+  beforeEach(async () => {
+    bindPrivateStorage(scope);
+    await clearOfflineData();
+    await replaceOfflineManifest([original, removed], 1);
+  });
+
+  it("persists all three edits and the reader title across a restart, then sends them once in order", async () => {
+    const remote = api();
+    const local = new SyncManager(remote);
+    await local.hydrateArticle(original.article!.id);
+    await local.queue([save, rename, deletion]);
+    expect(remote.instance).not.toHaveBeenCalled();
+    await closeOfflineDb();
+    const reopened = new SyncManager(remote);
+    expect((await reopened.getLibrary()).pending.map(c => c.kind)).toEqual(["save", "rename", "delete"]);
+    expect((await reopened.getBookmarks()).map(b => b.title)).toEqual(["Edited"]);
+    expect((await reopened.getArticle(original.bookmark.id))?.bookmark.title).toBe("Edited");
+    expect(await reopened.getArticle(removed.bookmark.id)).toBeNull();
+    await Promise.all([reopened.syncOnce(), reopened.syncOnce()]);
+    await reopened.waitForHydrationForTests();
+    expect(remote.saveBookmark).toHaveBeenCalledExactlyOnceWith(save.input);
+    expect(remote.saveBookmark).toHaveBeenCalledBefore(remote.updateBookmarkTitle);
+    expect(remote.updateBookmarkTitle).toHaveBeenCalledExactlyOnceWith(
+      rename.id, { title: "Edited" }, original.bookmark.updated_at,
+    );
+    expect(remote.updateBookmarkTitle).toHaveBeenCalledBefore(remote.deleteBookmark);
+    expect(remote.deleteBookmark).toHaveBeenCalledExactlyOnceWith(deletion.id, {
+      updated: removed.bookmark.updated_at, article: deletion.articleId,
+    });
+    expect((await reopened.getLibrary()).pending).toEqual([]);
+    expect((await reopened.getBookmarks()).map(b => b.title)).toEqual(["New", "Edited"]);
+  });
+
+  it("keeps a confirmed save and unsent edits visible if the connection drops halfway through", async () => {
+    const remote = api();
+    remote.updateBookmarkTitle.mockRejectedValueOnce(new ApiError(0, "lost", "Lost connection"));
+    const manager = new SyncManager(remote);
+    await manager.queue([save, rename, deletion]);
+    await expect(manager.syncOnce()).rejects.toThrow("Lost connection");
+    const reopened = new SyncManager(remote);
+    expect((await reopened.getLibrary()).pending.map(change => change.kind)).toEqual(["rename", "delete"]);
+    expect((await reopened.getBookmarks()).map(row => row.title)).toEqual(["New", "Edited"]);
+    expect((await getOfflineSyncState())?.accepted_revision).toBeNull();
+    expect(remote.deleteBookmark).not.toHaveBeenCalled();
+  });
+
+  it("patches a visible list from the committed queue without re-reading unchanged rows", async () => {
+    const remote = api();
+    const manager = new SyncManager(remote);
+    await manager.hydrateArticle(original.article!.id);
+    await manager.hydrateArticle(removed.article!.id);
+    const before = await manager.getLibrary();
+    await manager.queue([save]);
+    expect(manager.peekLibrary()?.items).toBe(before.items);
+    await manager.queue([rename, deletion]);
+    const current = manager.peekLibrary();
+    expect(current?.items.map(item => item.title)).toEqual(["Edited"]);
+    expect(current?.ids.has(deletion.id)).toBe(false);
+    expect(current?.copies.has(deletion.articleId)).toBe(false);
+    expect(before.items).toHaveLength(2);
+    expect(current).toEqual(await new SyncManager(remote).getLibrary());
+  });
+
+  it("retains a rejection for review, without retrying it or blocking the next save", async () => {
+    const remote = api();
+    remote.saveBookmark.mockRejectedValueOnce(new ApiError(400, "bad_url", "Link was rejected"));
+    const manager = new SyncManager(remote);
+    await manager.queue([save, rename]);
+    await manager.syncOnce();
+    await manager.waitForHydrationForTests();
+    const [change] = (await manager.getLibrary()).pending;
+    expect(change).toMatchObject({ ...save, problem: "Link was rejected" });
+    expect(remote.updateBookmarkTitle).toHaveBeenCalledOnce();
+    await manager.dismiss(change.key!);
+    expect((await manager.getLibrary()).pending).toEqual([]);
+  });
+
+  it("shows the latest library if a different device edits it during replay", async () => {
+    const remote = api();
+    remote.deleteBookmark.mockRejectedValueOnce(new ApiError(409, "bookmark_changed", "Kept the newer save."));
+    const manager = new SyncManager(remote);
+    await manager.queue([deletion]);
+    await manager.syncOnce();
+    await manager.waitForHydrationForTests();
+    expect((await manager.getLibrary()).pending).toMatchObject([{ problem: "Kept the newer save." }]);
+    expect((await manager.getBookmarks()).map(row => row.title)).toEqual(["New", "Edited"]);
+  });
+
+  it("protects a replacement copy and a new title discovered on reconnect", async () => {
+    const remote = api();
+    const manager = new SyncManager(remote);
+    await manager.queue([rename, deletion]);
+    await replaceOfflineManifest([
+      { ...edited, bookmark: { ...edited.bookmark, title: "Other phone" } },
+      { ...removed, article: added.article },
+    ], 1);
+    await manager.syncOnce();
+    await manager.waitForHydrationForTests();
+    expect(remote.deleteBookmark).not.toHaveBeenCalled();
+    expect(remote.updateBookmarkTitle).not.toHaveBeenCalled();
+    expect((await manager.getLibrary()).pending.every(change => change.problem)).toBe(true);
+    expect((await manager.getBookmarks()).map(row => row.title)).toEqual(["Second", "Other phone"]);
+  });
+
+  it("never sends a queued write to a restored instance or another account", async () => {
+    const remote = api();
+    remote.instance.mockResolvedValueOnce({ ...instance, epoch: "new" });
+    const manager = new SyncManager(remote);
+    await manager.queue([save]);
+    await expect(manager.syncOnce()).rejects.toThrow("Library changed");
+    bindPrivateStorage(storageScope("https://example.test", instance, "other"));
+    expect((await new SyncManager(remote).getLibrary()).pending).toEqual([]);
+    await expect(manager.queue([rename])).rejects.toThrow("Library changed");
+    bindPrivateStorage(scope);
+    expect((await new SyncManager(remote).getLibrary()).pending).toHaveLength(1);
+    expect(remote.saveBookmark).not.toHaveBeenCalled();
+  });
+
+  it("does not write an acknowledgement into a new account", async () => {
+    const remote = api();
+    remote.saveBookmark.mockImplementationOnce(async () => {
+      bindPrivateStorage(storageScope("https://example.test", instance, "new"));
+      return { item: added, outcome: "queued" };
+    });
+    const manager = new SyncManager(remote);
+    await manager.queue([save]);
+    await expect(manager.syncOnce()).rejects.toThrow("Library changed");
+    expect((await new SyncManager(remote).getLibrary()).items).toEqual([]);
+  });
+});
+
+it("remembers an explicit download beyond the recent 20 and gives it priority on reconnect", async () => {
+  const requested = item("Take this on the train");
+  const recent = Array.from({ length: 23 }, (_, i) => item("Recent", i + 2));
+  const remote = client({ revisions: [2], pages: [] });
+  await replaceOfflineManifest([requested, ...recent], 1);
+  await new SyncManager(remote.api).requestDownload(requested.bookmark.id);
+  await closeOfflineDb();
+  expect(remote.getArticleBody).not.toHaveBeenCalled();
+  await replaceOfflineManifest([requested, ...recent], 2);
+  const manager = new SyncManager(remote.api);
+  await manager.syncOnce();
+  await manager.waitForHydrationForTests();
+  expect(remote.getArticleBody).toHaveBeenCalledTimes(21);
+  expect(remote.getArticleBody).toHaveBeenNthCalledWith(1, requested.article!.id);
+  expect((await manager.getLibrary()).ids.has(requested.bookmark.id)).toBe(true);
+});
+
+it("replaces an opened article beyond the recent 20 even if interrupted by a restart", async () => {
+  const old = item("Old");
+  await replaceOfflineManifest([old], 1);
+  const remote = client({ revisions: [2], pages: [] });
+  await new SyncManager(remote.api).hydrateArticle(old.article!.id);
+  remote.getArticleBody.mockClear();
+  const replacement = { ...old, article: item("New edition", 50).article };
+  const recent = Array.from({ length: 22 }, (_, i) => item("Recent", i + 2));
+  await replaceOfflineManifest([replacement, ...recent], 2);
+  await closeOfflineDb();
+  const manager = new SyncManager(remote.api);
+  expect((await manager.getLibrary()).ids.has(old.bookmark.id)).toBe(true);
+  expect(await manager.getArticle(old.bookmark.id)).toMatchObject({
+    updating: replacement.article!.id, title: "Old", id: old.article!.id,
+    content_html: "<p>" + old.article!.id + "</p>", narration: null,
+  });
+  await manager.syncOnce();
+  await manager.waitForHydrationForTests();
+  expect(remote.getArticleBody).toHaveBeenCalledTimes(21);
+  expect((await manager.getArticle(old.bookmark.id))?.content_html).toContain(replacement.article!.id);
+  expect(await (await getOfflineDb()).get("article_bodies", old.article!.id)).toBeUndefined();
+});
+
+it("retains only the last downloaded article through multiple updates and drops it on delete", async () => {
+  const original = item("Downloaded");
+  const remote = client({ revisions: [], pages: [] });
+  await replaceOfflineManifest([original], 1);
+  await new SyncManager(remote.api).hydrateArticle(original.article!.id);
+  for (const revision of [2, 3]) {
+    await replaceOfflineManifest([{ ...original, article: item("Edition", revision).article }], revision,
+      undefined, { since: revision - 1, removed: [] });
+    await closeOfflineDb();
+    const local = await new SyncManager(remote.api).getArticle(original.bookmark.id);
+    expect(local?.id).toBe(original.article!.id);
+    expect(local?.updating).toBe(item("Edition", revision).article!.id);
+  }
+  await replaceOfflineManifest([], 4, undefined, { since: 3, removed: [original.bookmark.id] });
+  expect(await (await getOfflineDb()).count("article_bodies")).toBe(0);
+});
+
 describe("SyncManager", () => {
+  it("shows and downloads the first page before the second, then resumes after an interruption", async () => {
+    const first = item("Newest", 4);
+    const remote = client({
+      revisions: [6], pages: [{ revision: 6, items: [first], next_cursor: "older" }],
+    });
+    let drop!: () => void;
+    remote.getManifest.mockImplementationOnce(() => new Promise((_, reject) => {
+      drop = () => reject(new ApiError(0, "network", "Disconnected"));
+    }));
+    const manager = new SyncManager(remote.api);
+    const work = manager.syncOnce();
+    await vi.waitFor(() => expect(remote.getManifest).toHaveBeenCalledTimes(2));
+    await manager.waitForHydrationForTests();
+    expect((await manager.getArticle(first.bookmark.id))?.content_html).toContain(first.article!.id);
+    expect((await manager.getLibrary()).state).toMatchObject({
+      accepted_revision: null, initial: { revision: 6, cursor: "older" },
+    });
+    drop();
+    await expect(work).rejects.toThrow("Disconnected");
+    await closeOfflineDb();
+
+    const retry = client({ revisions: [6], pages: [{ revision: 6, items: [item("Older")], next_cursor: null }] });
+    const reopened = new SyncManager(retry.api);
+    await reopened.syncOnce();
+    await reopened.waitForHydrationForTests();
+    expect(retry.getManifest).toHaveBeenCalledExactlyOnceWith("older", 500);
+    expect(retry.getArticleBody).toHaveBeenCalledTimes(1);
+    expect((await reopened.getBookmarks()).map(b => b.title)).toEqual(["Newest", "Older"]);
+    expect((await getOfflineSyncState())?.accepted_revision).toBe(6);
+    expect((await getOfflineSyncState())?.initial).toBeUndefined();
+  });
+
+  it("never splices different revisions together or replaces a complete list with an unfinished one", async () => {
+    const remote = client({ revisions: [1, 2], pages: [
+      { revision: 1, items: [item("Newer")], next_cursor: "next" },
+      { revision: 2, items: [item("Gone", 2)], next_cursor: null },
+      { revision: 2, items: [item("Correct")], next_cursor: null },
+    ] });
+    const manager = new SyncManager(remote.api);
+    await manager.syncOnce();
+    await manager.waitForHydrationForTests();
+    expect((await manager.getBookmarks()).map(b => b.title)).toEqual(["Correct"]);
+
+    const next = client({ revisions: [3], pages: [{ revision: 3, items: [item("New")], next_cursor: "more" }] });
+    next.getManifest.mockRejectedValueOnce(new Error("Interrupted"));
+    const sync = new SyncManager(next.api);
+    await expect(sync.syncOnce()).rejects.toThrow("Interrupted");
+    expect((await sync.getBookmarks()).map(b => b.title)).toEqual(["Correct"]);
+    expect((await getOfflineSyncState())?.accepted_revision).toBe(2);
+  });
+
+  it("merges a small update in one request and keeps unrelated bodies, audio and download requests", async () => {
+    const untouched = item("Keep", 1);
+    const previous = item("Old", 2);
+    const removed = item("Removed", 3);
+    const chosen = item("Chosen", 4);
+    const added = item("New", 5);
+    const replacement = { ...item("Updated", 2), article: item("Revised", 6).article };
+    const ready = { id: "recording", article_id: untouched.article!.id, sha256: "a".repeat(64), byte_size: 50, duration_ms: 500 };
+    await replaceOfflineManifest([{ ...untouched, narration: ready }, previous, removed, chosen], 3);
+    const remote = client({ revisions: [], pages: [] });
+    const manager = new SyncManager(remote.api);
+    for (const row of [untouched, previous, removed]) await manager.hydrateArticle(row.article!.id);
+    await manager.requestDownload(chosen.bookmark.id);
+    remote.getArticleBody.mockClear();
+    remote.getSyncRevision.mockResolvedValueOnce({
+      revision: 8, changes: { since: 3, items: [added, replacement], removed: [removed.bookmark.id] },
+    });
+    await manager.syncOnce();
+    await manager.waitForHydrationForTests();
+    expect(remote.getSyncRevision).toHaveBeenCalledExactlyOnceWith(3);
+    expect(remote.getManifest).not.toHaveBeenCalled();
+    expect(remote.getArticleBody).not.toHaveBeenCalledWith(untouched.article!.id);
+    expect(remote.getArticleBody).toHaveBeenNthCalledWith(1, chosen.article!.id);
+    const local = await manager.getLibrary();
+    expect(local.items.map(row => row.title)).toEqual(["New", "Chosen", "Updated", "Keep"]);
+    expect(local.narrations).toEqual([ready]);
+    expect(local.state?.accepted_revision).toBe(8);
+    expect(local.ids.size).toBe(4);
+    const db = await getOfflineDb();
+    expect(await db.get("article_bodies", previous.article!.id)).toBeUndefined();
+    expect(await db.get("article_bodies", removed.article!.id)).toBeUndefined();
+    expect((await manager.getArticle(previous.bookmark.id))?.content_html).toContain(replacement.article!.id);
+  });
+
+  it("will not apply a late change set over a different revision installed by another tab", async () => {
+    await replaceOfflineManifest([item("Before")], 1);
+    const remote = client({ revisions: [], pages: [] });
+    remote.getSyncRevision.mockImplementationOnce(async () => {
+      await replaceOfflineManifest([item("Other tab")], 3);
+      return { revision: 2, changes: { since: 1, items: [item("Too late")], removed: [] } };
+    }).mockResolvedValueOnce({ revision: 3 });
+    const manager = new SyncManager(remote.api);
+    await manager.syncOnce();
+    await manager.waitForHydrationForTests();
+    expect((await manager.getBookmarks())[0].title).toBe("Other tab");
+    expect(remote.getSyncRevision).toHaveBeenLastCalledWith(3);
+    expect(remote.getManifest).not.toHaveBeenCalled();
+  });
+
+  it("falls back to a stable full list on inconsistent changes", async () => {
+    await replaceOfflineManifest([item("Before")], 1);
+    const remote = client({ revisions: [], pages: [{ items: [item("Verified")], next_cursor: null }] });
+    remote.getSyncRevision.mockResolvedValueOnce({
+      revision: 2, changes: { since: 1, items: [item("Bad")], removed: [item("Bad").bookmark.id] },
+    }).mockResolvedValueOnce({ revision: 2 });
+    const manager = new SyncManager(remote.api);
+    await manager.syncOnce();
+    await manager.waitForHydrationForTests();
+    expect(remote.getManifest).toHaveBeenCalledOnce();
+    expect((await manager.getBookmarks())[0].title).toBe("Verified");
+  });
+
   it("atomically commits a stable manifest and hydrates bodies separately", async () => {
     const db = await getOfflineDb();
     await db.put("bookmarks", {

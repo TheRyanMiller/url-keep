@@ -7,13 +7,13 @@ import { DeleteConfirmation } from "./Library";
 import { SaveDialog } from "./SaveDialog";
 
 const refresh = vi.fn();
-const client = {
-  saveBookmark: vi.fn(),
-};
+const queue = vi.fn();
 
 vi.mock("./session", () => ({
-  useAuth: () => ({ client, instance: { capabilities: { public_sharing: true } } }),
-  useOffline: () => ({ online: true, refresh }),
+  useOffline: () => ({
+    online: navigator.onLine, refresh,
+    manager: { queue },
+  }),
 }));
 
 const bookmark = {
@@ -104,11 +104,23 @@ describe("DeleteConfirmation", () => {
 });
 
 describe("SaveDialog", () => {
+  it("accepts a shared link in airplane mode", async () => {
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    queue.mockResolvedValueOnce(undefined);
+    const close = vi.fn();
+    render(<SaveDialog initialUrl={bookmark.url} initialTitle="Story" shared onClose={close} />);
+    expect(screen.getByRole("textbox")).toBeEnabled();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "save" })); });
+    expect(queue).toHaveBeenCalledWith([{ kind: "save", input: {
+      url: bookmark.url, saved_via: "mobile_web", title: "Story",
+    } }]);
+    expect(close).toHaveBeenCalledOnce();
+  });
   it("refreshes a successful save without navigating again after Back", async () => {
     let finish!: () => void;
-    client.saveBookmark.mockReturnValueOnce(
-      new Promise((resolve) => {
-        finish = () => resolve({ outcome: "preserved" });
+    queue.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve;
       }),
     );
     const close = vi.fn();
@@ -116,11 +128,11 @@ describe("SaveDialog", () => {
       <SaveDialog initialUrl={bookmark.url} initialTitle="Story" shared onClose={close} />,
     );
     fireEvent.click(screen.getByRole("button", { name: "save" }));
-    expect(client.saveBookmark).toHaveBeenCalledWith({
+    expect(queue).toHaveBeenCalledWith([{ kind: "save", input: {
       url: bookmark.url,
       title: "Story",
       saved_via: "mobile_web",
-    });
+    } }]);
     view.unmount();
     await act(finish);
     expect(refresh).toHaveBeenCalledWith(true);
@@ -128,18 +140,18 @@ describe("SaveDialog", () => {
   });
 
   it("keeps a rejected save editable and drops the supplied title if the URL changes", async () => {
-    client.saveBookmark.mockRejectedValueOnce(new Error("couldn’t save"));
+    queue.mockRejectedValueOnce(new Error("couldn’t save"));
     const close = vi.fn();
     render(<SaveDialog initialUrl={bookmark.url} initialTitle="Story" shared onClose={close} />);
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "https://example.org/new" } });
     fireEvent.click(screen.getByRole("button", { name: "save" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t save");
     expect(screen.getByRole("textbox")).toBeEnabled();
-    expect(client.saveBookmark).toHaveBeenCalledWith({
+    expect(queue).toHaveBeenCalledWith([{ kind: "save", input: {
       url: "https://example.org/new",
       title: undefined,
       saved_via: "mobile_web",
-    });
+    } }]);
     expect(close).not.toHaveBeenCalled();
   });
 });

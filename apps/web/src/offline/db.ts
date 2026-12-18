@@ -1,4 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
+import type { CreateBookmarkRequest } from "@url-keep/shared";
 import { xHasCopy, type XThread, type ArticleMetadata, type Bookmark, type ManifestItem, type ReadyNarrationSummary } from "@url-keep/shared";
 
 let scope: string | null = null;
@@ -42,6 +43,8 @@ export function activeScope() {
 export type OfflineArticleMeta = ArticleMetadata & {
   bookmark_id: string;
   narration: ReadyNarrationSummary | null;
+  // One last readable version of this same bookmark, only until its replacement is on disk.
+  previous?: ArticleMetadata;
 };
 
 export type OfflineArticleBody = {
@@ -52,14 +55,41 @@ export type OfflineArticleBody = {
 export type OfflineArticle = OfflineArticleMeta & {
   bookmark: Bookmark;
   content_html: string | null;
+  updating?: string;
 };
 
 export type OfflineSyncState = {
   key: "state";
   accepted_revision: number | null;
-  // Versions replacing previously downloaded X copies outside the recent window.
+  // Acknowledged local edits are visible before the next verified snapshot.
+  base_revision?: number;
+  // Only a new device may show a partial library. Never replace a complete one with a prefix.
+  initial?: { revision: number; cursor: string };
+  // Explicit requests are bookmark IDs. They survive version changes outside the recent window.
+  requested?: string[];
   refresh_x?: string[];
+  refresh_articles?: string[];
 };
+
+export type Change =
+  | { kind: "save"; input: CreateBookmarkRequest }
+  | { kind: "rename"; id: string; original: string; title: string }
+  | { kind: "delete"; id: string; original: string; articleId: string | null };
+
+export type PendingChange = Change & { key?: number; queued: string; problem?: string };
+
+function localEdits(changes: PendingChange[]) {
+  const edits = new Map<string, PendingChange>();
+  for (const change of changes) {
+    if (!change.problem && change.kind !== "save") edits.set(change.id, change);
+  }
+  return <T extends Bookmark>(bookmark: T): T | null => {
+    const change = edits.get(bookmark.id);
+    if (change?.kind === "delete") return null;
+    if (change?.kind !== "rename") return bookmark;
+    return { ...bookmark, title: change.title, title_source: "user" as const, updated_at: change.queued };
+  };
+}
 
 export const OFFLINE_AUDIO_LIMITS = [250, 500, 1024].map((megabytes) => megabytes * 1024 * 1024) as [
   number,
@@ -83,6 +113,10 @@ export type OfflineAudioRecord = {
 };
 
 interface OfflineDBSchema extends DBSchema {
+  outbox: {
+    key: number;
+    value: PendingChange;
+  };
   bookmarks: {
     key: string;
     value: Bookmark;
@@ -143,8 +177,10 @@ function notifyBlockedUpgrade() {
 export function getOfflineDb() {
   if (!scope) throw new Error("No active library");
   const identity = scope;
-  dbPromise ??= openDB<OfflineDBSchema>("url-keep:" + identity, 2, {
+  dbPromise ??= openDB<OfflineDBSchema>("url-keep:" + identity, 3, {
     upgrade(db, previous, _next, tx) {
+      db.createObjectStore("outbox", { keyPath: "key", autoIncrement: true });
+      if (previous >= 2) return;
       db.createObjectStore("x_threads", { keyPath: "version" });
       if (previous >= 1) {
         // An older client may have discarded optional X fields at this revision.
@@ -180,6 +216,7 @@ export async function closeOfflineDb() {
 
 export type LibraryBookmark = Bookmark & {
   wordCount: number;
+  author?: string | null;
   articleId: string | null;
   // Possibly only the part before a paywall or sign-up.
   preview: boolean;
@@ -190,32 +227,111 @@ function withArticleStatus(bookmark: Bookmark, meta?: OfflineArticleMeta): Libra
     ...bookmark,
     articleId: meta?.id ?? null,
     wordCount: meta?.word_count ?? 0,
+    author: meta?.author,
     preview: meta?.preview ?? false,
   };
 }
 
-export async function getOfflineBookmarks(): Promise<LibraryBookmark[]> {
+// One snapshot for the library, video history, reader navigation and offline indicators.
+export async function getOfflineLibrary() {
   const db = await getOfflineDb();
-  const [bookmarks, metadata] = await Promise.all([db.getAll("bookmarks"), db.getAll("article_meta")]);
+  const tx = db.transaction(["bookmarks", "article_meta", "article_bodies", "x_threads", "outbox", "sync_meta"]);
+  const [bookmarks, metadata, bodies, versions, pending, state] = await Promise.all([
+    tx.objectStore("bookmarks").getAll(),
+    tx.objectStore("article_meta").getAll(),
+    tx.objectStore("article_bodies").getAllKeys(),
+    tx.objectStore("x_threads").getAllKeys(),
+    tx.objectStore("outbox").getAll(),
+    tx.objectStore("sync_meta").get("state"),
+  ]);
+  const apply = localEdits(pending);
   const byBookmark = new Map(metadata.map((item) => [item.bookmark_id, item]));
-  return bookmarks
-    .map((bookmark) => withArticleStatus(bookmark, byBookmark.get(bookmark.id)))
-    .sort((left, right) => {
-      const byDate = right.created_at.localeCompare(left.created_at);
-      return byDate !== 0 ? byDate : right.id.localeCompare(left.id);
-    });
+  const items: LibraryBookmark[] = [];
+  const downloaded = new Set(bodies);
+  const updating = new Set<string>();
+  const threads = new Set(versions);
+  const ids = new Set<string>();
+  const copies = new Map<string, string[]>();
+  // The first save of a grouped thread is its newest save, regardless of IndexedDB key order.
+  bookmarks.sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
+  for (const raw of bookmarks) {
+    const bookmark = apply(raw);
+    if (!bookmark) continue;
+    const meta = byBookmark.get(bookmark.id);
+    items.push(withArticleStatus(bookmark, meta));
+    const copy = meta?.status === "complete" ? meta.id : xHasCopy(bookmark.x) ? bookmark.x!.version : null;
+    if (!copy) continue;
+    const saves = copies.get(copy);
+    if (saves) saves.push(bookmark.id);
+    else copies.set(copy, [bookmark.id]);
+    if ((meta?.status === "complete" ? downloaded : threads).has(copy)) ids.add(bookmark.id);
+    else if (meta?.previous && downloaded.has(meta.previous.id)) {
+      ids.add(bookmark.id);
+      updating.add(copy);
+    }
+  }
+  const narrations = metadata.flatMap(meta => meta.narration ? [meta.narration] : []);
+  return { items, ids, copies, pending, state, narrations, updating };
+}
+
+export type LocalLibrary = Awaited<ReturnType<typeof getOfflineLibrary>>;
+
+// The durable queue already contains these changes. Apply just the new edits to the open
+// list instead of reading every row and article back from IndexedDB on each tap.
+export function withQueuedChanges(local: LocalLibrary, added: PendingChange[]): LocalLibrary {
+  const pending = [...local.pending, ...added];
+  if (added.every(change => change.kind === "save")) return { ...local, pending };
+  const apply = localEdits(added);
+  const items: LibraryBookmark[] = [];
+  let { ids, copies, updating } = local;
+  for (const item of local.items) {
+    const updated = apply(item);
+    if (updated) {
+      items.push(updated);
+      continue;
+    }
+    if (ids === local.ids) ids = new Set(ids);
+    ids.delete(item.id);
+    const id = item.articleId ?? item.x?.version;
+    if (id && copies.has(id)) {
+      if (copies === local.copies) copies = new Map(copies);
+      const saves = copies.get(id)!.filter(key => key !== item.id);
+      if (saves.length) copies.set(id, saves);
+      else {
+        copies.delete(id);
+        if (updating.has(id)) {
+          if (updating === local.updating) updating = new Set(updating);
+          updating.delete(id);
+        }
+      }
+    }
+  }
+  return { ...local, items, pending, ids, copies, updating };
+}
+
+export async function getOfflineBookmarks() {
+  return (await getOfflineLibrary()).items;
 }
 
 // Keep the bookmark, copy ID and text from one revision during a background sync.
 export async function getOfflineArticle(bookmarkId: string): Promise<OfflineArticle | null> {
   const db = await getOfflineDb();
-  const tx = db.transaction(["bookmarks", "article_meta", "article_bodies"]);
-  const [bookmark, meta] = await Promise.all([
+  const tx = db.transaction(["bookmarks", "article_meta", "article_bodies", "outbox"]);
+  const [raw, meta, pending] = await Promise.all([
     tx.objectStore("bookmarks").get(bookmarkId),
     tx.objectStore("article_meta").get(bookmarkId),
+    tx.objectStore("outbox").getAll(),
   ]);
+  const bookmark = raw && localEdits(pending)(raw);
   if (!meta || !bookmark) return null;
   const body = await tx.objectStore("article_bodies").get(meta.id);
+  if (!body && meta.previous) {
+    const previous = await tx.objectStore("article_bodies").get(meta.previous.id);
+    if (previous) return {
+      ...meta.previous, bookmark_id: bookmarkId, bookmark: { ...bookmark, share_url: null },
+      narration: null, content_html: previous.content_html, updating: meta.id,
+    };
+  }
   return { ...meta, bookmark, content_html: body?.content_html ?? null };
 }
 
@@ -223,51 +339,139 @@ export async function getOfflineSyncState(): Promise<OfflineSyncState | null> {
   return (await (await getOfflineDb()).get("sync_meta", "state")) ?? null;
 }
 
+// A stamped first sync is resumable. The cursor and the records advance in one transaction.
+export async function appendFirstSync(
+  items: ManifestItem[], revision: number, cursor: string | undefined, next: string | null, generation: number,
+) {
+  const db = await getOfflineDb();
+  if (!isPrivateStorageGenerationCurrent(generation)) return false;
+  const tx = db.transaction(["bookmarks", "article_meta", "sync_meta"], "readwrite");
+  const sync = tx.objectStore("sync_meta");
+  const state = await sync.get("state");
+  const bookmarks = tx.objectStore("bookmarks");
+  if (cursor) {
+    if (state?.initial?.cursor !== cursor || state.initial.revision !== revision) return false;
+  } else if (state || await bookmarks.count()) return false;
+
+  const writes: Promise<unknown>[] = [tx.done];
+  for (const item of items) {
+    writes.push(bookmarks.add(item.bookmark));
+    if (item.article) writes.push(tx.objectStore("article_meta").add({
+      ...item.article, bookmark_id: item.bookmark.id, narration: item.narration,
+    }));
+  }
+  writes.push(sync.put({
+    ...state, key: "state", accepted_revision: next ? null : revision,
+    initial: next ? { revision, cursor: next } : undefined,
+  }));
+  await Promise.all(writes);
+  return true;
+}
+
 export async function replaceOfflineManifest(
   items: ManifestItem[],
   revision: number,
   generation = privateStorageGeneration,
+  changes?: { since: number; removed: string[] },
 ) {
   const db = await getOfflineDb();
   if (!isPrivateStorageGenerationCurrent(generation)) return;
-  const tx = db.transaction(["bookmarks", "article_meta", "sync_meta", "x_threads"], "readwrite");
+  const tx = db.transaction(["bookmarks", "article_meta", "sync_meta", "x_threads", "article_bodies"], "readwrite");
   const versions = new Set(items.flatMap(({ bookmark }) =>
     xHasCopy(bookmark.x) ? [bookmark.x!.version!] : []));
   const threads = tx.objectStore("x_threads");
-  const existing = new Set(await threads.getAllKeys());
-  const pending = new Set((await tx.objectStore("sync_meta").get("state"))?.refresh_x);
+  const [threadKeys, bodyKeys, state] = await Promise.all([
+    threads.getAllKeys(), tx.objectStore("article_bodies").getAllKeys(), tx.objectStore("sync_meta").get("state"),
+  ]);
+  // Another tab could have installed a different snapshot while the request was in flight.
+  if (changes && (state?.accepted_revision ?? state?.base_revision) !== changes.since) return false;
+  const touched = changes && new Set([...changes.removed, ...items.map(item => item.bookmark.id)]);
+  const bookmarks = tx.objectStore("bookmarks");
+  const articles = tx.objectStore("article_meta");
+  const existing = new Set(threadKeys);
+  const pending = new Set(state?.refresh_x);
+  const bodies = new Set(bodyKeys);
+  const wanted = new Set(state?.refresh_articles);
+  const older = touched
+    ? (await Promise.all([...touched].map(id => articles.get(id)))).filter(meta => !!meta)
+    : bodies.size || wanted.size ? await articles.getAll() : [];
+  const opened = new Set(older.filter(meta => bodies.has(meta.id) || wanted.has(meta.id)).map(meta => meta.bookmark_id));
+  const readable = new Map<string, ArticleMetadata>();
+  for (const { previous, bookmark_id, narration, ...article } of older) {
+    if (bodies.has(article.id)) readable.set(bookmark_id, article);
+    else if (previous && bodies.has(previous.id)) readable.set(bookmark_id, previous);
+  }
+  const fallback = new Map<string, ArticleMetadata>();
+  const replacements = new Set(touched ? wanted : []);
+  for (const meta of older) replacements.delete(meta.id);
   const keep = new Set<string>();
-  const old = existing.size || pending.size ? await tx.objectStore("bookmarks").getAll() : [];
+  const refresh = new Set<string>();
+  const old = existing.size || pending.size ? await bookmarks.getAll() : [];
   for (const bookmark of old) {
     const version = bookmark.x?.version;
+    if (version && touched && !touched.has(bookmark.id) && xHasCopy(bookmark.x)) {
+      versions.add(version);
+      if (pending.has(version) && !existing.has(version)) refresh.add(version);
+    }
     if (version && (existing.has(version) || pending.has(version))) keep.add(bookmark.id);
   }
-  const refresh = new Set<string>();
-  for (const { bookmark } of items) {
+  const requests = new Set(state?.requested);
+  const requested = touched ? [...requests].filter(id => !touched.has(id)) : [];
+  const referenced = new Set<string>();
+  for (const { bookmark, article } of items) {
+    if (article) referenced.add(article.id);
+    if (requests.has(bookmark.id) &&
+        ((article?.status === "complete" && !bodies.has(article.id)) ||
+          (xHasCopy(bookmark.x) && !existing.has(bookmark.x!.version!)))) requested.push(bookmark.id);
+    if (article?.status === "complete" && opened.has(bookmark.id) && !bodies.has(article.id)) {
+      replacements.add(article.id);
+      const previous = readable.get(bookmark.id);
+      if (previous) {
+        fallback.set(bookmark.id, previous);
+        referenced.add(previous.id);
+      }
+    }
     const version = bookmark.x?.version;
     if (version && versions.has(version) && !existing.has(version) && keep.has(bookmark.id))
       refresh.add(version);
   }
-  for (const version of existing) {
-    if (!versions.has(version)) await threads.delete(version);
+  await Promise.all([...existing].filter(version => !versions.has(version)).map(version => threads.delete(version)));
+  // Use the same keys and transaction as the replacement, so cleanup never races a new copy.
+  const candidates = touched ? older.flatMap(meta => meta.previous ? [meta.id, meta.previous.id] : [meta.id]) : bodyKeys;
+  const articlesToRemove = candidates.filter(key => !referenced.has(key));
+  for (let i = 0; i < articlesToRemove.length; i += 256) {
+    await Promise.all(articlesToRemove.slice(i, i + 256).map(key => tx.objectStore("article_bodies").delete(key)));
   }
-  await Promise.all([tx.objectStore("bookmarks").clear(), tx.objectStore("article_meta").clear()]);
-  for (const item of items) {
-    await tx.objectStore("bookmarks").put(item.bookmark);
-    if (item.article) {
-      await tx.objectStore("article_meta").put({
-        ...item.article,
-        bookmark_id: item.bookmark.id,
-        narration: item.narration,
-      });
+  if (touched && changes) {
+    await Promise.all([
+      ...changes.removed.map(id => bookmarks.delete(id)),
+      ...[...touched].map(id => articles.delete(id)),
+    ]);
+  } else {
+    await Promise.all([bookmarks.clear(), articles.clear()]);
+  }
+  // Queue writes in bounded batches within the same transaction. Waiting for each individual
+  // row incurs two browser round trips per save and holds up readers behind the transaction.
+  for (let start = 0; start < items.length; start += 256) {
+    const writes = [];
+    for (const item of items.slice(start, start + 256)) {
+      writes.push(bookmarks.put(item.bookmark));
+      if (item.article) writes.push(articles.put({
+        ...item.article, bookmark_id: item.bookmark.id, narration: item.narration,
+        ...(fallback.has(item.bookmark.id) ? { previous: fallback.get(item.bookmark.id) } : {}),
+      }));
     }
+    await Promise.all(writes);
   }
   await tx.objectStore("sync_meta").put({
     key: "state",
     accepted_revision: revision,
+    ...(requested.length ? { requested } : {}),
     ...(refresh.size ? { refresh_x: [...refresh] } : {}),
+    ...(replacements.size ? { refresh_articles: [...replacements] } : {}),
   });
   await tx.done;
+  return true;
 }
 
 // A reader link made or turned off on this device. The next manifest replaces the row.
@@ -288,7 +492,7 @@ export async function setOfflineShareUrl(
     // Another tab may already have synced a later revoke. This edited row
     // no longer represents that revision, even when the server hasn't changed.
     const state = await tx.objectStore("sync_meta").get("state");
-    await tx.objectStore("sync_meta").put({ ...state, key: "state", accepted_revision: null });
+    await tx.objectStore("sync_meta").put({ ...state, key: "state", accepted_revision: null, base_revision: undefined });
   }
   await tx.done;
 }
@@ -300,10 +504,20 @@ export async function putOfflineArticleBody(
 ) {
   const db = await getOfflineDb();
   if (!isPrivateStorageGenerationCurrent(generation)) return;
-  await db.put("article_bodies", {
-    article_id: articleId,
-    content_html: contentHtml,
-  });
+  const tx = db.transaction(["article_meta", "article_bodies"], "readwrite");
+  const articles = tx.objectStore("article_meta");
+  const current = await articles.index("by-article").get(articleId);
+  const writes: Promise<unknown>[] = [tx.done];
+  if (current) {
+    const bodies = tx.objectStore("article_bodies");
+    writes.push(bodies.put({ article_id: articleId, content_html: contentHtml }));
+    if (current.previous) {
+      const { previous, ...updated } = current;
+      writes.push(bodies.delete(previous.id), articles.put(updated));
+    }
+  }
+  await Promise.all(writes);
+  return !!current;
 }
 
 export async function getOfflineX(bookmarkId: string) {
@@ -325,63 +539,51 @@ export async function putOfflineX(bookmarkId: string, thread: XThread, generatio
   return valid;
 }
 
-export async function getBodyCoverage(downloadLimit = 0) {
+export async function requestOfflineCopy(bookmarkId: string, generation: number) {
   const db = await getOfflineDb();
-  const metadata = await db.getAll("article_meta");
-  const bodies = new Set(await db.getAllKeys("article_bodies"));
-  const versions = new Set(await db.getAllKeys("x_threads"));
-  const entries = await db.getAll("bookmarks");
-  const all = metadata.filter((meta) => meta.status === "complete").map(meta => ({
-    id: meta.id, bookmark_id: meta.bookmark_id, updated_at: meta.updated_at,
-    thread: false, stored: bodies.has(meta.id),
-  }));
-  const seen = new Set<string>();
-  for (const item of entries.sort((a,b) => b.created_at.localeCompare(a.created_at))) {
-    const id = item.x?.version;
-    if (!id || seen.has(id) || !xHasCopy(item.x)) continue;
-    seen.add(id);
-    all.push({id, bookmark_id: item.id, updated_at: item.created_at, thread: true, stored: versions.has(id)});
-  }
-  const refresh = new Set((await db.get("sync_meta", "state"))?.refresh_x);
-  const target = downloadLimit
-    ? all.sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-        .filter((item, index) => index < downloadLimit || (item.thread && refresh.has(item.id)))
-    : [];
-  return {
-    total: all.length,
-    stored: all.filter((item) => item.stored).length,
-    missing: target.filter((meta) => !meta.stored),
-  };
+  if (!isPrivateStorageGenerationCurrent(generation)) throw new Error("Library changed");
+  const tx = db.transaction(["bookmarks", "article_meta", "sync_meta"], "readwrite");
+  const [bookmark, article, state] = await Promise.all([
+    tx.objectStore("bookmarks").get(bookmarkId),
+    tx.objectStore("article_meta").get(bookmarkId),
+    tx.objectStore("sync_meta").get("state"),
+  ]);
+  const id = article?.status === "complete" ? article.id : xHasCopy(bookmark?.x) ? bookmark?.x?.version : null;
+  if (!id || !state) throw new Error("Copy no longer available");
+  const requested = new Set(state.requested);
+  if (requested.has(bookmarkId)) return false;
+  requested.add(bookmarkId);
+  await tx.objectStore("sync_meta").put({ ...state, requested: [...requested] });
+  await tx.done;
+  return true;
 }
 
-export async function deleteUnreferencedBodies(limit = 25): Promise<number> {
-  const db = await getOfflineDb();
-  const metadata = await db.getAll("article_meta");
-  const referenced = new Set(metadata.map((item) => item.id));
-  const keys = await db.getAllKeys("article_bodies");
-  const stale = keys.filter((key) => !referenced.has(key)).slice(0, limit);
-  const tx = db.transaction("article_bodies", "readwrite");
-  for (const key of stale) await tx.store.delete(key);
-  await tx.done;
-  return stale.length;
+export async function getBodyCoverage(downloadLimit = 0, current?: LocalLibrary) {
+  const { items, ids, state, copies, updating } = current ?? await getOfflineLibrary();
+  const refresh = new Set([...(state?.refresh_x ?? []), ...(state?.refresh_articles ?? [])]);
+  // The library is already in save order. Several posts in a thread share one download.
+  const requests = new Set(state?.requested);
+  type Copy = { id: string; bookmark_id: string; thread: boolean; updating?: boolean };
+  const requested: Copy[] = [], recent: Copy[] = [];
+  let total = 0;
+  let stored = 0;
+  for (const item of items) {
+    const id = item.articleId ?? (xHasCopy(item.x) ? item.x!.version : null);
+    if (!id || copies.get(id)?.[0] !== item.id) continue;
+    total++;
+    if (ids.has(item.id)) stored++;
+    if (downloadLimit && (!ids.has(item.id) || updating.has(id))) {
+      const chosen = requests.size && copies.get(id)!.some(key => requests.has(key));
+      if (!chosen && total > downloadLimit && !refresh.has(id)) continue;
+      const queue = chosen ? requested : recent;
+      queue.push({ id, bookmark_id: item.id, thread: !item.articleId, ...(updating.has(id) && { updating: true }) });
+    }
+  }
+  return { total, stored, missing: requested.concat(recent) };
 }
 
 export async function getOfflineReadableBookmarkIds(): Promise<Set<string>> {
-  const db = await getOfflineDb();
-  const metadata = await db.getAll("article_meta");
-  const bodies = new Set(await db.getAllKeys("article_bodies"));
-  const versions = new Set(await db.getAllKeys("x_threads"));
-  const entries = await db.getAll("bookmarks");
-  return new Set([
-    ...metadata.filter((meta) => meta.status === "complete" && bodies.has(meta.id)).map(meta => meta.bookmark_id),
-    ...entries.filter(item => xHasCopy(item.x) && versions.has(item.x!.version!)).map(item => item.id),
-  ]);
-}
-
-export async function getReadyNarrations(): Promise<ReadyNarrationSummary[]> {
-  return (await (await getOfflineDb()).getAll("article_meta"))
-    .map((item) => item.narration)
-    .filter((item): item is ReadyNarrationSummary => item !== null);
+  return (await getOfflineLibrary()).ids;
 }
 
 export function invalidatePrivateStorage() {
@@ -392,7 +594,7 @@ export async function clearOfflineData() {
   invalidatePrivateStorage();
   const db = await getOfflineDb();
   const tx = db.transaction(
-    ["bookmarks", "article_meta", "article_bodies", "x_threads", "sync_meta", "offline_audio"],
+    ["bookmarks", "article_meta", "article_bodies", "x_threads", "sync_meta", "offline_audio", "outbox"],
     "readwrite",
   );
   await Promise.all([
@@ -402,6 +604,7 @@ export async function clearOfflineData() {
     tx.objectStore("x_threads").clear(),
     tx.objectStore("sync_meta").clear(),
     tx.objectStore("offline_audio").clear(),
+    tx.objectStore("outbox").clear(),
   ]);
   await tx.done;
   if (typeof caches !== "undefined") {

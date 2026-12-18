@@ -913,6 +913,17 @@ textarea:focus-visible {
   animation: fade-out 140ms ease-in forwards;
 }
 
+.waiting-changes {
+  margin: 6px 0 12px;
+  padding: 0 14px;
+  background: var(--sunken);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.waiting-changes summary { cursor: pointer; padding: 12px 0; }
+.waiting-changes > div { border-top: var(--hairline) solid var(--line); padding: 10px 0; }
+.waiting-changes button { margin-right: 18px; min-height: 44px; }
+
 .sync-notice {
   display: flex;
   align-items: center;
@@ -2864,6 +2875,15 @@ kbd {
 
   .toolbar {
     gap: 6px;
+  }
+
+  .chips {
+    gap: 3px;
+  }
+
+  .chip {
+    gap: 5px;
+    padding-inline: 9px;
   }
 
   /* Search opens from the header and takes a line of its own above the filter. */

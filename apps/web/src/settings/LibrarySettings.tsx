@@ -17,7 +17,7 @@ export async function copyWithToast(value: string, message: string) {
 }
 
 export function OfflineReading() {
-  const { online, coverage, full, setFull } = useOffline();
+  const { coverage, full, setFull } = useOffline();
   return (
     <Section title="offline reading">
       <span>
@@ -26,7 +26,6 @@ export function OfflineReading() {
           : "checking this device…"}
       </span>
       <SettingSwitch
-        disabled={!online}
         checked={full}
         description="When off, this device keeps the latest 20 articles and X reads, plus any you open. Some images still need a connection."
         label="download the entire library"

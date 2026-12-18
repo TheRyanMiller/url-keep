@@ -1,7 +1,7 @@
 import { ARTICLE_TITLE_MAX_CHARS, xAddress } from "@url-keep/shared";
 import { useState, type FormEvent } from "react";
 import { haptic } from "./haptics";
-import { useAuth, useOffline } from "./session";
+import { useOffline } from "./session";
 import { toast } from "./toast";
 import { Dialog, formatError } from "./ui";
 
@@ -14,12 +14,6 @@ export function sharedUrl(params: URLSearchParams) {
   return raw && /^https?:\/\//i.test(raw) && URL.canParse(raw) ? raw : "";
 }
 
-const OUTCOMES = {
-  link_saved: "saved",
-  queued: "saved · preparing a reader copy",
-  preserved: "already saved · kept your copy",
-};
-
 export function SaveDialog({
   initialUrl,
   initialTitle,
@@ -31,8 +25,7 @@ export function SaveDialog({
   shared: boolean;
   onClose: () => void;
 }) {
-  const { client } = useAuth();
-  const { online, refresh } = useOffline();
+  const { manager, online, refresh } = useOffline();
   const [url, setUrl] = useState(initialUrl);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -40,9 +33,10 @@ export function SaveDialog({
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
-    if (!online || busy) return;
+    if (busy) return;
     const value = url.trim();
-    if (!/^https?:\/\//i.test(value) || !URL.canParse(value)) {
+    if (!/^https?:\/\//i.test(value) || !URL.canParse(value) || value.length > 8192 ||
+        new URL(value).username || new URL(value).password) {
       haptic("error");
       setError("enter a link starting with https:// or http://");
       return;
@@ -50,21 +44,20 @@ export function SaveDialog({
     setError("");
     setBusy(true);
     try {
-      const result = await client.saveBookmark({
+      await manager.queue([{ kind: "save", input: {
         url: value,
         title:
           value === initialUrl
             ? initialTitle?.trim().slice(0, ARTICLE_TITLE_MAX_CHARS) || undefined
             : undefined,
         saved_via: shared ? "mobile_web" : "web",
-      });
-      // Back can dismiss the dialog while the request is in flight.
+      } }]);
+      // Back can dismiss the dialog while the local write is in flight.
       if (form.isConnected) {
-        toast(result.item.bookmark.x?.status === "loading" ? "saved · preparing X reader" :
-          result.item.bookmark.bucket === "videos" ? "video saved" : OUTCOMES[result.outcome]);
+        toast(online ? "saved on this device" : "saved · will send when online");
         onClose();
       }
-      void refresh(true);
+      if (online) void refresh(true);
     } catch (caught) {
       if (!form.isConnected) return;
       haptic("error");
@@ -85,7 +78,7 @@ export function SaveDialog({
             autoComplete="off"
             autoCorrect="off"
             data-autofocus
-            disabled={busy || !online}
+            disabled={busy}
             enterKeyHint="go"
             inputMode="url"
             onChange={(event) => {
@@ -108,7 +101,7 @@ export function SaveDialog({
             value={url}
           />
         </label>
-        {!online && <p className="muted">saving requires a connection</p>}
+        {!online && <p className="muted">We’ll send the link when you’re back online.</p>}
         {error && (
           <p className="error" id="save-error" role="alert">
             {error}
@@ -117,7 +110,7 @@ export function SaveDialog({
         <button
           className="button button-block"
           data-haptic="light"
-          disabled={busy || !online || !url.trim()}
+          disabled={busy || !url.trim()}
           type="submit"
         >
           {busy ? "saving…" : "save"}
