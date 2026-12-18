@@ -77,17 +77,90 @@ function firstMetaContent(document: Document, selectors: string[]): string | nul
   return null;
 }
 
+function visibleDate(element: Element) {
+  if (element.closest('nav, figure, blockquote, template, [aria-hidden="true"], [role=navigation]'))
+    return false;
+  const link = element.closest("a");
+  if (link && link.textContent?.trim() !== element.textContent?.trim()) return false;
+  // A byline can be a list or an article footer too. Reject actual cards,
+  // including a time placed next to a linked headline rather than inside it.
+  const box = element.closest('li, aside, footer, [class*="related" i], [class*="recommend" i]');
+  if (box?.querySelector("h2, h3, h4, h5, h6, article, nav, a img")) return false;
+  if (box?.matches("aside, footer") && !box.closest("article") && !element.matches('[itemprop="datePublished"]'))
+    return false;
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    if (hiddenByLayout(node)) return false;
+  }
+  return true;
+}
+
+// Never guess month/day order or roll an invalid day into the following month.
+function calendarDay(label: string, lang: string) {
+  let iso = label;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+    const match = /^(?:(\p{L}+)\.? (\d{1,2}),?|(\d{1,2})\.? (?:de )?(\p{L}+)\.?)(?: de)? (\d{4})$/iu.exec(label);
+    if (!match) return null;
+    const name = (match[1] ?? match[4]).toLowerCase();
+    const day = match[2] ?? match[3];
+    let number = 0;
+    try {
+      for (const month of ["long", "short"] as const) {
+        const format = new Intl.DateTimeFormat(lang, { day: "numeric", month, calendar: "gregory", timeZone: "UTC" });
+        for (let i = 0; i < 12; i++) {
+          const value = format.formatToParts(Date.UTC(2000, i, 1)).find(p => p.type === "month")?.value;
+          if (value?.toLowerCase().replace(/\.$/, "") === name) number = i + 1;
+        }
+        if (number) break;
+      }
+    } catch { return null; }
+    if (!number) return null;
+    iso = [match[5], String(number).padStart(2, "0"), day.padStart(2, "0")].join("-");
+  }
+  const stamp = Date.parse(iso);
+  return Number.isFinite(stamp) && new Date(stamp).toISOString().startsWith(iso) ? iso : null;
+}
+
+// Some publishers put a plain dateline in the headline block. The only
+// machine-readable times on the page can belong to the recommended stories.
+function headlineDate(document: Document) {
+  const titles = document.querySelectorAll('article h1, main h1, [role="main"] h1');
+  if (titles.length !== 1 || !visibleDate(titles[0])) return null;
+  let box = titles[0].parentElement;
+  while (box && box.childElementCount === 1) box = box.parentElement;
+  if (!box || (box.textContent?.length ?? 0) > 500 || box.querySelector("h2, h3, blockquote, form")) return null;
+  const dates = new Set<string>();
+  for (const node of box.querySelectorAll("p, span, time")) {
+    if (node.childElementCount || node.closest("h1, a") || !visibleDate(node) ||
+        !(node.matches('time, [itemprop="datePublished"]') || /(?:^|[\s_-])(?:meta|dateline|date|published|pubdate)(?:$|[\s_-])/i.test(node.className))) continue;
+    const date = calendarDay(node.textContent?.trim().replace(/\s+/g, " ") ?? "", node.closest("[lang]")?.getAttribute("lang") || "en");
+    if (date) dates.add(date);
+  }
+  return dates.size === 1 ? [...dates][0] : null;
+}
+
 function readPublishedDate(document: Document): string | null {
-  return (
-    firstMetaContent(document, [
-      'meta[property="article:published_time"]',
-      'meta[name="article:published_time"]',
-      'meta[property="og:published_time"]',
-      'meta[name="pubdate"]',
-      'meta[name="publish-date"]',
-      'meta[name="date"]',
-    ]) ?? cleanOptionalText(document.querySelector("time[datetime]")?.getAttribute("datetime") ?? null)
-  );
+  const published = firstMetaContent(document, [
+    'meta[property="article:published_time"]',
+    'meta[name="article:published_time"]',
+    'meta[property="og:published_time"]',
+    'meta[name="pubdate"]',
+    'meta[name="publish-date"]',
+    'meta[name="date"]',
+    'head meta[itemprop="datePublished"]',
+  ]);
+  if (published) return published;
+  for (const meta of document.querySelectorAll('meta[itemprop="datePublished"]')) {
+    const date = cleanOptionalText(meta.getAttribute("content"));
+    if (date && visibleDate(meta)) return date;
+  }
+  let updated: string | null = null;
+  for (const time of document.querySelectorAll("time")) {
+    const date = cleanOptionalText(time.getAttribute("datetime") ?? time.getAttribute("dateTime"));
+    if (!date || !visibleDate(time)) continue;
+    if (time.matches('[itemprop="dateModified"], .updated')) updated ??= date;
+    else return date;
+  }
+  return headlineDate(document) ?? updated;
 }
 
 function isJsonObject(value: unknown): value is Record<string, unknown> {
@@ -363,6 +436,41 @@ function normalizeDocumentForReadability(document: Document) {
   }
 }
 
+// Readability penalizes "scroll", "share", "media" and similar tokens in
+// class names and IDs. A scroll offset positions a section for a jump link.
+// An ID made from the heading itself describes its subject, not a widget.
+// Resolve note targets first. Leave all other class and ID signals intact.
+function prepareSectionHeadings(document: Document) {
+  const offset = /(?:^|:)!?-?scroll-(?:[mp][trblxyse]?|margin|padding)(?:-|$)/i;
+  for (const element of document.querySelectorAll('[class*="scroll" i]')) {
+    for (const name of [...element.classList]) {
+      if (offset.test(name)) element.classList.remove(name);
+    }
+  }
+  for (const heading of document.querySelectorAll("h2, h3, h4, h5, h6")) {
+    if (heading.closest("nav, aside, header, footer, figure, li, form, a, [hidden], [aria-hidden=true]") ||
+        heading.querySelector("a, button, input, img")) continue;
+    const slug = heading.textContent?.toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join("-");
+    if (!slug?.includes("-") || slug.length > 180) continue;
+    let box = heading;
+    const anchors = [];
+    for (;;) {
+      if (box.id?.toLowerCase().replace(/_/g, "-") === slug) anchors.push(box);
+      const parent = box.parentElement;
+      if (parent?.tagName !== "DIV" || parent.childElementCount !== 1 ||
+          parent.textContent?.trim() !== box.textContent?.trim()) break;
+      box = parent;
+    }
+    const next = box.nextElementSibling;
+    if (!anchors.length || !next) continue;
+    const paragraph = next.matches("p") ? next : next.querySelector("p");
+    if (paragraph && !paragraph.closest("nav, aside, footer, li, a") &&
+        (paragraph.textContent?.trim().length ?? 0) >= 80) {
+      for (const anchor of anchors) anchor.removeAttribute("id");
+    }
+  }
+}
+
 function readArticle(document: Document) {
   const reader = new Readability(document, { serializer: node => node as Element });
   // Each TD is normally scored like a paragraph. A large appendix can
@@ -423,6 +531,7 @@ export function parseReadableDocument(html: string, cleanup: boolean, base: URL)
   if (!scopeDocumentToSingleArticle(document) && cleanup) scopeSummary(document, metadata);
 
   try {
+    if (cleanup) prepareSectionHeadings(document);
     const introduction = cleanup ? headerIntroduction(document) : null;
     const readable = readArticle(document);
     return { metadata, readable, notes, introduction };

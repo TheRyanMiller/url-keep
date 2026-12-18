@@ -166,6 +166,76 @@ describe("runBookmarkExtraction", () => {
     }
   });
 
+  it("reads unambiguous publication dates by the headline, never dates on recommended cards", () => {
+    const snapshot = (date: string, lang = "en", head = "", extra = "") => extractReadableSnapshot({
+      baseUrl: "https://example.org/harbor",
+      documentHtml: `<html lang="${lang}"><head><title>Ferries</title>${head}</head><body>
+        <article><div><div><p class="text-meta">${date}</p><a href="/news">News</a>${extra}</div>
+          <div><h1>Ferries</h1></div></div>
+          <p>${"There will be a ferry from the harbor every evening after the market closes. ".repeat(10)}</p>
+          <div><a href="/other"><h2>Another route</h2><time datetime="2025-09-14">Sep 14</time></a></div>
+        </article></body></html>`,
+    });
+    expect(snapshot("October 8, 2024").publishedDate).toBe("2024-10-08");
+    expect(snapshot("4. März 2023", "de-DE").publishedDate).toBe("2023-03-04");
+    expect(snapshot("7 de mayo de 2025", "es").publishedDate).toBe("2025-05-07");
+    expect(snapshot("2024-02-29", "invalid_lang").publishedDate).toBe("2024-02-29");
+    expect(snapshot("October 8, 2024", "en", '<meta property="article:published_time" content="2024-10-07">').publishedDate)
+      .toBe("2024-10-07");
+    for (const value of ["04/05/2025", "February 30, 2024", "Events", "Updated July 3, 2025"]) {
+      expect(snapshot(value).publishedDate).toBeNull();
+    }
+    expect(snapshot("September 2, 2024", "en", "", '<span class="date">October 5, 2024</span>').publishedDate).toBeNull();
+    expect(snapshot("News", "en", "", '<div hidden><time datetime="2024-10-06">Oct 6</time></div>').publishedDate).toBeNull();
+    const cards = '<ul><li><h3><a href="/next">Next stop</a></h3><time datetime="2025-07-04">July 4</time></li></ul>';
+    expect(snapshot("News", "en", "", cards).publishedDate).toBeNull();
+    const byline = '<ul><li>Published <time dateTime="2024-03-04">March 4</time></li></ul>';
+    expect(snapshot("News", "en", "", cards + byline).publishedDate).toBe("2024-03-04");
+  });
+
+  it("keeps section titles with scroll offsets without promoting hidden panels and feeds", () => {
+    const paragraph = "<p>" + "The city will offer daily boat service to the market on the opposite shore. ".repeat(5) + "</p>";
+    const result = extractReadableSnapshot({
+      baseUrl: "https://example.org/harbor",
+      documentHtml: `<html><head><title>Harbor crossings</title></head><body>
+        <article><h1>Harbor crossings</h1>${paragraph}
+          <div><div class="grid scroll-mt-(--offset)" id="first-crossing">
+            <div><h2 class="text-xl scroll-mt-20"><span>1. First crossing</span></h2></div>
+          </div></div>${paragraph}
+          <h2 class="md:scroll-mt-[3.5rem]">A <em>longer</em> route</h2>${paragraph}
+          <div class="scroll-margin-top"><h3>Final sailing</h3></div>${paragraph}
+          <div class="sidebar scroll-mt-4"><h2>Market specials</h2></div>
+          <div class="infinite-scroll"><div><h2>More from our partners</h2></div>
+            <a href="/deals">Ticket deals</a></div>
+          <h2 hidden class="scroll-mt-12">Draft heading</h2>
+        </article></body></html>`,
+    });
+    const { document } = parseHTML(result.contentHtml);
+    expect([...document.querySelectorAll("h2, h3")].map(h => h.textContent))
+      .toEqual(["1. First crossing", "A longer route", "Final sailing"]);
+    expect(result.contentHtml).toContain("<em>longer</em>");
+    expect(result.textContent.match(/daily boat/g)).toHaveLength(20);
+  });
+
+  it("distinguishes a heading's own anchor slug from a related or sharing widget", () => {
+    const paragraph = "<p>" + "Local riders can bring their bicycles aboard the ferry throughout the day. ".repeat(4) + "</p>";
+    const result = extractReadableSnapshot({
+      baseUrl: "https://example.org/harbor",
+      documentHtml: `<html><head><title>Island history</title></head><body>
+        <article><h1>Island history</h1>${paragraph}
+          <div id="social-media"><div><h2>Social media</h2></div></div>${paragraph}
+          <h2 id="how-to-share">How to share</h2>${paragraph}
+          <h2 id="related-studies">Related studies</h2>${paragraph}
+          <div id="social-widget"><h2>Follow our channels</h2><a href="/follow">Join us</a></div>
+          <div id="related"><h2>Related</h2><a href="/new">Island guides</a></div>
+        </article></body></html>`,
+    });
+    const { document } = parseHTML(result.contentHtml);
+    expect([...document.querySelectorAll("h2")].map(h => h.textContent))
+      .toEqual(["Social media", "How to share", "Related studies"]);
+    expect(result.textContent).not.toMatch(/Follow our channels|Island guides/);
+  });
+
   it("recovers a visible introduction once, without promoting metadata, photo descriptions or hidden text", () => {
     const description = "The early boat makes its first public crossing the morning after the July holiday.";
     const body = "<p>" + "The crew spent two weeks testing the new design. ".repeat(12) + "</p>";
