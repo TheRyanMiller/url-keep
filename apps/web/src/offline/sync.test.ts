@@ -6,10 +6,12 @@ import {
   bindPrivateStorage,
   clearOfflineData,
   closeOfflineDb,
+  getBodyCoverage,
   getOfflineDb,
   getOfflineSyncState,
   replaceOfflineManifest,
   storageScope,
+  withQueuedChanges,
 } from "./db";
 import { SyncManager } from "./sync";
 
@@ -733,3 +735,31 @@ it("limits automatic downloads to 20 across refreshes, fetches open articles and
   await manager.waitForHydrationForTests();
   expect(remote.getArticleBody).toHaveBeenCalledTimes(1000);
 }, 20000);
+
+it("downloads an X Article even if the older HTML extractor stored a failure", async () => {
+  const entry = item("Legacy");
+  const version = "30000000-0000-4000-8000-000000000001";
+  entry.article!.status = "failed";
+  entry.bookmark.url = entry.bookmark.normalized_url = "https://x.com/i/article/17";
+  entry.bookmark.extraction_status = "failed";
+  entry.bookmark.x = {
+    version, post_id: "17", status: "ready", article: true, count: 1, words: 300,
+    partial: false, handle: null, name: null, group_id: "40000000-0000-4000-8000-000000000001",
+    title: "New Article", expires_at: Date.now() + 86400000,
+  };
+  await replaceOfflineManifest([entry], 1);
+  const remote = client({ revisions: [1], pages: [] });
+  const getXThread = vi.fn().mockResolvedValue({ version, posts: [{ id: "17" }] });
+  const manager = new SyncManager(Object.assign(remote.api, { getXThread }));
+  await manager.requestDownload(entry.bookmark.id, true);
+  await manager.waitForHydrationForTests();
+  expect(getXThread).toHaveBeenCalledExactlyOnceWith(entry.bookmark.id, version);
+  const library = await manager.getLibrary();
+  expect(library.items[0].articleId).toBe(entry.article!.id);
+  expect(await getBodyCoverage(20, library)).toEqual({ stored: 1, total: 1, missing: [] });
+  const removed = withQueuedChanges(library, [{
+    kind: "delete", id: entry.bookmark.id, articleId: entry.article!.id,
+    original: entry.bookmark.title, queued: new Date().toISOString(),
+  }]);
+  expect(removed.copies.has(version)).toBe(false);
+});

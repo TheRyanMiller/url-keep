@@ -276,6 +276,13 @@ export async function getOfflineLibrary() {
 
 export type LocalLibrary = Awaited<ReturnType<typeof getOfflineLibrary>>;
 
+// A failed HTML extraction still has an article ID for conditional deletes.
+// Only complete articles are indexed in copies. An X version can be readable instead.
+function copyId(item: LibraryBookmark, copies: LocalLibrary["copies"]) {
+  if (item.articleId && copies.has(item.articleId)) return item.articleId;
+  return xHasCopy(item.x) ? item.x!.version : null;
+}
+
 // The durable queue already contains these changes. Apply just the new edits to the open
 // list instead of reading every row and article back from IndexedDB on each tap.
 export function withQueuedChanges(local: LocalLibrary, added: PendingChange[]): LocalLibrary {
@@ -292,7 +299,7 @@ export function withQueuedChanges(local: LocalLibrary, added: PendingChange[]): 
     }
     if (ids === local.ids) ids = new Set(ids);
     ids.delete(item.id);
-    const id = item.articleId ?? item.x?.version;
+    const id = copyId(item, copies);
     if (id && copies.has(id)) {
       if (copies === local.copies) copies = new Map(copies);
       const saves = copies.get(id)!.filter(key => key !== item.id);
@@ -568,7 +575,7 @@ export async function getBodyCoverage(downloadLimit = 0, current?: LocalLibrary)
   let total = 0;
   let stored = 0;
   for (const item of items) {
-    const id = item.articleId ?? (xHasCopy(item.x) ? item.x!.version : null);
+    const id = copyId(item, copies);
     if (!id || copies.get(id)?.[0] !== item.id) continue;
     total++;
     if (ids.has(item.id)) stored++;
@@ -576,7 +583,7 @@ export async function getBodyCoverage(downloadLimit = 0, current?: LocalLibrary)
       const chosen = requests.size && copies.get(id)!.some(key => requests.has(key));
       if (!chosen && total > downloadLimit && !refresh.has(id)) continue;
       const queue = chosen ? requested : recent;
-      queue.push({ id, bookmark_id: item.id, thread: !item.articleId, ...(updating.has(id) && { updating: true }) });
+      queue.push({ id, bookmark_id: item.id, thread: id !== item.articleId, ...(updating.has(id) && { updating: true }) });
     }
   }
   return { total, stored, missing: requested.concat(recent) };
