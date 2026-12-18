@@ -3,6 +3,7 @@ import {
   ARTICLE_ALLOWED_ATTRIBUTES,
   ARTICLE_SANITIZER_POLICY,
   forEachFootnote,
+  tidyReaderMarkup,
   webAddresses,
 } from "@url-keep/shared";
 
@@ -86,9 +87,10 @@ function shortenAddresses(root: DocumentFragment) {
   }
 }
 
-function prepare(contentHtml: string, apiOrigin: string, preview: boolean) {
+function prepare(contentHtml: string, apiOrigin: string, preview: boolean, author?: string | null) {
   const template = cleanArticle(contentHtml, apiOrigin);
   const root = template.content;
+  tidyReaderMarkup(root, author);
   shortenAddresses(root);
   const notes = new Map<string, string>();
   if (!preview) {
@@ -129,25 +131,27 @@ function prepare(contentHtml: string, apiOrigin: string, preview: boolean) {
 // Switching between a few long reads should not reparse thousands of elements on every tap.
 // Only the same signed-in library can reuse a result, and only for the exact same input.
 type Prepared = ReturnType<typeof prepare>;
-type Recent = { source: string; origin: string; preview: boolean; size: number; result: Prepared };
+type Recent = { source: string; origin: string; preview: boolean; author?: string | null; size: number; result: Prepared };
 const recent = new WeakMap<object, Recent[]>();
 const characterBudget = 1_500_000;
 
-export function prepareReaderContent(contentHtml: string, apiOrigin: string, preview = false, library?: object) {
-  if (!library) return prepare(contentHtml, apiOrigin, preview);
+export function prepareReaderContent(
+  contentHtml: string, apiOrigin: string, preview = false, library?: object, author?: string | null,
+) {
+  if (!library) return prepare(contentHtml, apiOrigin, preview, author);
   const copies = recent.get(library) ?? [];
   const index = copies.findIndex(copy =>
-    copy.origin === apiOrigin && copy.preview === preview && copy.source === contentHtml);
+    copy.origin === apiOrigin && copy.preview === preview && copy.author === author && copy.source === contentHtml);
   if (index >= 0) {
     const [hit] = copies.splice(index, 1);
     copies.unshift(hit);
     return hit.result;
   }
-  const result = prepare(contentHtml, apiOrigin, preview);
+  const result = prepare(contentHtml, apiOrigin, preview, author);
   let size = contentHtml.length + result.html.length;
   for (const note of result.notes.values()) size += note.length;
   if (size <= characterBudget) {
-    copies.unshift({ source: contentHtml, origin: apiOrigin, preview, size, result });
+    copies.unshift({ source: contentHtml, origin: apiOrigin, preview, author, size, result });
     let total = copies.reduce((sum, item) => sum + item.size, 0);
     while (copies.length > 6 || total > characterBudget) total -= copies.pop()!.size;
     recent.set(library, copies);

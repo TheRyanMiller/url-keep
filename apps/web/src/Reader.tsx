@@ -249,8 +249,8 @@ export function ReaderDocument({
   usePopupPosition(preferencesMenuOpen, preferencesControlRef);
 
   const content = useMemo(
-    () => contentHtml ? prepareReaderContent(contentHtml, API_ORIGIN, preview, library) : null,
-    [contentHtml, preview, library],
+    () => contentHtml ? prepareReaderContent(contentHtml, API_ORIGIN, preview, library, author) : null,
+    [contentHtml, preview, library, author],
   );
   const html = content?.html;
   const resolvedPublishedDate = formatOptionalDate(publishedDate);

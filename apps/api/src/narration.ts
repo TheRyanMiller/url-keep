@@ -59,6 +59,7 @@ type NarratableSource = {
   bookmarkId: string;
   articleId: string;
   title: string;
+  author: string | null;
   contentHtml: string;
 };
 
@@ -160,10 +161,11 @@ function narratableSource(
     bookmark_id: string;
     article_id: string;
     title: string;
+    author: string | null;
     content_html: string;
   }>(
     `
-      SELECT b.id AS bookmark_id, ac.id AS article_id, ac.title, ac.content_html
+      SELECT b.id AS bookmark_id, ac.id AS article_id, ac.title, ac.author, ac.content_html
       FROM bookmarks b
       JOIN article_content ac ON ac.bookmark_id = b.id AND ac.user_id = b.user_id
       WHERE b.id = ? AND b.user_id = ? AND ac.id = ?
@@ -188,13 +190,14 @@ function narratableSource(
     bookmarkId: row.bookmark_id,
     articleId: row.article_id,
     title: row.title,
+    author: row.author,
     contentHtml: row.content_html,
   };
 }
 
 function deriveSourceText(source: NarratableSource) {
   try {
-    return deriveNarrationText({ title: source.title, contentHtml: source.contentHtml });
+    return deriveNarrationText(source);
   } catch (caught) {
     if (caught instanceof NarrationTextError) {
       throw new NarrationDomainError(caught.code, 422, caught.message);

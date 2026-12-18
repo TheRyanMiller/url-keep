@@ -20,6 +20,7 @@ import { bookmarkBucketSchema } from "./url";
 export * from "./url";
 export * from "./video";
 export * from "./sanitizer";
+export * from "./reader-markup";
 export * from "./footnotes";
 
 export const instanceSchema = z.object({

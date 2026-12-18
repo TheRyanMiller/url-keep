@@ -1238,6 +1238,73 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(sections.map(\.id), [1, 3, 4])
     }
 
+    func testOldCaptionsAndDatelinesKeepTheirLinksAndTypography() throws {
+        let html = """
+            <figure><img src="/pier"><figcaption><span>Late sailing.</span><span><span>Credit...</span><a href="/photos">River Studio</a></span></figcaption></figure>
+            <p><span>July 2, 2025</span><strong>Updated <span>8:15 p.m. ET</span></strong></p>
+            <p>Re<em>open</em> the <a href="/map"><span>map</span>\u{2060}<span>(opens in a new window)</span></a>.</p>
+            <p><a href="/x">(opens in a new tab)</a></p>
+            <blockquote><p>2025Updated 08:15</p></blockquote>
+            <pre>2025Updated 08:15</pre>
+            """
+        let blocks = try ArticleText.parse(Data(html.utf8), base: origin)
+        XCTAssertEqual(blocks.map { String($0.text.characters) }, [
+            "", "Late sailing. Credit: River Studio", "July 2, 2025 · Updated 8:15 p.m. ET",
+            "Reopen the map.", "(opens in a new tab)", "2025Updated 08:15", "2025Updated 08:15"
+        ])
+        XCTAssertEqual(blocks[1].text.runs.compactMap(\.link).first?.path, "/photos")
+        XCTAssertTrue(blocks[2].text.runs.last?.inlinePresentationIntent?.contains(.stronglyEmphasized) == true)
+        XCTAssertEqual(blocks[3].text.runs.compactMap(\.link).first?.path, "/map")
+        XCTAssertEqual(blocks[4].text.runs.compactMap(\.link).first?.path, "/x")
+    }
+
+    func testReaderTrimsOnlyCompleteEndGroupsAndKeepsOldReadingPositions() throws {
+        let html = """
+            <div><p>Dark Mode Toggle</p></div><p>2025 Jul 02 <a href="/all">See all posts</a></p>
+            <h2>Crossing</h2><p>The crew brought the midnight ferry safely across the harbor despite the heavy rain that evening.</p>
+            <p>Reporting by Ada Lee.<sup><a data-keep-ref="2">2</a></sup></p>
+            <div><p>Did you sail?</p><p>0 words</p><p>What time?</p><p>0 words</p><p>Submit under our terms.</p></div>
+            <div><p>Ana Ruiz covers transportation for the local paper.</p></div>
+            <div><p>A version of the story appeared in print.</p><p>Page</p><p>6</p><p><a href="/buy">Reprints</a> | <a href="/join">Subscribe</a></p></div>
+            <div><p>Get a trial.</p><p>Add a subscription.</p><p>Special offer.</p></div>
+            <div data-keep-note="2"><p>From the ship's log.</p></div>
+            """
+        let blocks = try ArticleText.parse(Data(html.utf8), base: origin, author: "Ana Ruiz")
+        let body = Array(blocks.prefix { $0.noteKey == nil })
+        XCTAssertEqual(body.map(\.id), [1, 2, 3, 4])
+        XCTAssertEqual(body.restoredPosition(0), 1)
+        XCTAssertEqual(body.restoredPosition(3), 3)
+        XCTAssertEqual(body.restoredPosition(10), 4)
+        XCTAssertEqual(body.endPosition, 5)
+        XCTAssertEqual(ArticleSection.contents(body).first?.id, 2)
+        XCTAssertEqual(String(body[0].text.characters), "2025 Jul 02")
+        XCTAssertEqual(String(body[3].text.characters), "Reporting by Ada Lee.²")
+        XCTAssertEqual(blocks.last?.noteKey, "2")
+        let correction = html + "<p>Correction: the ship arrived at noon.</p>"
+        let restored = try ArticleText.parse(Data(correction.utf8), base: origin, author: "Ana Ruiz")
+        XCTAssertTrue(restored.contains { String($0.text.characters).contains("arrived at noon") })
+        let mixed = html.replacing("<p>6</p>", with: "<p>Correction: the ferry arrived earlier.</p>")
+        let retained = try ArticleText.parse(Data(mixed.utf8), base: origin, author: "Ana Ruiz")
+        XCTAssertTrue(retained.contains { String($0.text.characters).contains("arrived earlier") })
+    }
+
+    func testCompactUpdateLabelsAndReadingsDoNotChangeCodeOrTableContents() throws {
+        let html = """
+            <p>July 2, 2025<b>Updated</b><a href="/when">08:15</a></p>
+            <p>Updated:4:51 p.m.</p>
+            <figure><figcaption><span>Harbor.</span><span>Credit...Studio</span></figcaption></figure>
+            <p>海と<ruby>港<rp>(</rp><rt>みなと</rt><rp>)</rp></ruby>。</p>
+            <p><code>2025Updated12:45</code></p>
+            <table><tr><td><p>Before</p><p>2025Updated12:45</p></td></tr></table>
+            """
+        let blocks = try ArticleText.parse(Data(html.utf8), base: origin)
+        XCTAssertEqual(blocks.map { String($0.text.characters) }, [
+            "July 2, 2025 · Updated 08:15", "Updated: 4:51 p.m.", "Harbor. Credit: Studio",
+            "海と港。", "2025Updated12:45", "Before", "2025Updated12:45"
+        ])
+        XCTAssertEqual(blocks[0].text.runs.last?.link?.path, "/when")
+    }
+
     @MainActor func testMarkingReadChangesOnlyTheSavedEdition() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

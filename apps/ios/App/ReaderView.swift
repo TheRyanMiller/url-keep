@@ -55,13 +55,13 @@ struct ReaderView<Actions: View>: View {
         self.actions = actions
         // An article read or listed recently opens complete, at the reader's place.
         if let id = entry.readable?.id, let blocks = library.layout(id) {
-            _blocks = State(initialValue: Array(blocks.prefix { $0.noteKey == nil }))
+            let body = Array(blocks.prefix { $0.noteKey == nil })
+            _blocks = State(initialValue: body)
             _sections = State(initialValue: ArticleSection.contents(blocks))
             _notes = State(initialValue: blocks.filter { $0.noteKey != nil })
             _loaded = State(initialValue: true)
-            if !entry.preview, let place = library.places[id], place.fraction < 1,
-               place.block >= 0, place.block < blocks.prefix(while: { $0.noteKey == nil }).count {
-                _position = State(initialValue: place.block)
+            if !entry.preview, let place = library.places[id], place.fraction < 1 {
+                _position = State(initialValue: body.restoredPosition(place.block))
             }
         }
     }
@@ -105,7 +105,7 @@ struct ReaderView<Actions: View>: View {
                         Image(systemName: "bookmark").font(.footnote).foregroundStyle(colors.faint)
                         Hairline()
                     }.frame(maxWidth: .infinity).padding(.top, 8)
-                        .id(blocks.count)
+                        .id(blocks.endPosition)
                 }
             }
             .scrollTargetLayout()
@@ -369,9 +369,8 @@ struct ReaderView<Actions: View>: View {
             blocks = Array(parsed.prefix { $0.noteKey == nil })
             sections = ArticleSection.contents(blocks)
             notes = parsed.filter { $0.noteKey != nil }
-            if !entry.preview, let place = library.places[article.id], place.fraction < 1,
-               place.block >= 0, place.block < blocks.count {
-                position = place.block
+            if !entry.preview, let place = library.places[article.id], place.fraction < 1 {
+                position = blocks.restoredPosition(place.block)
             }
             loaded = true
         } catch KeepError.signIn { library.report(KeepError.signIn) }
@@ -386,7 +385,7 @@ struct ReaderView<Actions: View>: View {
 
     private func savePlace() {
         guard !entry.preview, loaded, let id = entry.readable?.id, !blocks.isEmpty else { return }
-        let place = ReadingPlace(block: position ?? -1, count: blocks.count, atEnd: atEnd)
+        let place = ReadingPlace(block: position ?? -1, count: blocks.endPosition, atEnd: atEnd)
         if place.fraction == 0, library.places[id]?.fraction == 1 { return }
         library.remember(place, articleID: id)
     }

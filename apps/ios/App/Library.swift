@@ -505,7 +505,7 @@ final class Library {
         if opened == entry.id, layouts[copy] == nil, let data = try? await api.body(copy) {
             let base = entry.bookmark.url
             if let blocks = try? await Task.detached(priority: .userInitiated, operation: {
-                try ArticleText.parse(data, base: base)
+                try ArticleText.parse(data, base: base, author: entry.readable?.author)
             }).value { keepLayout(blocks, for: copy) }
         }
         await refresh()
@@ -1177,7 +1177,7 @@ final class Library {
         if let task = parsing[id] { return try await task.value }
         let base = entry.bookmark.url
         let task = Task.detached(priority: warming ? .utility : .userInitiated) {
-            let parsed = try ArticleText.parse(data, base: base)
+            let parsed = try ArticleText.parse(data, base: base, author: entry.readable?.author)
             try Task.checkCancellation()
             return parsed
         }

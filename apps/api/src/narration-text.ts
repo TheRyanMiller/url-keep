@@ -1,6 +1,6 @@
 import { hash } from "node:crypto";
-import { removeFootnotes } from "./footnotes";
-import { webAddresses } from "@url-keep/shared";
+import { blockText, removeFootnotes } from "./footnotes";
+import { tidyReaderMarkup, webAddresses } from "@url-keep/shared";
 import { parseHTML } from "linkedom";
 
 export const NARRATION_TEXT_MAX_CHARS = 100_000;
@@ -32,10 +32,11 @@ function sentence(value: string): string {
   return TERMINAL_PUNCTUATION.test(value) ? value : `${value}.`;
 }
 
-export function deriveNarrationText(input: { title: string; contentHtml: string }) {
+export function deriveNarrationText(input: { title: string; author?: string | null; contentHtml: string }) {
   const { document } = parseHTML("<html><body></body></html>");
   const container = document.createElement("article");
   container.innerHTML = input.contentHtml;
+  tidyReaderMarkup(container, input.author);
   removeFootnotes(container);
   return speech(input.title, container);
 }
@@ -62,9 +63,9 @@ function speech(rawTitle: string, container: Element) {
   if (title) blocks.push(sentence(title));
 
   for (const element of container.querySelectorAll(BLOCK_SELECTOR)) {
-    if (element.closest("code, pre, table")) continue;
+    if (element.closest("code, pre, table, figcaption")) continue;
     if (element.querySelector(BLOCK_SELECTOR)) continue;
-    const text = prose(element.textContent ?? "");
+    const text = prose(blockText(element));
     if (!text || (blocks.length === 1 && text === title && /^H[1-6]$/.test(element.tagName))) continue;
     blocks.push(sentence(text));
   }

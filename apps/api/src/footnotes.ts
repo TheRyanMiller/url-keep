@@ -119,10 +119,35 @@ export function removeFootnotes(root: Element) {
   });
 }
 
+const BREAK = /^(?:P|DIV|SECTION|HEADER|FOOTER|ARTICLE|H[1-6]|LI|BLOCKQUOTE|PRE|FIGURE|FIGCAPTION|BR|HR|TH|TD|TR)$/;
+
+// A tag boundary needn't be a word boundary. Decode entities once and keep
+// inline markup inside a word, while separating blocks, lines and table cells.
+export function blockText(root: Element) {
+  const parts: string[] = [];
+  let node: Node | null = root.firstChild;
+  while (node) {
+    // Pronunciation guides belong above the base text, never inline
+    // between its words in narration, search or the article length.
+    const guide = (node.nodeName === "RT" || node.nodeName === "RP") && node.parentNode?.nodeName === "RUBY";
+    if (node.nodeType === 3) parts.push(node.textContent ?? "");
+    else if (BREAK.test(node.nodeName)) parts.push(" ");
+    if (node.firstChild && !guide) {
+      node = node.firstChild;
+      continue;
+    }
+    while (node && node !== root && !node.nextSibling) {
+      node = node.parentNode;
+      if (node && BREAK.test(node.nodeName)) parts.push(" ");
+    }
+    node = node && node !== root ? node.nextSibling : null;
+  }
+  return parts.join("").replace(/\u00ad/g, "").replace(/\s+/g, " ").trim();
+}
+
 export function readingText(html: string) {
-  if (!html.includes("data-keep-note")) return html.replace(/<[^>]*>/g, " ");
   const { document } = parseHTML("<html><body></body></html>");
   document.body.innerHTML = html;
-  removeFootnotes(document.body);
-  return document.body.innerText;
+  if (html.includes("data-keep-note")) removeFootnotes(document.body);
+  return blockText(document.body);
 }
