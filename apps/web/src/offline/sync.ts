@@ -384,10 +384,12 @@ export class SyncManager {
     return download;
   }
 
-  getLibrary() {
+  getLibrary(showRecent?: (page: LocalLibrary) => void) {
     if (!isPrivateStorageGenerationCurrent(this.generation)) return Promise.reject(new Error("Library changed"));
     if (!this.library) {
-      const read = getOfflineLibrary();
+      const read = getOfflineLibrary(showRecent && (page => {
+        if (this.library === read && isPrivateStorageGenerationCurrent(this.generation)) showRecent(page);
+      }));
       this.library = read;
       void read.then(snapshot => {
         if (this.library === read) this.snapshot = snapshot;

@@ -744,6 +744,43 @@ it("counts cached articles without contacting the server or downloading the rest
   expect(coverage).toHaveBeenCalledTimes(1);
 });
 
+it("opens recent rows with live offline edits without treating them as the entire library", async () => {
+  const items = Array.from({ length: 1001 }, (_, i) => item("Story " + i, i + 1));
+  await replaceOfflineManifest(items, 3);
+  const remote = client({ revisions: [], pages: [] });
+  const first = new SyncManager(remote.api);
+  const [renamed, removed] = (await first.getLibrary()).items;
+  const recent = (await getOfflineSyncState())?.recent;
+  expect(recent?.slice(0, 2)).toEqual([renamed.id, removed.id]);
+  await first.hydrateArticle(renamed.articleId!);
+  await first.queue([
+    { kind: "rename", id: renamed.id, original: renamed.title, title: "Edited offline" },
+    { kind: "delete", id: removed.id, original: removed.title, articleId: removed.articleId },
+  ]);
+  await closeOfflineDb();
+
+  const restored = new SyncManager(remote.api);
+  const show = vi.fn();
+  const full = await restored.getLibrary(page => {
+    expect(restored.peekLibrary()).toBeUndefined();
+    expect(page.items[0].title).toBe("Edited offline");
+    expect(page.ids.has(renamed.id)).toBe(true);
+    expect(page.items.some(b => b.id === removed.id)).toBe(false);
+    expect(page.pending).toHaveLength(2);
+    show(page.items);
+  });
+  expect(show).toHaveBeenCalledExactlyOnceWith(full.items.slice(0, recent!.length - 1));
+  expect(full.items).toHaveLength(1000);
+  expect(restored.peekLibrary()).toBe(full);
+
+  // A new revision invalidates the previous order, even when just one row changed.
+  await replaceOfflineManifest([item("New arrival", 1200)], 4, undefined, { since: 3, removed: [] });
+  const next = new SyncManager(remote.api);
+  await next.getLibrary(show);
+  expect(show).toHaveBeenCalledOnce();
+  expect(remote.getSyncRevision).not.toHaveBeenCalled();
+});
+
 it("limits automatic downloads to 20 across refreshes, fetches open articles and supports full coverage", async () => {
   const items = Array.from({ length: 1000 }, (_, i) => item("Article", i + 1));
   const pages = Array.from({ length: 10 }, (_, i) => ({

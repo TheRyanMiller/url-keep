@@ -92,6 +92,8 @@ export type OfflineSyncState = {
   base_revision?: number;
   // Only a new device may show a partial library. Never replace a complete one with a prefix.
   initial?: { revision: number; cursor: string };
+  // Just row IDs. At launch, read their current metadata and any unsent edits together.
+  recent?: string[];
   // Explicit requests are bookmark IDs. They survive version changes outside the recent window.
   requested?: string[];
   refresh_x?: string[];
@@ -261,20 +263,58 @@ function withArticleStatus(bookmark: Bookmark, meta?: OfflineArticleMeta): Libra
   };
 }
 
-// One snapshot for the library, video history, reader navigation and offline indicators.
-export async function getOfflineLibrary() {
+async function rememberRecent(db: IDBPDatabase<OfflineDBSchema>, revision: number, recent: string[]) {
+  const tx = db.transaction("sync_meta", "readwrite");
+  const state = await tx.store.get("state");
+  if (state?.accepted_revision === revision && !state.recent)
+    await Promise.all([tx.store.put({ ...state, recent }), tx.done]);
+}
+
+// Only the visible list can use a prefix. Sync, downloads and history always wait for the
+// complete snapshot. Both reads use the same transaction, including edits in the outbox.
+export async function getOfflineLibrary(showRecent?: (page: LocalLibrary) => void) {
   const db = await getOfflineDb();
   const tx = db.transaction(["bookmarks", "article_meta", "article_bodies", "x_threads", "outbox", "sync_meta"]);
-  const [bookmarks, metadata, bodies, versions, pending, state] = await Promise.all([
-    tx.objectStore("bookmarks").getAll(),
-    tx.objectStore("article_meta").getAll(),
+  const rows = tx.objectStore("bookmarks");
+  const articles = tx.objectStore("article_meta");
+  const shared = Promise.all([
+    tx.objectStore("sync_meta").get("state"),
+    tx.objectStore("outbox").getAll(),
     tx.objectStore("article_bodies").getAllKeys(),
     tx.objectStore("x_threads").getAllKeys(),
-    tx.objectStore("outbox").getAll(),
-    tx.objectStore("sync_meta").get("state"),
   ]);
+  if (showRecent) {
+    const refs = await shared;
+    const [state] = refs;
+    if (state?.accepted_revision != null && state.recent?.length) {
+      const [bookmarks, metadata] = await Promise.all([
+        Promise.all(state.recent.map(id => rows.get(id))),
+        Promise.all(state.recent.map(id => articles.get(id))),
+      ]);
+      showRecent(assembleLibrary(bookmarks.filter(b => !!b), metadata.filter(m => !!m), ...refs));
+    }
+  }
+  const [bookmarks, metadata, refs] = await Promise.all([rows.getAll(), articles.getAll(), shared]);
+  const library = assembleLibrary(bookmarks, metadata, ...refs);
+  const state = library.state;
+  if (bookmarks.length > 1000 && state?.accepted_revision != null && !state.recent) {
+    const recent = bookmarks.slice(0, 40).map(bookmark => bookmark.id);
+    void rememberRecent(db, state.accepted_revision, recent).catch(() => {});
+  }
+  return library;
+}
+
+function assembleLibrary(
+  bookmarks: Bookmark[], metadata: OfflineArticleMeta[], state: OfflineSyncState | undefined,
+  pending: PendingChange[], bodies: string[], versions: string[],
+) {
   const apply = localEdits(pending);
-  const byBookmark = new Map(metadata.map((item) => [item.bookmark_id, item]));
+  const byBookmark = new Map<string, OfflineArticleMeta>();
+  const narrations: ReadyNarrationSummary[] = [];
+  for (const meta of metadata) {
+    byBookmark.set(meta.bookmark_id, meta);
+    if (meta.narration) narrations.push(meta.narration);
+  }
   const items: LibraryBookmark[] = [];
   const downloaded = new Set(bodies);
   const updating = new Set<string>();
@@ -282,7 +322,10 @@ export async function getOfflineLibrary() {
   const ids = new Set<string>();
   const copies = new Map<string, string[]>();
   // The first save of a grouped thread is its newest save, regardless of IndexedDB key order.
-  bookmarks.sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
+  bookmarks.sort((a, b) => {
+    if (a.created_at !== b.created_at) return a.created_at < b.created_at ? 1 : -1;
+    return a.id === b.id ? 0 : a.id < b.id ? 1 : -1;
+  });
   for (const raw of bookmarks) {
     const bookmark = apply(raw);
     if (!bookmark) continue;
@@ -299,11 +342,10 @@ export async function getOfflineLibrary() {
       updating.add(copy);
     }
   }
-  const narrations = metadata.flatMap(meta => meta.narration ? [meta.narration] : []);
   return { items, ids, copies, pending, state, narrations, updating };
 }
 
-export type LocalLibrary = Awaited<ReturnType<typeof getOfflineLibrary>>;
+export type LocalLibrary = ReturnType<typeof assembleLibrary>;
 
 // A failed HTML extraction still has an article ID for conditional deletes.
 // Only complete articles are indexed in copies. An X version can be readable instead.

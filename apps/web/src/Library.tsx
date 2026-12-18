@@ -30,7 +30,7 @@ import { useVideos } from "./video/context";
 import { formatTime } from "./video/progress";
 import { resolveBookmarkDestination } from "./bookmark-destination";
 import { haptic } from "./haptics";
-import type { LibraryBookmark, PendingChange } from "./offline/db";
+import type { LibraryBookmark, LocalLibrary, PendingChange } from "./offline/db";
 import { libraryRows, searchRows, shelf, xLabel, XMark, type LibraryRow } from "./x/library";
 import { readProgress } from "./reading-position";
 import { useTransitionHold } from "./screen-transition";
@@ -643,7 +643,7 @@ export function Library() {
   const [readable, setReadable] = useState(remembered?.ids ?? new Set<string>());
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(!remembered);
-  useTransitionHold(loading);
+  useTransitionHold(loading && !bookmarks.length);
   const [deleting, setDeleting] = useState<Bookmark | null>(null);
   const [renaming, setRenaming] = useState<Bookmark | null>(null);
   const sharing = useSharing();
@@ -746,16 +746,17 @@ export function Library() {
 
   useEffect(() => {
     let active = true;
-    void offline.manager.getLibrary()
-      .then((local) => {
-        if (!active) return;
-        setBookmarks(local.items);
-        setReadable(local.ids);
-        setChanges(local.pending);
-        setRequests(new Set(local.state?.requested));
-        setPartialList(!!local.state?.initial);
-        setError("");
-      })
+    function show(local: LocalLibrary) {
+      if (!active) return;
+      setBookmarks(local.items);
+      setReadable(local.ids);
+      setChanges(local.pending);
+      setRequests(new Set(local.state?.requested));
+      setPartialList(!!local.state?.initial);
+      setError("");
+    }
+    void offline.manager.getLibrary(loading ? show : undefined)
+      .then(show)
       .catch(() => {
         if (active) setError("couldn’t load your list");
       })
@@ -765,7 +766,7 @@ export function Library() {
     return () => {
       active = false;
     };
-  }, [offline.manager, offline.online, offline.syncVersion]);
+  }, [offline.manager, offline.syncVersion]);
 
   useEffect(() => {
     let active = true;
@@ -891,7 +892,7 @@ export function Library() {
               next.delete("show");
               if (tab === "all") next.delete("tab");
               else next.set("tab", tab);
-              const total = totals[tab];
+              const total = loading ? "…" : totals[tab];
               return (
                 <Link
                   key={tab}
