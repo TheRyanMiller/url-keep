@@ -886,6 +886,17 @@ final class LibraryTests: XCTestCase {
         XCTAssertTrue(player.playing)
         XCTAssertEqual(Narration.remembered, recording.id)
 
+        // The lock screen's buttons work while it plays, even after a video's player switched them off.
+        let center = MPRemoteCommandCenter.shared()
+        let buttons = [center.playCommand, center.pauseCommand, center.togglePlayPauseCommand,
+                       center.skipForwardCommand, center.skipBackwardCommand, center.changePlaybackPositionCommand]
+        XCTAssertTrue(buttons.allSatisfy(\.isEnabled))
+        buttons.forEach { $0.isEnabled = false }
+        player.toggle()
+        player.toggle()
+        XCTAssertTrue(player.playing)
+        XCTAssertTrue(buttons.allSatisfy(\.isEnabled))
+
         // A call takes the sound, then gives it back.
         interruption(.began)
         try await settled { !player.playing }

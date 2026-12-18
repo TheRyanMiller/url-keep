@@ -131,7 +131,10 @@ final class Narration {
         if audio.currentTime >= audio.duration - 0.1 { audio.currentTime = 0 }
         audio.rate = rate
         guard audio.play() else { return false }
-        if commands.isEmpty { installControls() }
+        if observers.isEmpty { observe() }
+        // A video plays through the system's own player, which can leave the lock screen's buttons
+        // switched off or answering to itself. They are taken back each time a recording plays.
+        installControls()
         playing = true
         interrupted = false
         silenced = nil
@@ -298,6 +301,8 @@ final class Narration {
     }
 
     private func installControls() {
+        for (command, target) in commands { command.removeTarget(target) }
+        commands.removeAll()
         let center = MPRemoteCommandCenter.shared()
         let skip = Self.skip
         center.skipForwardCommand.preferredIntervals = [NSNumber(value: skip)]
@@ -313,6 +318,7 @@ final class Narration {
         register(center.previousTrackCommand) { $0.seek($0.elapsed - skip) }
         // Dragging the lock screen's own timeline.
         let position = center.changePlaybackPositionCommand
+        position.isEnabled = true
         commands.append((position, position.addTarget { [weak self] event in
             guard let time = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime else { return .commandFailed }
             Task { @MainActor in self?.seek(time) }
@@ -320,13 +326,16 @@ final class Narration {
         }))
         let speed = center.changePlaybackRateCommand
         let rates = Self.rates
+        speed.isEnabled = true
         commands.append((speed, speed.addTarget { [weak self] event in
             guard let wanted = (event as? MPChangePlaybackRateCommandEvent)?.playbackRate,
                   let rate = rates.first(where: { $0 == wanted }) else { return .commandFailed }
             Task { @MainActor in self?.rate = rate }
             return .success
         }))
+    }
 
+    private func observe() {
         let notifications = NotificationCenter.default
         observers.append(notifications.addObserver(forName: AVAudioSession.interruptionNotification,
                                                     object: nil, queue: .main) { [weak self] note in
@@ -351,6 +360,7 @@ final class Narration {
     }
 
     private func register(_ command: MPRemoteCommand, action: @escaping @MainActor (Narration) -> Void) {
+        command.isEnabled = true
         let target = command.addTarget { [weak self] _ in
             Task { @MainActor in if let self { action(self) } }
             return .success
