@@ -72,7 +72,7 @@ final class Library {
         }
     }
     // Opens a page on no screen, as the reader signed in to its site in the publisher view.
-    var browser: (Library) async -> PageCapture = { library in
+    var browser: (Library) async -> any BackgroundPage = { library in
         PageCapture(sites: await WKWebsiteDataStore.librarySites(for: library.api.session.libraryID),
                     secureOnly: true, unseen: true)
     }
@@ -557,7 +557,7 @@ final class Library {
         }
         let address = entry.bookmark.url
         let capture = await browser(self)
-        defer { capture.web.stopLoading() }
+        defer { capture.stopLoading() }
         capture.open(address)
         func shownNoMore() {
             var upgrade = upgrade

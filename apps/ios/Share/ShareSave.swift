@@ -20,7 +20,8 @@ final class ShareSave {
 
     private(set) var stage = Stage.saving
     // Loads the page here when a share brings only its address.
-    private(set) var capture: PageCapture?
+    var browser: (WKWebsiteDataStore) -> any BackgroundPage = { PageCapture(sites: $0) }
+    private(set) var capture: (any BackgroundPage)?
     // The link is saved, so closing the sheet keeps it.
     private(set) var kept = false
     // Motion can begin while the server answers. Only a landing confirms the save.
@@ -99,7 +100,7 @@ final class ShareSave {
             // Only the address came. Open it here, as a browser would, to send the page too: as
             // the reader the site knows, when they have signed in to it in the app.
             await signIns?.adopt(into: sites)
-            let capture = PageCapture(sites: sites)
+            let capture = browser(sites)
             capture.open(page.url)
             self.capture = capture
             let later = PageUpgrade(url: page.url, asked: .now, claimed: .now + Outbox.sheetClaim)

@@ -1,10 +1,22 @@
 import WebKit
 import Combine
 
+/// What the share sheet and library need from a page that opens off screen.
+@MainActor
+protocol BackgroundPage: AnyObject {
+    var first: PageCapture.Showing? { get }
+    var taken: PageCapture.Showing? { get }
+    var unreadable: Bool { get }
+    func open(_ url: URL)
+    func page(at url: URL, within seconds: TimeInterval) async -> SharedPage?
+    func fuller(at url: URL, within seconds: TimeInterval, than earlier: PageCapture.Showing) async -> SharedPage?
+    func stopLoading()
+}
+
 /// Opens a shared address the way a browser would, so a share that brought only the address can
 /// still send the page.
 @MainActor
-final class PageCapture: NSObject, WKNavigationDelegate, WKUIDelegate {
+final class PageCapture: NSObject, WKNavigationDelegate, WKUIDelegate, BackgroundPage {
     // The script Safari and the Chrome extension run, so every client sends the same page.
     static let script = Bundle(for: PageCapture.self).url(forResource: "Capture", withExtension: "js")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
@@ -71,6 +83,8 @@ final class PageCapture: NSObject, WKNavigationDelegate, WKUIDelegate {
         (refused, unreadable) = (false, false)
         web.load(URLRequest(url: url))
     }
+
+    func stopLoading() { web.stopLoading() }
 
     /// Waits for the page to arrive and returns it under the shared address, when that is the page it is.
     func page(at shared: URL, within seconds: TimeInterval = 12) async -> SharedPage? {
@@ -153,21 +167,18 @@ final class PageCapture: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     /// A page for subscribers can show its opening first and the rest once the site knows its
     /// reader. Waits for more than `earlier` showed, and returns the page once that has arrived
-    /// and come to rest. Nil when it never does, or the wait is no longer wanted. With no `earlier`
-    /// it waits for more than the page itself first showed, and only on a page that marks itself paid.
-    func fuller(at shared: URL, within seconds: TimeInterval, than earlier: Showing? = nil,
-                while wanted: () -> Bool = { true }) async -> SharedPage? {
-        guard let earlier = earlier ?? first.flatMap({ $0.paid ? $0 : nil }) else { return nil }
+    /// and come to rest. Nil when it never does or the task is cancelled.
+    func fuller(at shared: URL, within seconds: TimeInterval, than earlier: Showing) async -> SharedPage? {
         let limit = Date.now.addingTimeInterval(seconds)
         var last: Showing?
         var still = 0
-        while Date.now < limit, !unreadable, !refused, !Task.isCancelled, wanted() {
+        while Date.now < limit, !unreadable, !refused, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(400))
             let now = moving ? nil : await showing()
             still = now.map { $0.fuller(than: earlier) && $0 == last } == true ? still + 1 : 0
             last = now
             if still >= 2 {
-                guard wanted(), let shown = await capture(), !moving, !unreadable, !refused,
+                guard let shown = await capture(), !moving, !unreadable, !refused,
                       !Task.isCancelled else { return nil }
                 taken = now
                 return page(shown, at: shared)
