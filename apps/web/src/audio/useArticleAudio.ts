@@ -3,36 +3,26 @@ import type { Narration, ReadyNarrationSummary } from "@url-keep/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useOnlineStatus } from "../hooks/useOnlineStatus";
 import type { PlaybackFailure } from "./playback";
+import { audioProblem, type AudioProblem } from "./problems";
 
 const POLL_DELAYS_MS = [5_000, 10_000, 15_000];
 
 // Whether an article has a recording. Loading and playing one belongs to the app's player.
 type NarrationView =
-  | { kind: "checking" }
-  | { kind: "check-failed" }
+  | { kind: "checking"; problem?: AudioProblem }
+  | { kind: "check-failed"; problem: AudioProblem }
   | { kind: "absent" }
   | { kind: "pending"; narrationId: string }
   | {
       kind: "generation-failed";
-      message: string;
+      problem: AudioProblem;
       retryable: boolean;
       retryMode: "request" | "retry";
     }
-  | { kind: "ready"; summary: ReadyNarrationSummary };
+  | { kind: "ready"; summary: ReadyNarrationSummary; problem?: AudioProblem };
 
 export function narrationIdentity(summary: ReadyNarrationSummary): string {
   return `${summary.id}:${summary.sha256}`;
-}
-
-function safeError(code: string | null): string {
-  if (code === "text_too_large" || code === "file_too_large") return "This article is too long for the narration service.";
-  if (code === "empty_text") return "This article has no text to narrate.";
-  if (code === "rate_limited") return "Too many audio requests. Try again later.";
-  if (code === "narration_service_unavailable") return "The narration service is busy. Try again later.";
-  if (code === "narration_unavailable") return "Save the full article before generating audio.";
-  if (code === "source_mismatch") return "The article changed before audio finished.";
-  if (code === "audio_missing") return "Article audio needs to be generated again.";
-  return "Audio could not be prepared.";
 }
 
 function wait(milliseconds: number, signal: AbortSignal) {
@@ -108,7 +98,10 @@ export function useArticleAudio({ client, bookmarkId, articleId, initialNarratio
       const current = viewRef.current;
       if (current.kind === "ready" && narrationIdentity(current.summary) === identity) return;
       statusControllerRef.current?.abort();
-      commitView({ kind: "ready", summary });
+      // A manifest recheck can return the very same missing recording.
+      const problem = current.kind === "checking" && rejectedReadyIdentitiesRef.current.has(identity)
+        ? current.problem : undefined;
+      commitView({ kind: "ready", summary, problem });
     },
     [commitView],
   );
@@ -122,7 +115,7 @@ export function useArticleAudio({ client, bookmarkId, articleId, initialNarratio
       if (current.status === "failed") {
         commitView({
           kind: "generation-failed",
-          message: safeError(current.error_code),
+          problem: audioProblem("generate", current.error_code),
           retryable: current.retryable,
           retryMode: "retry",
         });
@@ -156,20 +149,25 @@ export function useArticleAudio({ client, bookmarkId, articleId, initialNarratio
               response = await client.getNarration(bookmarkId, controller.signal);
             } catch (caught) {
               if (controller.signal.aborted) return;
-              if (caught instanceof ApiError && caught.status === 404) {
-                commitView({ kind: "absent" });
+              if (caught instanceof ApiError && caught.status === 404 && caught.code === "not_found") {
+                const current = viewRef.current;
+                const problem = current.kind === "checking" ? current.problem :
+                  current.kind === "pending" ? audioProblem("check", caught) : undefined;
+                commitView(problem
+                  ? { kind: "generation-failed", problem, retryable: true, retryMode: "request" }
+                  : { kind: "absent" });
                 return;
               }
               if (caught instanceof ApiError && caught.code === "submission_required") {
                 const guard = resubmissionRef.current;
                 if (guard.articleId !== articleId || guard.used) {
-                  commitView({ kind: "check-failed" });
+                  commitView({ kind: "check-failed", problem: audioProblem("check", caught) });
                   return;
                 }
                 guard.used = true;
                 response = await client.requestNarration(bookmarkId, controller.signal);
               } else {
-                commitView({ kind: "check-failed" });
+                commitView({ kind: "check-failed", problem: audioProblem("check", caught) });
                 return;
               }
             }
@@ -179,8 +177,8 @@ export function useArticleAudio({ client, bookmarkId, articleId, initialNarratio
             await wait(POLL_DELAYS_MS[Math.min(attempt, POLL_DELAYS_MS.length - 1)], controller.signal);
             attempt += 1;
           }
-        } catch {
-          if (!controller.signal.aborted) commitView({ kind: "check-failed" });
+        } catch (caught) {
+          if (!controller.signal.aborted) commitView({ kind: "check-failed", problem: audioProblem("check", caught) });
         } finally {
           if (statusControllerRef.current === controller) statusControllerRef.current = null;
         }
@@ -214,7 +212,7 @@ export function useArticleAudio({ client, bookmarkId, articleId, initialNarratio
         if (!controller.signal.aborted) {
           commitView({
             kind: "generation-failed",
-            message: safeError(caught instanceof ApiError ? caught.code : null),
+            problem: audioProblem("generate", caught),
             retryable: caught instanceof ApiError && (caught.retryable || caught.status === 0),
             retryMode: "request",
           });
@@ -228,7 +226,7 @@ export function useArticleAudio({ client, bookmarkId, articleId, initialNarratio
 
   // The player could not get a recording the library lists as ready.
   const reportUnavailable = useCallback(
-    (summary: ReadyNarrationSummary, failure: PlaybackFailure) => {
+    (summary: ReadyNarrationSummary, failure: PlaybackFailure, problem: AudioProblem) => {
       const current = viewRef.current;
       if (current.kind !== "ready" || narrationIdentity(current.summary) !== narrationIdentity(summary))
         return;
@@ -236,13 +234,13 @@ export function useArticleAudio({ client, bookmarkId, articleId, initialNarratio
         rejectedReadyIdentitiesRef.current.add(narrationIdentity(summary));
         commitView({
           kind: "generation-failed",
-          message: safeError("audio_missing"),
+          problem,
           retryable: true,
           retryMode: "retry",
         });
       } else if (failure === "gone") {
         rejectedReadyIdentitiesRef.current.add(narrationIdentity(summary));
-        commitView({ kind: "checking" });
+        commitView({ kind: "checking", problem });
         if (onlineRef.current && documentIsVisible()) startStatusWork();
       }
     },

@@ -3,8 +3,10 @@ import type { ReadyNarrationSummary } from "@url-keep/shared";
 import { AudioLines, CircleArrowDown, CloudCheck, RefreshCw } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { Bars } from "../ui";
+import { AudioFeedback } from "./AudioFeedback";
 import { AudioPlayer, formatPlaybackTime, PlaySymbol, SpeedControl } from "./AudioPlayer";
 import { warmAudio } from "./offline-audio";
+import type { AudioProblem } from "./problems";
 import {
   close,
   listen,
@@ -49,6 +51,7 @@ function ReadyAudio({
   title,
   artist,
   online,
+  problem,
   onUnavailable,
 }: {
   client: UrlKeepClient;
@@ -57,7 +60,8 @@ function ReadyAudio({
   title: string;
   artist?: string | null;
   online: boolean;
-  onUnavailable: (summary: ReadyNarrationSummary, failure: PlaybackFailure) => void;
+  problem?: AudioProblem;
+  onUnavailable: (summary: ReadyNarrationSummary, failure: PlaybackFailure, problem: AudioProblem) => void;
 }) {
   const playback = usePlayback();
   const playerId = useId();
@@ -65,6 +69,7 @@ function ReadyAudio({
   const active = playback.track !== null && trackIdentity(playback.track) === identity;
   // Whether the recording is on this device. Unknown until checked.
   const [saved, setSaved] = useState<boolean | null>(null);
+  const [previousFailure, setPreviousFailure] = useState(problem);
 
   // Opening the article brings its recording over, so a tap on Listen starts at once.
   useEffect(() => {
@@ -79,12 +84,12 @@ function ReadyAudio({
   }, [bookmarkId, client, identity, online]);
 
   // The library listed a recording the server no longer has.
-  const failure = active && playback.status === "failed" ? playback.failure : null;
+  const failure = active ? playback.failure : null;
   useEffect(() => {
-    if (failure !== "missing" && failure !== "gone") return;
+    if ((failure !== "missing" && failure !== "gone") || !playback.problem) return;
     close();
-    onUnavailable(summary, failure);
-  }, [failure, identity, onUnavailable]);
+    onUnavailable(summary, failure, playback.problem);
+  }, [failure, identity, onUnavailable, playback.problem]);
 
   if (!active && !online && saved === false) return null;
   const playing = playback.playing || playback.starting;
@@ -100,6 +105,7 @@ function ReadyAudio({
             className="listen-action"
             data-haptic="light"
             onClick={() => {
+              setPreviousFailure(undefined);
               if (active) toggle();
               else listen({ bookmarkId, narration: summary, title, artist: artist ?? null }, client);
             }}
@@ -125,6 +131,7 @@ function ReadyAudio({
         ) : null}
         {!active && <SpeedControl rate={playback.rate} />}
       </div>
+      {!active && previousFailure && <AudioFeedback problem={previousFailure} />}
       {active && <DockedPlayer id={playerId} />}
     </>
   );
@@ -142,6 +149,7 @@ export function ArticleAudio(props: AudioProps) {
         key={narrationIdentity(view.summary)}
         onUnavailable={reportUnavailable}
         online={online}
+        problem={view.problem}
         summary={view.summary}
         title={title}
       />
@@ -149,8 +157,10 @@ export function ArticleAudio(props: AudioProps) {
   }
 
   if (view.kind === "generation-failed" && (!view.retryable || !online)) {
-    return <p className="listen-message muted" role="status">{view.message}</p>;
+    return <AudioFeedback problem={view.problem} />;
   }
+  if (!online && (view.kind === "check-failed" || view.kind === "checking") && view.problem)
+    return <AudioFeedback problem={view.problem} />;
   if (!online) return null;
   if (view.kind === "pending" || view.kind === "checking") {
     return (
@@ -181,7 +191,7 @@ export function ArticleAudio(props: AudioProps) {
           {checking ? "Retry checking" : retry ? "Retry generating audio" : "Generate audio"}
         </button>
       </div>
-      {retry && <p className="listen-message muted" role="status">{view.message}</p>}
+      {(retry || checking) && <AudioFeedback problem={view.problem} />}
     </>
   );
 }

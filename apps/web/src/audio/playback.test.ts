@@ -250,16 +250,40 @@ describe("the app's audio player", () => {
     expect(media.element?.defaultPlaybackRate).toBe(1.5);
   });
 
-  it("stays ready for a tap when the browser will not start by itself", async () => {
-    media.refuse = new DOMException("Playback requires interaction", "NotAllowedError");
+  it.each([
+    ["NotAllowedError", "blocked", "playback_blocked"],
+    ["AbortError", "interrupted", "interrupted"],
+  ])("explains %s and retries a tap without another download", async (name, failure, code) => {
+    media.refuse = new DOMException("private message", name);
     await started();
-    expect(getPlayback()).toMatchObject({ status: "ready", playing: false, starting: false, failure: null });
+    expect(getPlayback()).toMatchObject({ status: "ready", playing: false, starting: false, failure, problem: { code } });
+    expect(getPlayback().problem?.message).not.toContain("private message");
 
     media.refuse = null;
     toggle();
     await settle();
     expect(getPlayback().playing).toBe(true);
+    expect(getPlayback().problem).toBeNull();
     expect(storage.loadVerifiedAudio).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a late rejection after pause or a different play request", async () => {
+    let reject!: (error: DOMException) => void;
+    vi.mocked(HTMLMediaElement.prototype.play).mockImplementationOnce(() => new Promise<void>((_, fail) => reject = fail));
+    await started();
+    pause();
+    await play();
+    reject(new DOMException("Old request", "NotAllowedError"));
+    await settle();
+    expect(getPlayback()).toMatchObject({ playing: true, starting: false, problem: null });
+    expect(storage.loadVerifiedAudio).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a rejected decoder start once and reports a persistent failure", async () => {
+    media.refuse = new DOMException("Decoder", "NotSupportedError");
+    await started();
+    expect(storage.loadVerifiedAudio).toHaveBeenCalledTimes(2);
+    expect(getPlayback()).toMatchObject({ status: "failed", starting: false, problem: { code: "decoder_failed" } });
   });
 
   it("reloads a recording the browser lost, once, at the same place", async () => {

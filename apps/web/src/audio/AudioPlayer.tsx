@@ -1,4 +1,5 @@
 import { useMenu } from "../ui";
+import { AudioFeedback } from "./AudioFeedback";
 import { Check, RefreshCw, X } from "lucide-react";
 import {
   useEffect,
@@ -37,13 +38,6 @@ export function formatPlaybackTime(value: number) {
   }
   return `${minutes}:${seconds.toString().padStart(2, "0")}`;
 }
-
-const FAILURES: Record<NonNullable<Playback["failure"]>, string> = {
-  offline: "Audio wasn’t saved for offline use.",
-  missing: "Article audio needs to be generated again.",
-  gone: "Audio could not be loaded.",
-  error: "Audio could not be played.",
-};
 
 /** Rotate the arrow alone. Each tap adds a turn, even halfway through the previous one. */
 function SkipButton({ forward, ready }: { forward: boolean; ready: boolean }) {
@@ -298,11 +292,7 @@ export function AudioPlayer({ id }: { id?: string }) {
         <Timeline />
         <SpeedControl rate={playback.rate} />
         <ClosePlayer />
-        {playback.status === "failed" && playback.failure ? (
-          <span className="article-audio-playback-error" role="status">
-            {FAILURES[playback.failure]}
-          </span>
-        ) : null}
+        {playback.problem && <AudioFeedback problem={playback.problem} />}
       </div>
     </div>
   );

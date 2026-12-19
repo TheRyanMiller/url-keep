@@ -4,6 +4,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { activeScope } from "../offline/db";
 import { announce } from "./now-playing";
 import { loadVerifiedAudio, OfflineAudioUnavailable } from "./offline-audio";
+import { audioProblem, type AudioProblem } from "./problems";
 
 // One player for the whole app. Screens show it and steer it, and none of them owns it, so
 // narration keeps going while the reader moves between articles, the list and settings.
@@ -23,7 +24,7 @@ export type Track = {
   artist: string | null;
 };
 
-export type PlaybackFailure = "offline" | "missing" | "gone" | "error";
+export type PlaybackFailure = "offline" | "missing" | "gone" | "error" | "blocked" | "interrupted";
 
 export type Playback = {
   track: Track | null;
@@ -37,6 +38,7 @@ export type Playback = {
   duration: number;
   rate: PlaybackRate;
   failure: PlaybackFailure | null;
+  problem: AudioProblem | null;
 };
 
 type NavigatorWithAudioSession = Navigator & { audioSession?: { type: string } };
@@ -60,6 +62,7 @@ function resting(): Playback {
     duration: 0,
     rate: storedRate(),
     failure: null,
+    problem: null,
   };
 }
 
@@ -72,6 +75,7 @@ let scope: string | null = null;
 let objectUrl: string | null = null;
 // Each load gets a number, so a late answer for an earlier track is ignored.
 let loads = 0;
+let playAttempts = 0;
 // The player holds the recording at the right place, so its clock is the one to trust and save.
 let positioned = false;
 let recovered = false;
@@ -330,7 +334,7 @@ function engine(): HTMLAudioElement {
     if (!objectUrl) return;
     // Playing again after the end makes this the resumable recording again.
     rememberTrack(state.track);
-    set({ playing: true, starting: false });
+    set({ playing: true, starting: false, failure: null, problem: null });
     if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
     describePosition();
   });
@@ -385,11 +389,12 @@ function engine(): HTMLAudioElement {
 function failureOf(caught: unknown): PlaybackFailure {
   if (caught instanceof OfflineAudioUnavailable) return "offline";
   if (caught instanceof ApiError && caught.code === "audio_missing") return "missing";
-  if (caught instanceof ApiError && caught.status === 404) return "gone";
+  if (caught instanceof ApiError && caught.status === 404 && caught.code === "not_found") return "gone";
   return "error";
 }
 
 function release() {
+  playAttempts += 1;
   const element = engine();
   const url = objectUrl;
   objectUrl = null;
@@ -404,7 +409,7 @@ function load(track: Track, source: UrlKeepClient) {
   const element = engine();
   const current = ++loads;
   release();
-  set({ status: "loading", progress: null, playing: false, failure: null });
+  set({ status: "loading", progress: null, playing: false, failure: null, problem: null });
   loadVerifiedAudio(source, track.bookmarkId, track.narration, (progress) => {
     if (current === loads && (progress === 1 || progress - (state.progress ?? 0) >= 0.01))
       set({ progress });
@@ -423,7 +428,11 @@ function load(track: Track, source: UrlKeepClient) {
     },
     (caught) => {
       if (current !== loads) return;
-      set({ status: "failed", progress: null, starting: false, failure: failureOf(caught) });
+      const failure = failureOf(caught);
+      set({
+        status: "failed", progress: null, starting: false, failure,
+        problem: audioProblem("download", failure === "offline" ? "offline" : caught),
+      });
     },
   );
 }
@@ -435,7 +444,10 @@ function recover() {
   if (recovered) {
     loads += 1;
     release();
-    set({ status: "failed", progress: null, playing: false, starting: false, failure: "error" });
+    set({
+      status: "failed", progress: null, playing: false, starting: false, failure: "error",
+      problem: audioProblem("play", "decoder_failed"),
+    });
     return;
   }
   recovered = true;
@@ -520,19 +532,27 @@ export async function play() {
   requestPlaybackAudioSession();
   element.playbackRate = state.rate;
   if (state.duration > 0 && element.currentTime >= state.duration - 0.25) element.currentTime = 0;
-  set({ starting: true });
+  const attempt = ++playAttempts;
+  set({ starting: true, failure: null, problem: null });
   try {
     await element.play();
   } catch (caught) {
+    // Ignore a superseded play, including an explicit pause during startup.
+    if (attempt !== playAttempts || state.track !== track) return;
     const name = caught instanceof DOMException ? caught.name : "";
-    // AbortError: a pause or another recording came first. NotAllowedError: the browser wants a tap.
-    if (name === "AbortError") return;
-    set({ starting: false });
-    if (name !== "NotAllowedError" && state.track === track) recover();
+    if (name === "NotAllowedError" || name === "AbortError") {
+      // Keep the verified audio loaded so the next tap calls play() synchronously.
+      const blocked = name === "NotAllowedError";
+      set({
+        starting: false, playing: false, failure: blocked ? "blocked" : "interrupted",
+        problem: audioProblem("play", blocked ? "playback_blocked" : "interrupted"),
+      });
+    } else recover();
   }
 }
 
 export function pause() {
+  playAttempts += 1;
   set({ starting: false });
   if (state.status === "ready") engine().pause();
 }

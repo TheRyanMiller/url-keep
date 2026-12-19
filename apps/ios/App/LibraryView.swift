@@ -156,6 +156,25 @@ struct LibraryView: View {
             guard library.notice != nil else { return }
             do { try await Task.sleep(for: .seconds(3)); library.notice = nil } catch {}
         }
+        .overlay(alignment: .top) {
+            if let issue = library.audioNotice {
+                AudioIssueView(issue: issue) { library.audioNotice = nil }
+                    .padding(.horizontal, 16)
+                    .background(colors.raised, in: RoundedRectangle(cornerRadius: style.panelRadius))
+                    .overlay { RoundedRectangle(cornerRadius: style.panelRadius).stroke(colors.line) }
+                    .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+                    .frame(maxWidth: 520)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 54)
+                    .id(issue.id)
+                    .task {
+                        do {
+                            try await Task.sleep(for: .seconds(7))
+                            if library.audioNotice?.id == issue.id { library.audioNotice = nil }
+                        } catch {}
+                    }
+            }
+        }
     }
 
     private func remove(_ entries: [Entry]) {

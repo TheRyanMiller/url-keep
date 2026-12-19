@@ -38,6 +38,15 @@ final class Library {
     private(set) var recordings = Set<String>()
     private(set) var pendingAudio = Set<String>()
     private var preparingAudio = Set<String>()
+    private var audioIssues = [String: AudioIssue]()
+    @ObservationIgnored var visibleListenID: String? {
+        didSet {
+            if let visibleListenID, let issue = audioIssues[visibleListenID], issue.id == audioNotice?.id {
+                audioNotice = nil
+            }
+        }
+    }
+    var audioNotice: AudioIssue?
     private var audioTasks = [String: Task<URL, Error>]()
     @ObservationIgnored private var bodyTasks = [String: Task<Data, Error>]()
     @ObservationIgnored private var photoTasks = [URL: Task<Data, Error>]()
@@ -113,7 +122,10 @@ final class Library {
         fetch = photos ?? { try await Library.photoSession.bytes(for: $0) }
         policy = DownloadPolicy(rawValue: UserDefaults.standard.string(forKey: "downloads") ?? "") ?? .recent
         pictures.countLimit = 80
-        player.onPlaybackFailure = { [weak self] in self?.report(NarrationError.playback) }
+        player.onPlaybackFailure = { [weak self] entry, issue in
+            self?.reportAudio(issue, for: entry)
+        }
+        player.onPlaybackStarted = { [weak self] entry in self?.clearAudioIssue(for: entry) }
     }
 
     func activate() async {
@@ -186,6 +198,7 @@ final class Library {
             places = page.places
             xPlaces = page.xPlaces
             recordings = page.recordings
+            audioIssues = page.audioIssues
             entries = LibraryEdit.applying(page.edits, to: page.snapshot?.entries ?? [])
             rows = LibraryRows(entries)
             listVersion += 1
@@ -202,6 +215,7 @@ final class Library {
         threads = local.threads
         xPlaces = local.xPlaces
         recordings = local.recordings
+        audioIssues = local.audioIssues
         pendingAudio = local.pendingAudio
         places = local.places
         photographed = local.photographed
@@ -287,6 +301,12 @@ final class Library {
                         audioTasks[id] = nil
                     }
                     recordings.formIntersection(audio)
+                    if !audioIssues.isEmpty {
+                        audioIssues = audioIssues.filter { readable.contains($0.key) }
+                        for entry in next.entries where entry.narration != nil {
+                            clearAudioIssue(for: entry, after: [.generate, .check, .sync])
+                        }
+                    }
                     pendingAudio.formIntersection(readable)
                     let previousCount = places.count
                     places = places.filter { readable.contains($0.key) }
@@ -942,7 +962,8 @@ final class Library {
     // means the server is down. Pause the queue until a successful sync in that case.
     private func downloadFailed(_ error: Error, id: String) {
         failedDownloads.insert(id)
-        guard (error as? KeepError) == .server || error is URLError else { return }
+        let serverError = ((error as? AudioResponseError)?.status ?? 0) >= 500
+        guard (error as? KeepError) == .server || error is URLError || serverError else { return }
         serverFailures += 1
         if serverFailures >= 3 { syncProblem = "Sync unavailable" }
     }
@@ -977,6 +998,9 @@ final class Library {
             catch let error as URLError where error.networkUnavailableReason != nil { return }
             catch {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
+                if audioIssue(for: entry) == nil {
+                    reportAudio(AudioIssue(.download, error), for: entry, notify: false)
+                }
                 downloadFailed(error, id: audio.id)
             }
         }
@@ -1207,9 +1231,36 @@ final class Library {
         Task { try? await files.savePlaces(places) }
     }
 
+    // A failure follows the saved version it belongs to. Retain only safe diagnostic
+    // fields, so a failed background job is still explained on the next launch.
+    func audioIssue(for entry: Entry) -> AudioIssue? {
+        guard let id = entry.readable?.id, let issue = audioIssues[id] else { return nil }
+        // A new manifest can be saved before the previous error is cleared on disk.
+        if entry.narration != nil, [.generate, .check, .sync].contains(issue.stage) { return nil }
+        return issue
+    }
+
+    func reportAudio(_ issue: AudioIssue, for entry: Entry, notify: Bool = true) {
+        guard !closed, let id = entry.readable?.id else { return }
+        audioIssues[id] = issue
+        Task { try? await files.saveAudioIssues(audioIssues) }
+        guard notify else { return }
+        if visibleListenID != id { audioNotice = issue }
+        UIAccessibility.post(notification: .announcement, argument: "\(issue.stage.title). \(issue.reason.localizedDescription)")
+    }
+
+    func clearAudioIssue(for entry: Entry, after stages: [AudioIssue.Stage]? = nil) {
+        guard let id = entry.readable?.id, let issue = audioIssues[id],
+              stages?.contains(issue.stage) != false else { return }
+        audioIssues[id] = nil
+        if audioNotice?.id == issue.id { audioNotice = nil }
+        Task { try? await files.saveAudioIssues(audioIssues) }
+    }
+
     // Only a confirmed tap can submit text. Remember an accepted job by
     // article version so it can finish after the reader closes or the app quits.
     func prepare(_ entry: Entry, retry: Bool,
+                 checking: () -> Void = {},
                  wait: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async throws -> NarrationJob.Item {
         guard !closed, let id = entry.readable?.id else { throw KeepError.changed }
         preparingAudio.insert(id)
@@ -1221,6 +1272,7 @@ final class Library {
         while true {
             try Task.checkCancellation()
             do {
+                if action == .status { checking() }
                 let job = try await api.narration(entry, action)
                 if job.status != .pending {
                     await finishRequest(id)
@@ -1230,15 +1282,18 @@ final class Library {
                     try await files.markNarrating(id, pending: true)
                     pendingAudio.insert(id)
                 }
+                clearAudioIssue(for: entry)
                 action = .status
                 failures = 0
             } catch {
                 if action != .status { throw error }
-                switch error {
-                case KeepError.changed, KeepError.unavailable, NarrationError.resubmit:
+                let cause: Error = (error as? AudioResponseError)?.reason ?? error
+                switch cause {
+                case KeepError.changed, KeepError.unavailable, NarrationError.changed,
+                     NarrationError.replaced, NarrationError.missing, NarrationError.resubmit, NarrationError.disabled:
                     await finishRequest(id)
                     throw error
-                case KeepError.server, NarrationError.busy, is URLError:
+                case KeepError.server, NarrationError.busy, NarrationError.server, NarrationError.timeout, is URLError:
                     failures += 1
                     if failures >= 3 { throw error }
                 default: throw error
@@ -1263,11 +1318,24 @@ final class Library {
             if entry.narration == nil {
                 do {
                     let job = try await api.narration(entry, .status)
-                    if job.status == .pending { continue }
+                    if job.status == .pending {
+                        clearAudioIssue(for: entry, after: [.check])
+                        continue
+                    }
                     if job.status == .ready { again = true }
+                    if job.status == .failed {
+                        reportAudio(AudioIssue(.generate, job.failure, retry: job.retryable), for: entry)
+                    }
                 } catch KeepError.signIn { throw KeepError.signIn }
-                catch KeepError.changed, KeepError.unavailable, NarrationError.resubmit { /* No matching job remains. */ }
-                catch { return }
+                catch let error as AudioResponseError where [404, 409].contains(error.status) {
+                    reportAudio(AudioIssue(.check, error), for: entry)
+                }
+                catch {
+                    if !Task.isCancelled, audioIssue(for: entry) == nil {
+                        reportAudio(AudioIssue(.check, error), for: entry, notify: false)
+                    }
+                    return
+                }
             }
             await finishRequest(id)
         }
@@ -1289,6 +1357,7 @@ final class Library {
             try Task.checkCancellation()
             guard !closed, entries.contains(where: { $0.narration?.id == audio.id }) else { throw CancellationError() }
             recordings.insert(audio.id)
+            clearAudioIssue(for: entry, after: [.download])
             failedDownloads.remove(audio.id)
             return file
         }
@@ -1302,7 +1371,7 @@ final class Library {
         let file = try await recording(entry)
         let time = await files.time(audio.id)
         try Task.checkCancellation()
-        guard !closed, recordings.contains(audio.id) else { return }
+        guard !closed, recordings.contains(audio.id) else { throw KeepError.changed }
         try player.start(file, entry: entry, from: time, files: files)
         showCover(entry)
     }
@@ -1359,6 +1428,8 @@ final class Library {
             requested.removeAll()
             recordings.removeAll()
             pendingAudio.removeAll()
+            audioIssues.removeAll()
+            audioNotice = nil
             photographed.removeAll()
             policy = .opened
         } catch { report(error) }

@@ -1,5 +1,6 @@
 import type { UrlKeepClient } from "@url-keep/api-client";
 import type { ReadyNarrationSummary } from "@url-keep/shared";
+import { InvalidAudio } from "./problems";
 import {
   getOfflineDb,
   getPrivateStorageGeneration,
@@ -40,7 +41,7 @@ async function responseBytes(
     if (done) break;
     if (loaded + value.byteLength > size) {
       await reader.cancel().catch(() => undefined);
-      throw new Error("invalid audio response");
+      throw new InvalidAudio();
     }
     bytes.set(value, loaded);
     loaded += value.byteLength;
@@ -61,11 +62,11 @@ async function verifiedAudioBytes(
     declaredSize !== narration.byte_size ||
     response.headers.get("x-content-sha256") !== narration.sha256
   )
-    throw new Error("invalid audio response");
+    throw new InvalidAudio();
 
   const bytes = await responseBytes(response, narration.byte_size, onProgress);
   if (bytes.byteLength !== narration.byte_size || (await sha256Hex(bytes)) !== narration.sha256) {
-    throw new Error("invalid audio response");
+    throw new InvalidAudio();
   }
   return bytes;
 }

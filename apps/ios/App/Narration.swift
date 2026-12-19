@@ -2,95 +2,52 @@ import AVFoundation
 import MediaPlayer
 import Observation
 
-// Only show known failures. Service responses can include private details.
-enum NarrationError: String, LocalizedError {
-    case textTooLarge = "text_too_large", fileTooLarge = "file_too_large", empty = "empty_text"
-    case incomplete = "narration_unavailable", busy = "narration_service_unavailable"
-    case resubmit = "submission_required", missing = "audio_missing", changed = "source_mismatch"
-    case failed = "generation_failed", playback
-
-    var errorDescription: String? {
-        switch self {
-        case .textTooLarge, .fileTooLarge: "This article is too long for the narration service."
-        case .empty: "This article has no text to narrate."
-        case .incomplete: "Save the full article before generating audio."
-        case .busy: "The narration service is busy. Try again later."
-        case .resubmit: "The audio request expired. Tap Listen to try again."
-        case .missing: "This recording needs to be generated again."
-        case .changed: "The article changed before audio finished. Refresh your library."
-        case .failed: "Couldn’t generate this recording."
-        case .playback: "Couldn’t play this recording. Check your audio output and try again."
-        }
-    }
-}
-
-struct NarrationJob: Decodable {
-    struct Item: Decodable {
-        enum Status: String, Decodable { case pending, ready, failed }
-        let status: Status
-        let retryable: Bool
-        let error_code: String?
-        var failure: NarrationError { error_code.flatMap(NarrationError.init(rawValue:)) ?? .failed }
-    }
-    let item: Item
-}
-
-extension LibraryAPI {
-    enum NarrationRequest { case generate, retry, status }
-
-    func narration(_ entry: Entry, _ action: NarrationRequest) async throws -> NarrationJob.Item {
-        let path = "bookmarks/\(entry.id)/narration"
-        let method = switch action {
-        case .generate: "PUT"
-        case .retry: "POST"
-        case .status: "GET"
-        }
-        do {
-            let data = try await client.request(action == .retry ? path + "/retry" : path,
-                                                method: method, token: session.token,
-                                                serverError: { NarrationError(rawValue: $0) })
-            return try JSONDecoder().decode(NarrationJob.self, from: data).item
-        } catch KeepError.invalidRequest, is DecodingError { throw NarrationError.failed }
+extension AudioIssue {
+    @MainActor var details: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        return ["URL Keep \(version) · iOS \(UIDevice.current.systemVersion)", date.ISO8601Format(),
+                stage.title, reason.localizedDescription, code].joined(separator: "\n")
     }
 }
 
 @MainActor @Observable
 final class ListenRequest {
     var requested = false
-    var retry = false
-    var message: String?
 
     func run(_ entry: Entry, in library: Library) async {
         guard requested else { return }
         defer { if !Task.isCancelled { requested = false } }
-        message = nil
+        var stage = AudioIssue.Stage.generate
+        let retry = library.audioIssue(for: entry)?.retry == true
         do {
-            if entry.narration == nil {
-                let job = try await library.prepare(entry, retry: retry)
+            if entry.narration == nil || retry {
+                let job = try await library.prepare(entry, retry: retry, checking: { stage = .check })
                 try Task.checkCancellation()
-                retry = job.retryable
-                if job.status == .failed { message = job.failure.localizedDescription; return }
+                if job.status == .failed {
+                    library.reportAudio(AudioIssue(.generate, job.failure, retry: job.retryable), for: entry)
+                    return
+                }
+                stage = .sync
                 await library.refresh()
             }
             try Task.checkCancellation()
             guard requested else { return }
             guard let latest = library.entries.first(where: { $0.id == entry.id }),
                   latest.readable?.id == entry.readable?.id else { throw KeepError.changed }
-            guard latest.narration != nil else {
-                message = "Audio is ready. Refresh your library to download it."
-                return
-            }
+            guard latest.narration != nil else { throw NarrationError.refresh }
+            stage = .download
             try await library.listen(latest)
-        } catch is CancellationError { return }
-        catch KeepError.signIn { library.report(KeepError.signIn) }
-        catch is URLError {
-            if !Task.isCancelled {
-                message = entry.readable.map { library.pendingAudio.contains($0.id) } == true
-                    ? "Couldn’t check the recording. Reconnect and tap Check audio."
-                    : "Check your connection and try listening again."
+        } catch KeepError.signIn { library.report(KeepError.signIn) }
+        catch {
+            // A shared download can be cancelled by sync even though the reader
+            // is still waiting. Only an actual dismissal should be silent.
+            guard requested, !Task.isCancelled else { return }
+            let issue = error as? AudioIssue ?? AudioIssue(stage, error)
+            if issue.stage == .download, issue.reason == .missing {
+                await library.refresh()
+                guard requested, !Task.isCancelled else { return }
             }
-        } catch {
-            if !Task.isCancelled { message = error.localizedDescription }
+            library.reportAudio(issue, for: entry)
         }
     }
 }
@@ -101,17 +58,18 @@ private let plain = mark.map(Narration.item)
 
 // AVAudioPlayer tells an NSObject when a recording ends.
 private final class Ending: NSObject, AVAudioPlayerDelegate {
-    private let done: @MainActor (Bool) -> Void
+    private let done: @MainActor (Bool, Int?) -> Void
 
-    init(_ done: @escaping @MainActor (Bool) -> Void) { self.done = done }
+    init(_ done: @escaping @MainActor (Bool, Int?) -> Void) { self.done = done }
 
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         let done = done
-        Task { @MainActor in done(flag) }
+        Task { @MainActor in done(flag, nil) }
     }
 
     func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
-        audioPlayerDidFinishPlaying(player, successfully: false)
+        let done = done, code = (error as NSError?)?.code
+        Task { @MainActor in done(false, code) }
     }
 }
 
@@ -126,7 +84,9 @@ final class Narration {
     }
 
     private let makePlayer: (URL) throws -> AVAudioPlayer
-    var onPlaybackFailure: (() -> Void)?
+    var onPlaybackFailure: ((Entry, AudioIssue) -> Void)?
+    var onPlaybackStarted: ((Entry) -> Void)?
+    private var startError: AudioIssue?
     private var audio: AVAudioPlayer?
     private var ending: Ending?
     private var source: URL?
@@ -167,7 +127,9 @@ final class Narration {
     // Paused, the recording waits in the player without taking the phone's sound or its lock screen.
     func start(_ url: URL, entry: Entry, from position: Double, files: LibraryFiles, paused: Bool = false) throws {
         guard let id = entry.narration?.id else { throw KeepError.changed }
-        guard let player = try? makePlayer(url) else { throw NarrationError.playback }
+        let player: AVAudioPlayer
+        do { player = try makePlayer(url) }
+        catch { throw AudioIssue(.play, NarrationError.decode, systemCode: (error as NSError).code) }
         stop()
         self.files = files
         self.entry = entry
@@ -176,7 +138,7 @@ final class Narration {
         recordingID = id
         attach(player, at: position)
         if paused { return }
-        guard play() else { stop(); throw NarrationError.playback }
+        guard play() else { stop(); throw startError ?? AudioIssue(.play, NarrationError.playback) }
     }
 
     private func attach(_ player: AVAudioPlayer, at position: Double) {
@@ -184,12 +146,13 @@ final class Narration {
         player.rate = rate
         player.currentTime = position < player.duration ? position : 0
         starts += 1
-        let ending = Ending { [weak self, starts] success in
+        let ending = Ending { [weak self, starts] success, code in
             guard let self, self.starts == starts, self.audio != nil else { return }
             if success { self.finish() }
             else {
+                let failed = self.entry
                 self.reopen()
-                self.onPlaybackFailure?()
+                if let failed { self.onPlaybackFailure?(failed, AudioIssue(.play, NarrationError.decode, systemCode: code)) }
             }
         }
         player.delegate = ending
@@ -199,20 +162,30 @@ final class Narration {
     }
 
     private func retryStart() -> Bool {
-        guard let source, let next = try? makePlayer(source) else { return false }
+        guard let source else { return false }
+        let next: AVAudioPlayer
+        do { next = try makePlayer(source) }
+        catch {
+            startError = AudioIssue(.play, NarrationError.decode, systemCode: (error as NSError).code)
+            return false
+        }
         audio?.stop()
         attach(next, at: elapsed)
         return play(canRetry: false)
     }
 
     private func play(canRetry: Bool = true) -> Bool {
+        startError = nil
         guard let audio else { return false }
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playback, mode: .spokenAudio)
             try session.setActive(true)
             active = true
-        } catch { return false }
+        } catch {
+            startError = AudioIssue(.play, NarrationError.output, systemCode: (error as NSError).code)
+            return false
+        }
         if silenced != nil { audio.currentTime = elapsed }
         if audio.currentTime >= audio.duration - 0.1 { audio.currentTime = 0 }
         audio.rate = rate
@@ -226,6 +199,7 @@ final class Narration {
         interrupted = false
         silenced = nil
         Self.remembered = recordingID
+        if let entry { onPlaybackStarted?(entry) }
         update()
         clock?.cancel()
         clock = Task { [weak self] in
@@ -238,14 +212,15 @@ final class Narration {
                     // A stale player can accept Play and stop before the first tick.
                     // Give interruptions, unplugging and the finish delegate time to
                     // cancel this clock. Retry once, only on the same output.
-                    if ticks == 0, elapsed + Double(rate) < audio.duration {
+                    if elapsed + Double(rate) < audio.duration {
                         do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
                         guard !Task.isCancelled, playing, self.audio === audio else { return }
                         if audio.isPlaying { silenced = nil; continue }
-                        if !outputs.isEmpty, session.currentRoute.outputs.map(\.uid) == outputs {
-                            if canRetry && retryStart() { return }
+                        if session.currentRoute.outputs.map(\.uid) == outputs {
+                            if !outputs.isEmpty && ticks == 0 && canRetry && retryStart() { return }
                             release()
-                            onPlaybackFailure?()
+                            let reason = outputs.isEmpty ? NarrationError.output : .stalled
+                            if let entry { onPlaybackFailure?(entry, startError ?? AudioIssue(.play, reason)) }
                         }
                     }
                     playing = false
@@ -268,7 +243,7 @@ final class Narration {
     private func resume() {
         if !play() {
             release()
-            onPlaybackFailure?()
+            if let entry { onPlaybackFailure?(entry, startError ?? AudioIssue(.play, NarrationError.playback)) }
         }
     }
 

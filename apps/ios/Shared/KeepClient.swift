@@ -303,7 +303,7 @@ struct KeepClient {
                  query: [URLQueryItem] = [],
                  json: [String: String]? = nil, jsonData: Data? = nil, html: String? = nil,
                  base: String? = nil, approval: String? = nil, updated: String? = nil,
-                 allowMissing: Bool = false, serverError: ((String) -> Error?)? = nil) async throws -> Data {
+                 allowMissing: Bool = false, serverError: ((Int, String?) -> Error?)? = nil) async throws -> Data {
         try Task.checkCancellation()
         var url = origin.appending(path: "api").appending(path: path)
         if !query.isEmpty {
@@ -338,17 +338,18 @@ struct KeepClient {
         catch KeepError.signIn { throw KeepError.signIn }
         catch KeepError.limited { throw KeepError.limited }
         catch {
-            if allowMissing || serverError != nil, let code = Self.failureCode(data) {
+            if allowMissing || serverError != nil {
+                let code = Self.failureCode(data)
                 // Only the API can confirm a bookmark is gone. A proxy can also return a plain 404.
                 if allowMissing, case KeepError.unavailable = error, code == "not_found" { return Data() }
-                if let mapped = serverError?(code) { throw mapped }
+                if let http = response as? HTTPURLResponse, let mapped = serverError?(http.statusCode, code) { throw mapped }
             }
             throw error
         }
         return data
     }
 
-    private static func failureCode(_ data: Data) -> String? {
+    static func failureCode(_ data: Data) -> String? {
         struct Failure: Decodable {
             struct Detail: Decodable { let code: String }
             let error: Detail

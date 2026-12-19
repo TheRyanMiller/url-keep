@@ -26,6 +26,10 @@ In articles with multiple headings, open **Contents** in the toolbar to jump to 
 
 When narration is available, choose **Listen** to play a recording. Use the curved arrows to skip ten seconds, drag the slider to a passage, or select **1×** to change speed. Go back to the library to keep listening. Tap the title in the mini player to return to the article.
 
+On iPhone, if there’s no recording yet, **Listen** asks before sending the article to your server’s narration provider. Long articles can take several minutes. Once the server accepts the request, you can leave the article. URL Keep checks for the recording when it syncs.
+
+If audio fails, look under **Listen** or in the player for the cause. On iPhone, a brief notice also appears if you’ve scrolled past the controls. The error stays with the article until you dismiss it or the problem clears. Choose **Copy details** to share the failed step, time and error code. The copied text omits the article’s title, text and URL.
+
 ## Offline reading
 
 The iPhone app and web reader keep the latest 20 articles and X reads by default, plus copies you open. Use the **Downloaded** filter (cloud with a checkmark) to see what you can read. To bring an older item with you, choose **Download** from its menu. If you open an undownloaded article offline, the app queues it for your next connection. When a new edition is arriving, you can keep reading the previous download.

@@ -183,7 +183,6 @@ struct ReaderView<Actions: View>: View {
         .task(id: attempt) { await read() }
         // The header is lazy. Scrolling it offscreen must not cancel Generate and play.
         .task(id: listening.requested) { await listening.run(entry, in: library) }
-        .onChange(of: entry.narration?.id) { listening.message = nil; listening.retry = false }
         .onChange(of: library.player.playing) {
             if library.player.playing, library.player.entry?.id != entry.id { listening.requested = false }
         }
@@ -752,6 +751,57 @@ private extension Substring {
     }
 }
 
+// The reader keeps the explanation by Listen. When the button is offscreen,
+// show the same message briefly without moving the reader's place.
+struct AudioIssueView: View {
+    let issue: AudioIssue
+    let dismiss: () -> Void
+    @Environment(\.pageColors) private var colors
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
+                Text(issue.stage.title).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button(action: dismiss) {
+                    Image(systemName: "xmark").font(.subheadline.weight(.medium))
+                        .frame(width: 44, height: 44, alignment: .trailing).contentShape(Rectangle())
+                }.accessibilityLabel("Dismiss audio error").tint(colors.muted)
+            }.font(Keep.control)
+            Text(issue.reason.localizedDescription).font(Keep.meta)
+                .fixedSize(horizontal: false, vertical: true)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { code.fixedSize(); Spacer(minLength: 0); copyButton.fixedSize() }
+                VStack(alignment: .leading, spacing: 0) { code.padding(.top, 8); copyButton }
+            }
+        }
+        .foregroundStyle(colors.ink)
+        .textSelection(.disabled)
+    }
+
+    private var code: some View {
+        Text(issue.code).font(.system(.caption, design: .monospaced)).foregroundStyle(colors.muted)
+            .textSelection(.enabled)
+    }
+
+    private var copyButton: some View {
+        TapButton {
+            UIPasteboard.general.string = issue.details
+            copied = true
+        } label: {
+            Label(copied ? "Copied" : "Copy details", systemImage: copied ? "checkmark" : "doc.on.doc")
+                .font(Keep.meta).frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .tint(colors.accent)
+        .task(id: copied) {
+            guard copied else { return }
+            do { try await Task.sleep(for: .seconds(2)); copied = false } catch {}
+        }
+    }
+}
+
 // The way to hear an article, on a strip of its own between two lines.
 private struct ListenStrip: View {
     let library: Library
@@ -759,6 +809,9 @@ private struct ListenStrip: View {
     let request: ListenRequest
     @Environment(\.pageColors) private var colors
     @State private var confirm = false
+
+    private var issue: AudioIssue? { library.audioIssue(for: entry) }
+    private var retry: Bool { issue?.retry == true }
 
     private var downloaded: Bool {
         entry.narration.map { library.recordings.contains($0.id) } ?? false
@@ -777,12 +830,12 @@ private struct ListenStrip: View {
         if current { return library.player.playing ? "Pause" : "Resume" }
         if waiting { return entry.narration == nil ? "Preparing audio…" : downloaded ? "Starting…" : "Downloading audio…" }
         if pending { return "Check audio" }
-        return request.retry ? "Retry narration" : "Listen"
+        return retry ? "Retry narration" : "Listen"
     }
 
     private var hint: String {
         if downloaded { return "Plays offline" }
-        if pending || entry.narration != nil { return "Downloads and plays audio when ready" }
+        if pending || (entry.narration != nil && !retry) { return "Downloads and plays audio when ready" }
         return "Asks before generating audio"
     }
 
@@ -790,7 +843,7 @@ private struct ListenStrip: View {
         HStack(spacing: 11) {
             ZStack {
                 if waiting { ProgressView().controlSize(.small).tint(colors.onAccent) }
-                else if !current && (pending || request.retry) {
+                else if !current && (pending || retry) {
                     Image(systemName: pending ? "clock" : "arrow.clockwise").font(.system(size: 13, weight: .bold))
                 } else {
                     PlaySymbol(playing: current && library.player.playing, size: 16)
@@ -816,9 +869,10 @@ private struct ListenStrip: View {
                     TapButton(weight: .medium) {
                         if current { player.toggle() }
                         else if library.offline && !downloaded {
-                            request.message = entry.narration == nil ? "Connect to prepare audio." : "Connect to download this recording."
+                            let stage: AudioIssue.Stage = pending ? .check : entry.narration == nil ? .generate : .download
+                            library.reportAudio(AudioIssue(stage, NarrationError.offline, retry: retry), for: entry)
                         }
-                        else if entry.narration == nil && !pending { confirm = true }
+                        else if (entry.narration == nil || retry) && !pending { confirm = true }
                         else { request.requested = true }
                     } label: { listenLabel }
                     .buttonStyle(.plain)
@@ -843,15 +897,26 @@ private struct ListenStrip: View {
                 }
             }
             Hairline()
-            if let message = request.message {
-                Text(message).font(Keep.meta).foregroundStyle(colors.muted).padding(.top, 10)
+            if let issue, !waiting {
+                AudioIssueView(issue: issue) { library.clearAudioIssue(for: entry) }
+                    .id(issue.id)
+                Hairline()
             } else if pending {
                 Text(waiting ? "Audio will start here when it’s ready. If you leave, it will download for later."
                              : "Your recording will download when it’s ready.")
                     .font(Keep.meta).foregroundStyle(colors.muted).padding(.top, 10)
             }
         }
-        .onChange(of: downloaded) { if downloaded { request.message = nil } }
+        .onGeometryChange(for: Bool.self) { proxy in
+            guard let viewport = proxy.bounds(of: .scrollView) else { return false }
+            return viewport.contains(CGPoint(x: proxy.size.width / 2, y: proxy.size.height / 2))
+        } action: { visible in
+            if visible { library.visibleListenID = entry.readable?.id }
+            else if library.visibleListenID == entry.readable?.id { library.visibleListenID = nil }
+        }
+        .onDisappear {
+            if library.visibleListenID == entry.readable?.id { library.visibleListenID = nil }
+        }
         .confirmationDialog("Generate audio?", isPresented: $confirm, titleVisibility: .visible) {
             Button("Generate and play") { request.requested = true }
         } message: { Text("Your server will send this article to its narration provider. The recording will be saved on this iPhone.") }

@@ -109,6 +109,7 @@ actor LibraryFiles {
         let xPlaces: [String: String]
         let recordings: Set<String>
         let pendingAudio: Set<String>
+        let audioIssues: [String: AudioIssue]
         let places: [String: ReadingPlace]
         // Articles whose photos have all been fetched or tried.
         let photographed: Set<String>
@@ -141,6 +142,7 @@ actor LibraryFiles {
         editsUnreadable = pending == nil && manager.fileExists(atPath: editFile.path)
         edits = pending ?? []
         let places = read([String: ReadingPlace].self, "places") ?? [:]
+        let audioIssues = read([String: AudioIssue].self, "audio-issues") ?? [:]
         let files = try contents()
         let xPlaces = read([String: String].self, "x-places") ?? [:]
         func local(_ snapshot: LibrarySnapshot?) -> Local {
@@ -148,6 +150,7 @@ actor LibraryFiles {
                   articles: (files["html"] ?? []).intersection(allowed),
                   threads: (files["xread"] ?? []).intersection(threadExpiry.keys), xPlaces: xPlaces,
                   recordings: (files["mp3"] ?? []).intersection(allowed), pendingAudio: files["narrating"] ?? [],
+                  audioIssues: audioIssues.filter { allowed.contains($0.key) },
                   places: places, photographed: files["pictured"] ?? [])
         }
         guard let data else { return local(nil) }
@@ -285,6 +288,13 @@ actor LibraryFiles {
         try write(JSONEncoder().encode(places), "places")
     }
 
+    func saveAudioIssues(_ issues: [String: AudioIssue]) throws {
+        guard !closed else { throw CancellationError() }
+        if issues.isEmpty {
+            try? manager.removeItem(at: directory.appending(path: "audio-issues"))
+        } else { try write(JSONEncoder().encode(issues), "audio-issues") }
+    }
+
     func saveXPlaces(_ places: [String: String]) throws {
         try write(JSONEncoder().encode(places), "x-places")
     }
@@ -420,7 +430,19 @@ actor LibraryFiles {
         request.setValue("Bearer \(api.session.token)", forHTTPHeaderField: "Authorization")
         let (temp, response) = try await fetchAudio(request)
         defer { try? manager.removeItem(at: temp) }
-        try KeepClient.validate(response, authenticated: true)
+        do { try KeepClient.validate(response, authenticated: true) }
+        catch KeepError.signIn { throw KeepError.signIn }
+        catch KeepError.limited { throw KeepError.limited }
+        catch {
+            guard let http = response as? HTTPURLResponse else { throw error }
+            // Never load a large audio response just to read an error code.
+            var code: String?
+            if let file = try? FileHandle(forReadingFrom: temp) {
+                defer { try? file.close() }
+                if let data = try? file.read(upToCount: 8192) { code = KeepClient.failureCode(data) }
+            }
+            throw AudioResponseError(http.statusCode, code)
+        }
         try Task.checkCancellation()
         guard !closed, started == generation, allowed.contains(id) else { throw CancellationError() }
         try Self.verify(temp, recording)
@@ -445,6 +467,7 @@ actor LibraryFiles {
     func clearDownloads() throws {
         guard !closed else { return }
         stopThreads()
+        try saveAudioIssues([:])
         allowed.subtract(previousArticles.values)
         previousArticles.removeAll()
         for file in try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)

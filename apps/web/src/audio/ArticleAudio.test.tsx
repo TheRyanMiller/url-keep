@@ -218,7 +218,7 @@ describe("ArticleAudio", () => {
   });
 
   it.each([
-    ["text_too_large", "This article is too long for the narration service."],
+    ["text_too_large", "This article exceeds the server’s text limit."],
     ["empty_text", "This article has no text to narrate."],
     ["unknown", "Audio could not be prepared."],
   ])("explains a rejected audio request (%s) without displaying server details", async (code, message) => {
@@ -228,8 +228,42 @@ describe("ArticleAudio", () => {
     }), null);
     fireEvent.click(await screen.findByRole("button", { name: "Generate article audio" }));
     expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.getByText("HTTP 422 · " + (code === "unknown" ? "generation_failed" : code))).toBeInTheDocument();
     expect(screen.queryByText("Private server details")).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry generating article audio" })).toBeNull();
+  });
+
+  it("copies safe, timestamped details for failed checks without exposing the server's response", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      renderAudio(makeClient({
+        getNarration: vi.fn().mockRejectedValue(new ApiError(503, "secret-server-code", "Private detail")),
+      }), null);
+      fireEvent.click(await screen.findByRole("button", { name: "Copy details" }));
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const details = writeText.mock.calls[0][0];
+      expect(details).toContain("Couldn’t check audio");
+      expect(details).toMatch(/T\d\d:\d\d:\d\d\.\d{3}Z/);
+      expect(details).toContain("HTTP 503 · check_failed");
+      expect(details).not.toMatch(/secret|Private|Example Article|bookmark-1/);
+    } finally {
+      if (original) Object.defineProperty(navigator, "clipboard", original);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  it("keeps a blocked start visible until the reader can play the loaded recording", async () => {
+    vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValueOnce(new DOMException("Cannot play", "NotAllowedError"));
+    renderAudio(makeClient(), summary);
+    fireEvent.click(screen.getByRole("button", { name: "Listen to article audio" }));
+    expect(await screen.findByText("playback_blocked")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Play article audio" }));
+    await settle();
+    expect(screen.queryByText("playback_blocked")).toBeNull();
+    expect(getPlayback().playing).toBe(true);
+    expect(audioStorage.loadVerifiedAudio).toHaveBeenCalledTimes(1);
   });
 
   it("explains a recording size failure alongside its explicit retry", async () => {
@@ -240,7 +274,7 @@ describe("ArticleAudio", () => {
       }),
       retryNarration,
     }), null);
-    expect(await screen.findByText("This article is too long for the narration service.")).toBeInTheDocument();
+    expect(await screen.findByText("The article or recording exceeds the narration service’s size limit.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Retry generating article audio" }));
     expect(await screen.findByRole("button", { name: "Listen to article audio" })).toBeInTheDocument();
     expect(retryNarration).toHaveBeenCalledTimes(1);
@@ -299,6 +333,7 @@ describe("ArticleAudio", () => {
         .toBeInTheDocument();
     });
     expect(screen.queryByRole("button", { name: "Retry article audio" })).not.toBeInTheDocument();
+    expect(screen.getByText("HTTP 409 · audio_missing")).toBeInTheDocument();
     expect(getPlayback().track).toBeNull();
     first.unmount();
 
@@ -325,7 +360,27 @@ describe("ArticleAudio", () => {
     expect(audioStorage.loadVerifiedAudio).not.toHaveBeenCalled();
   });
 
-  it("refreshes narration status once for a stale ready 404", async () => {
+  it("distinguishes disabled narration from a missing recording", async () => {
+    const getNarration = vi.fn().mockRejectedValue(new ApiError(404, "disabled", "private"));
+    renderAudio(makeClient({ getNarration }), null);
+    expect(await screen.findByText("HTTP 404 · disabled")).toBeInTheDocument();
+    expect(screen.queryByText("private")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Generate article audio" })).not.toBeInTheDocument();
+  });
+
+  it("keeps a missing download visible when a status refresh also returns 404", async () => {
+    const absent = new ApiError(404, "not_found", "private");
+    audioStorage.loadVerifiedAudio.mockRejectedValueOnce(absent);
+    const getNarration = vi.fn().mockRejectedValue(absent);
+    renderAudio(makeClient({ getNarration }), summary);
+    fireEvent.click(screen.getByRole("button", { name: "Listen to article audio" }));
+    expect(await screen.findByRole("button", { name: "Retry generating article audio" })).toBeInTheDocument();
+    expect(screen.getByText("HTTP 404 · not_found")).toBeInTheDocument();
+    expect(screen.queryByText("private")).not.toBeInTheDocument();
+    expect(getNarration).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes narration status once for a stale ready 404 and explains the failed tap", async () => {
     audioStorage.loadVerifiedAudio.mockRejectedValueOnce(
       new ApiError(404, "not_found", "Narration audio not found"),
     );
@@ -335,7 +390,10 @@ describe("ArticleAudio", () => {
 
     await waitFor(() => expect(getNarration).toHaveBeenCalledTimes(1));
     expect(await screen.findByRole("button", { name: "Listen to article audio" })).toBeInTheDocument();
+    expect(screen.getByText("HTTP 404 · not_found")).toBeInTheDocument();
     expect(getNarration).toHaveBeenCalledTimes(1);
     expect(getPlayback().track).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Listen to article audio" }));
+    await waitFor(() => expect(screen.queryByText("HTTP 404 · not_found")).not.toBeInTheDocument());
   });
 });
