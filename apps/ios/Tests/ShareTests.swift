@@ -106,11 +106,13 @@ final class WebKitTests: ShareTestCase {
             "/paper.pdf": (200, ["Content-Type": "application/pdf"], "%PDF-1.4\n" + String(repeating: "% filler\n", count: 300)),
         ])
         let capture = PageCapture(sites: .nonPersistent())
+        // Start WebKit on the blank page before timing the publisher navigation.
+        // A cold simulator can take minutes to launch the web content process.
+        _ = try await capture.web.evaluateJavaScript("document.readyState")
         // A site may drop its campaign tags while the article loads. Keep the original address.
         let original = site.url("/story?ref=mail")
         capture.open(original)
-        // The first navigation on a cold CI simulator can spend over a minute starting WebKit.
-        let loaded = await capture.page(at: original, within: 120)
+        let loaded = await capture.page(at: original, within: 40)
         let page = try XCTUnwrap(loaded)
         XCTAssertEqual(page.url, original)
         XCTAssertTrue(page.html?.contains("Text the page fetched after it arrived.") == true)
