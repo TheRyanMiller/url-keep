@@ -787,6 +787,19 @@ final class LibraryTests: XCTestCase {
 
     @MainActor
     func testPlaybackRecoversOneFalseStartWithoutRestartingAfterPauseOrUnplugging() async throws {
+        // Keep the decoder at the requested position until the test stops it.
+        // On a cold simulator, installing lock-screen controls can outlast this short MP3.
+        final class ControlledPlayer: AVAudioPlayer, @unchecked Sendable {
+            private var running = false
+            override var isPlaying: Bool { running }
+            override func play() -> Bool {
+                running = true
+                return true
+            }
+            override func pause() { running = false }
+            override func stop() { running = false }
+        }
+
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let previous = Narration.remembered
@@ -795,17 +808,23 @@ final class LibraryTests: XCTestCase {
         _ = try await files.open()
         let url = root.appending(path: "test.mp3")
         try mp3.write(to: url)
-        var opened = [AVAudioPlayer]()
+        let restarted = expectation(description: "Reopened the recording after the first stall")
+        let reported = expectation(description: "Reported the second stall")
+        var opened = [ControlledPlayer]()
         let player = Narration { url in
-            let audio = try AVAudioPlayer(contentsOf: url)
+            let audio = try ControlledPlayer(contentsOf: url)
             opened.append(audio)
             return audio
         }
         defer { player.stop() }
         var failures = 0
+        player.onPlaybackStarted = { _ in
+            if opened.count == 2 { restarted.fulfill() }
+        }
         player.onPlaybackFailure = { _, issue in
             XCTAssertEqual(issue.reason, .stalled)
             failures += 1
+            reported.fulfill()
         }
         let rate = player.rate
         defer { player.rate = rate }
@@ -814,14 +833,16 @@ final class LibraryTests: XCTestCase {
         // The decoder stops before its first tick with no delegate or session event.
         opened[0].pause()
         opened[0].currentTime = 0
-        for _ in 0..<100 where opened.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        await fulfillment(of: [restarted], timeout: 15)
+        player.onPlaybackStarted = nil
         XCTAssertEqual(opened.count, 2)
         XCTAssertTrue(player.playing)
-        XCTAssertGreaterThanOrEqual(player.elapsed, 0.49)
+        XCTAssertEqual(player.elapsed, 0.5, accuracy: 0.01)
         XCTAssertEqual(failures, 0)
         let second = try XCTUnwrap(opened.last)
+        XCTAssertTrue(second.isPlaying)
         second.pause()
-        for _ in 0..<100 where player.playing { try await Task.sleep(for: .milliseconds(20)) }
+        await fulfillment(of: [reported], timeout: 15)
         XCTAssertFalse(player.playing)
         XCTAssertEqual(opened.count, 2)
         XCTAssertEqual(failures, 1)

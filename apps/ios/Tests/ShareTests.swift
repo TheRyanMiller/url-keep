@@ -105,12 +105,12 @@ final class WebKitTests: ShareTestCase {
             "/wall": (403, html, "<html><head><title>Check</title></head><body><p>Are you a person?</p></body></html>"),
             "/paper.pdf": (200, ["Content-Type": "application/pdf"], "%PDF-1.4\n" + String(repeating: "% filler\n", count: 300)),
         ])
-        // The simulator takes seconds to start its first web view, so these wait longer than the app does.
         let capture = PageCapture(sites: .nonPersistent())
         // A site may drop its campaign tags while the article loads. Keep the original address.
         let original = site.url("/story?ref=mail")
         capture.open(original)
-        let loaded = await capture.page(at: original, within: 40)
+        // The first navigation on a cold CI simulator can spend over a minute starting WebKit.
+        let loaded = await capture.page(at: original, within: 120)
         let page = try XCTUnwrap(loaded)
         XCTAssertEqual(page.url, original)
         XCTAssertTrue(page.html?.contains("Text the page fetched after it arrived.") == true)
