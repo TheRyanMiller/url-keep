@@ -113,6 +113,7 @@ final class Library {
         fetch = photos ?? { try await Library.photoSession.bytes(for: $0) }
         policy = DownloadPolicy(rawValue: UserDefaults.standard.string(forKey: "downloads") ?? "") ?? .recent
         pictures.countLimit = 80
+        player.onPlaybackFailure = { [weak self] in self?.report(NarrationError.playback) }
     }
 
     func activate() async {
@@ -1208,23 +1209,45 @@ final class Library {
 
     // Only a confirmed tap can submit text. Remember an accepted job by
     // article version so it can finish after the reader closes or the app quits.
-    func prepare(_ entry: Entry, retry: Bool) async throws -> NarrationJob.Item {
+    func prepare(_ entry: Entry, retry: Bool,
+                 wait: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async throws -> NarrationJob.Item {
         guard !closed, let id = entry.readable?.id else { throw KeepError.changed }
         preparingAudio.insert(id)
         defer { preparingAudio.remove(id) }
-        let action: LibraryAPI.NarrationRequest = pendingAudio.contains(id) ? .status : retry ? .retry : .generate
-        var job = try await api.narration(entry, action)
-        if job.status == "pending", !pendingAudio.contains(id) {
-            try await files.markNarrating(id, pending: true)
-            pendingAudio.insert(id)
+        var action: LibraryAPI.NarrationRequest = pendingAudio.contains(id) ? .status : retry ? .retry : .generate
+        var delay = 3, failures = 0
+        // A long recording can take many minutes. Only poll an accepted job. Leaving
+        // the reader cancels this wait and hands off to the normal sync checks.
+        while true {
+            try Task.checkCancellation()
+            do {
+                let job = try await api.narration(entry, action)
+                if job.status != .pending {
+                    await finishRequest(id)
+                    return job
+                }
+                if !pendingAudio.contains(id) {
+                    try await files.markNarrating(id, pending: true)
+                    pendingAudio.insert(id)
+                }
+                action = .status
+                failures = 0
+            } catch {
+                if action != .status { throw error }
+                switch error {
+                case KeepError.changed, KeepError.unavailable, NarrationError.resubmit:
+                    await finishRequest(id)
+                    throw error
+                case KeepError.server, NarrationError.busy, is URLError:
+                    failures += 1
+                    if failures >= 3 { throw error }
+                default: throw error
+                }
+            }
+            try await wait(.seconds(delay))
+            guard !closed, pendingAudio.contains(id) else { throw CancellationError() }
+            delay = min(15, delay + 3)
         }
-        for _ in 0..<60 {
-            if job.status != "pending" { break }
-            try await Task.sleep(for: .seconds(3))
-            job = try await api.narration(entry, .status)
-        }
-        if job.status != "pending" { await finishRequest(id) }
-        return job
     }
 
     private func finishRequest(_ id: String) async {
@@ -1240,10 +1263,10 @@ final class Library {
             if entry.narration == nil {
                 do {
                     let job = try await api.narration(entry, .status)
-                    if job.status == "pending" { continue }
-                    if job.status == "ready" { again = true }
+                    if job.status == .pending { continue }
+                    if job.status == .ready { again = true }
                 } catch KeepError.signIn { throw KeepError.signIn }
-                catch KeepError.changed, KeepError.unavailable { /* No matching job remains. */ }
+                catch KeepError.changed, KeepError.unavailable, NarrationError.resubmit { /* No matching job remains. */ }
                 catch { return }
             }
             await finishRequest(id)

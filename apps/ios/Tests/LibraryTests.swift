@@ -771,6 +771,59 @@ final class LibraryTests: XCTestCase {
     }
 
     @MainActor
+    func testPlaybackRecoversOneFalseStartWithoutRestartingAfterPauseOrUnplugging() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let previous = Narration.remembered
+        defer { Narration.remembered = previous }
+        let files = LibraryFiles(session: session, root: root)
+        _ = try await files.open()
+        let url = root.appending(path: "test.mp3")
+        try mp3.write(to: url)
+        var opened = [AVAudioPlayer]()
+        let player = Narration { url in
+            let audio = try AVAudioPlayer(contentsOf: url)
+            opened.append(audio)
+            return audio
+        }
+        defer { player.stop() }
+        var failures = 0
+        player.onPlaybackFailure = { failures += 1 }
+        let rate = player.rate
+        defer { player.rate = rate }
+        player.rate = 1
+        try player.start(url, entry: narrated, from: 0.5, files: files)
+        // The decoder stops before its first tick with no delegate or session event.
+        opened[0].pause()
+        opened[0].currentTime = 0
+        for _ in 0..<100 where opened.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(opened.count, 2)
+        XCTAssertTrue(player.playing)
+        XCTAssertGreaterThanOrEqual(player.elapsed, 0.49)
+        XCTAssertEqual(failures, 0)
+        let second = try XCTUnwrap(opened.last)
+        second.pause()
+        for _ in 0..<100 where player.playing { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(player.playing)
+        XCTAssertEqual(opened.count, 2)
+        XCTAssertEqual(failures, 1)
+
+        player.toggle()
+        player.toggle()
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertFalse(player.playing)
+        player.toggle()
+        second.pause()
+        try await Task.sleep(for: .milliseconds(550))
+        NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: nil,
+            userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(player.playing)
+        XCTAssertEqual(opened.count, 2)
+        XCTAssertEqual(failures, 1)
+    }
+
+    @MainActor
     func testNarrationKeepsItsPlaceAfterDecoderErrorsAndUnsuccessfulFinishes() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -929,6 +982,165 @@ final class LibraryTests: XCTestCase {
         let item = Narration.item(Narration.artwork(picture, mark: nil))
         let size = await Task.detached { item.image(at: CGSize(width: 100, height: 100))?.size }.value
         XCTAssertNotNil(size)
+    }
+
+    @MainActor
+    func testListenExplainsNarrationRejectionAndLeavesAnotherRecordingPaused() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let previous = Narration.remembered
+        defer { Narration.remembered = previous }
+        var code = "text_too_large"
+        let client = KeepClient(origin: origin) { request in
+            XCTAssertEqual(request.httpMethod, "PUT")
+            let response = HTTPURLResponse(url: request.url!, statusCode: 422, httpVersion: nil, headerFields: nil)!
+            return (Data(#"{"error":{"code":"\#(code)","message":"private details"}}"#.utf8), response)
+        }
+        let library = Library(session, client: client, root: root, outbox: nil)
+        _ = try await library.files.open()
+        let url = root.appending(path: "old.mp3")
+        try mp3.write(to: url)
+        var other = narrated
+        other.bookmark = .init(id: UUID().uuidString, title: "Earlier recording", url: origin,
+                               bucket: "reading", created_at: entry.bookmark.created_at,
+                               extraction_status: "complete", share_url: nil)
+        try library.player.start(url, entry: other, from: 1, files: library.files, paused: true)
+        let request = ListenRequest()
+        for (failure, expected) in [("text_too_large", NarrationError.textTooLarge), ("empty_text", .empty), ("unknown", .failed)] {
+            code = failure
+            request.requested = true
+            await request.run(entry, in: library)
+            XCTAssertEqual(request.message, expected.localizedDescription)
+            XCTAssertFalse(request.requested)
+            XCTAssertFalse(request.retry)
+            XCTAssertTrue(library.pendingAudio.isEmpty)
+            XCTAssertFalse(library.player.playing)
+            XCTAssertEqual(library.player.recordingID, other.narration?.id)
+            XCTAssertEqual(library.player.elapsed, 1, accuracy: 0.1)
+        }
+        try await library.close()
+    }
+
+    @MainActor
+    func testLongNarrationSurvivesSlowPollsAndBriefOutagesWithoutResubmitting() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = try json(info)
+        let old = #"{"revision":1,"items":[\#(try json(entry))],"next_cursor":null}"#
+        let pending = #"{"item":{"status":"pending","retryable":false}}"#
+        let ready = #"{"item":{"status":"ready","retryable":false}}"#
+        let replies = [server, #"{"revision":1}"#, old, pending, "down", "down"]
+            + Array(repeating: pending, count: 65) + [ready]
+        var methods = [String]()
+        let api = api(replies) { request in
+            if request.url?.lastPathComponent == "narration" { methods.append(request.httpMethod!) }
+        }
+        let library = Library(api.session, client: api.client, root: root, outbox: nil)
+        let previous = library.policy
+        defer { library.policy = previous }
+        library.policy = .opened
+        await library.refresh()
+        var delays = [Duration]()
+        let job = try await library.prepare(entry, retry: false) { delay in
+            XCTAssertTrue(library.pendingAudio.contains(self.article))
+            delays.append(delay)
+        }
+        XCTAssertEqual(job.status, .ready)
+        XCTAssertEqual(delays.first, .seconds(3))
+        XCTAssertEqual(delays.max(), .seconds(15))
+        XCTAssertEqual(methods, ["PUT"] + Array(repeating: "GET", count: 68))
+        XCTAssertTrue(library.pendingAudio.isEmpty)
+        let stored = try await library.files.open()
+        XCTAssertTrue(stored.pendingAudio.isEmpty)
+        try await library.close()
+    }
+
+    @MainActor
+    func testExpiredAudioRequestClearsThePendingMarkerAndWaitsForConsent() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let saved = try json(entry)
+        let server = try json(info)
+        var methods = [String]()
+        let client = KeepClient(origin: origin) { request in
+            let reply: String
+            var status = 200
+            switch request.url?.lastPathComponent {
+            case "instance": reply = server
+            case "revision": reply = #"{"revision":1}"#
+            case "manifest": reply = #"{"revision":1,"items":[\#(saved)],"next_cursor":null}"#
+            case "narration":
+                methods.append(request.httpMethod!)
+                if request.httpMethod == "PUT" {
+                    reply = #"{"item":{"status":"pending","retryable":false}}"#
+                    status = 202
+                } else {
+                    reply = #"{"error":{"code":"submission_required"}}"#
+                    status = 409
+                }
+            default: throw KeepError.server
+            }
+            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+            return (Data(reply.utf8), response)
+        }
+        let library = Library(session, client: client, root: root, outbox: nil)
+        let policy = library.policy
+        defer { library.policy = policy }
+        library.policy = .opened
+        await library.refresh()
+        do {
+            _ = try await library.prepare(entry, retry: false) { _ in }
+            XCTFail("Expected the expired request to stop")
+        } catch NarrationError.resubmit {}
+        XCTAssertEqual(methods, ["PUT", "GET"])
+        XCTAssertTrue(library.pendingAudio.isEmpty)
+        let stored = try await library.files.open()
+        XCTAssertTrue(stored.pendingAudio.isEmpty)
+        try await library.close()
+    }
+
+    @MainActor
+    func testGenerateAndPlayUsesUpdatedManifestAndDownloadsOnlyOnce() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let previous = Narration.remembered
+        defer { Narration.remembered = previous }
+        let copy = narrated
+        let server = try json(info)
+        let old = #"{"revision":1,"items":[\#(try json(entry))],"next_cursor":null}"#
+        let ready = #"{"revision":2,"items":[\#(try json(copy))],"next_cursor":null}"#
+        var methods = [String]()
+        let api = api([server, #"{"revision":1}"#, old, "<p>Saved</p>",
+                       #"{"item":{"status":"failed","error_code":"file_too_large","retryable":true}}"#,
+                       #"{"item":{"status":"ready","retryable":false}}"#, server, #"{"revision":2}"#, ready]) { request in
+            if request.url?.path.contains("/narration") == true { methods.append(request.httpMethod!) }
+        }
+        var transfers = 0
+        let library = Library(api.session, client: api.client, root: root, outbox: nil, audio: { request in
+            transfers += 1
+            return try self.audioReply(request, bytes: self.mp3)
+        })
+        let policy = library.policy
+        defer { library.policy = policy }
+        library.policy = .opened
+        await library.refresh()
+        _ = try await library.body(article)
+        let request = ListenRequest()
+        request.requested = true
+        await request.run(entry, in: library)
+        XCTAssertTrue(request.retry)
+        XCTAssertEqual(request.message, NarrationError.fileTooLarge.localizedDescription)
+        XCTAssertEqual(transfers, 0)
+        request.requested = true
+        await request.run(entry, in: library)
+        XCTAssertNil(request.message)
+        XCTAssertFalse(request.requested)
+        XCTAssertFalse(request.retry)
+        XCTAssertEqual(transfers, 1)
+        XCTAssertEqual(methods, ["PUT", "POST"])
+        XCTAssertTrue(library.player.playing)
+        XCTAssertEqual(library.player.recordingID, copy.narration?.id)
+        try await library.close()
     }
 
     @MainActor

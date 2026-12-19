@@ -3,7 +3,15 @@ import { hash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Store } from "./store";
 import { runOneNarrationCleanup } from "./cleanup";
-import { authorizedNarrationAudio, getBookmarkNarration, requestNarration } from "./narration";
+import {
+  authorizedNarrationAudio,
+  getBookmarkNarration,
+  narrationToApi,
+  pollBookmarkNarration,
+  requestNarration,
+  retryNarration,
+} from "./narration";
+import { NARRATION_TEXT_MAX_CHARS } from "./narration-text";
 import type { ArticleContentRecord, ServerContext } from "./types";
 
 const USER_ID = "00000000-0000-4000-8000-000000000001";
@@ -61,6 +69,58 @@ function environment(): ServerContext {
 }
 
 describe("URL Keep narration domain", () => {
+  it("rejects oversized articles before reserving a job or sending any text", async () => {
+    const env = environment();
+    const service = vi.fn();
+    vi.stubGlobal("fetch", service);
+    env.DB.run("UPDATE article_content SET content_html = ? WHERE id = ?",
+      `<p>${"x".repeat(NARRATION_TEXT_MAX_CHARS)}</p>`, ARTICLE_ID);
+    await expect(requestNarration(env, USER_ID, BOOKMARK_ID)).rejects.toMatchObject({
+      status: 422, code: "text_too_large",
+    });
+    expect(getBookmarkNarration(env, USER_ID, BOOKMARK_ID)).toBeNull();
+    expect(service).not.toHaveBeenCalled();
+  });
+
+  it("submits a long article in full and polls the same job until a multi-hour recording is ready", async () => {
+    const env = environment();
+    const paragraphs = Array.from({ length: 700 }, (_, i) =>
+      `Section ${i + 1}. ${"A long sentence about the sea. ".repeat(10).trim()}`);
+    const text = ["Document title.", ...paragraphs].join("\n");
+    env.DB.run("UPDATE article_content SET content_html = ? WHERE id = ?",
+      paragraphs.map((p) => `<p>${p}</p>`).join(""), ARTICLE_ID);
+    const service = vi.fn(async (url: string, init: RequestInit) => {
+      const id = new URL(url).pathname.split("/").at(-1);
+      return Response.json(init.method === "PUT" ? { id, status: "queued" } : {
+        id, status: "ready", engine_fingerprint: "engine",
+        audio: { sha256: AUDIO_SHA256, byte_size: 119_000_000, duration_ms: 14_820_000 },
+      });
+    });
+    vi.stubGlobal("fetch", service);
+    const { narration } = await requestNarration(env, USER_ID, BOOKMARK_ID);
+    expect(narration.status).toBe("pending");
+    expect(text.length).toBeGreaterThan(209_000);
+    const submitted = JSON.parse(String(service.mock.calls[0][1].body));
+    expect(submitted).toEqual({ text, text_sha256: hash("sha256", text) });
+    expect(await pollBookmarkNarration(env, USER_ID, BOOKMARK_ID)).toMatchObject({
+      id: narration.id, status: "ready", byteSize: 119_000_000, durationMs: 14_820_000,
+    });
+    expect(service).toHaveBeenCalledTimes(2);
+    expect(service.mock.calls[0][0]).toBe(service.mock.calls[1][0]);
+  });
+
+  it.each([[413, "payload_too_large"], [422, "invalid_text"]] as const)(
+    "reports a provider size limit (%i) and allows retry after it changes", async (status, code) => {
+      const env = environment();
+      vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+        Response.json({ id: new URL(url).pathname.split("/").at(-1), status: "queued" }))
+        .mockResolvedValueOnce(Response.json({ error: { code } }, { status })));
+      const { narration } = await requestNarration(env, USER_ID, BOOKMARK_ID);
+      expect(narrationToApi(narration)).toMatchObject({ status: "failed", error_code: "file_too_large", retryable: true });
+      expect(await retryNarration(env, USER_ID, BOOKMARK_ID)).toMatchObject({ status: "pending", retryCount: 1 });
+    },
+  );
+
   it.each(["resume", "wrong range", "changed file", "corrupt", "ignored range", "short", "cancel"])(
     "downloads long recordings in bounded ranges (%s)",
     async (behavior) => {

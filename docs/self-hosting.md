@@ -51,6 +51,8 @@ For Compose, copy [`.env.example`](../.env.example) to `.env` beside `compose.ya
 | `X_THREADS` | `true` | **Setting this to false clears stored X copies** and keeps the links. |
 | `NARRATION_SERVICE_ORIGIN`, `NARRATION_SERVICE_TOKEN` | unset | Provide both for narration. Keep them configured until queued deletions finish. |
 
+URL Keep accepts up to 300,000 Unicode characters of spoken text per article. For long articles, configure the narration service to accept that much text and allow for UTF-8 and JSON overhead. With `narration-service`, set `NARRATION_TEXT_LIMIT_CHARS=300000`, `NARRATION_REQUEST_LIMIT_BYTES=1500000` and `NARRATION_FILE_LIMIT_BYTES=201326592` on the service. The 192 MiB file limit allows nearly seven hours at 64 kbps. Allow at least the same request size at any proxy in front of the narration service.
+
 ## Connect a phone or another computer
 
 For a server you reach over SSH, you can keep the defaults and forward the port to your laptop. Run `ssh -N -L 8788:127.0.0.1:8788 user@your-host` on the laptop and open [localhost:8788](http://localhost:8788) while connected.

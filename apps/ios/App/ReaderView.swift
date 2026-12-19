@@ -47,6 +47,7 @@ struct ReaderView<Actions: View>: View {
     @State private var expanded = false
     @State private var openFailed = false
     @State private var progress = ReadingProgress()
+    @State private var listening = ListenRequest()
 
     init(library: Library, entry: Entry, previous: Bool = false, @ViewBuilder actions: @escaping () -> Actions) {
         self.library = library
@@ -180,10 +181,16 @@ struct ReaderView<Actions: View>: View {
             if library.player.entry?.id == entry.id { PlaybackView(player: library.player) }
         }
         .task(id: attempt) { await read() }
+        // The header is lazy. Scrolling it offscreen must not cancel Generate and play.
+        .task(id: listening.requested) { await listening.run(entry, in: library) }
+        .onChange(of: entry.narration?.id) { listening.message = nil; listening.retry = false }
+        .onChange(of: library.player.playing) {
+            if library.player.playing, library.player.entry?.id != entry.id { listening.requested = false }
+        }
         .onChange(of: library.syncProblem) {
             if library.syncProblem == nil, problem != nil, !loaded { attempt += 1 }
         }
-        .onDisappear { savePlace() }
+        .onDisappear { listening.requested = false; savePlace() }
         .onChange(of: phase) { if phase != .active { savePlace() } }
     }
 
@@ -242,7 +249,7 @@ struct ReaderView<Actions: View>: View {
                 Label("Previous download · update pending", systemImage: "arrow.triangle.2.circlepath")
                     .font(.footnote).foregroundStyle(colors.muted).padding(.top, 12)
             } else if entry.readable != nil, !entry.preview, library.capabilities.narration {
-                ListenStrip(library: library, entry: entry).padding(.top, 18)
+                ListenStrip(library: library, entry: entry, request: listening).padding(.top, 18)
             } else {
                 Hairline().padding(.top, 20)
             }
@@ -749,11 +756,9 @@ private extension Substring {
 private struct ListenStrip: View {
     let library: Library
     let entry: Entry
+    let request: ListenRequest
     @Environment(\.pageColors) private var colors
     @State private var confirm = false
-    @State private var retry = false
-    @State private var message: String?
-    @State private var playing = false
 
     private var downloaded: Bool {
         entry.narration.map { library.recordings.contains($0.id) } ?? false
@@ -766,7 +771,14 @@ private struct ListenStrip: View {
     // The recording in the player is this article's.
     private var current: Bool { library.player.entry?.id == entry.id }
     // Asked for, and still being made or fetched.
-    private var waiting: Bool { playing && !downloaded && !current }
+    private var waiting: Bool { request.requested && !current }
+
+    private var label: String {
+        if current { return library.player.playing ? "Pause" : "Resume" }
+        if waiting { return entry.narration == nil ? "Preparing audio…" : downloaded ? "Starting…" : "Downloading audio…" }
+        if pending { return "Check audio" }
+        return request.retry ? "Retry narration" : "Listen"
+    }
 
     private var hint: String {
         if downloaded { return "Plays offline" }
@@ -774,44 +786,48 @@ private struct ListenStrip: View {
         return "Asks before generating audio"
     }
 
+    private var listenLabel: some View {
+        HStack(spacing: 11) {
+            ZStack {
+                if waiting { ProgressView().controlSize(.small).tint(colors.onAccent) }
+                else if !current && (pending || request.retry) {
+                    Image(systemName: pending ? "clock" : "arrow.clockwise").font(.system(size: 13, weight: .bold))
+                } else {
+                    PlaySymbol(playing: current && library.player.playing, size: 16)
+                }
+            }
+            .foregroundStyle(colors.onAccent).frame(width: 34, height: 34)
+            .background(colors.accent, in: Circle())
+            Text(label).font(Keep.control).foregroundStyle(colors.ink)
+            if let minutes = entry.narration?.minutes, !current, !waiting {
+                Text("\(minutes) min").font(Keep.meta).foregroundStyle(colors.muted)
+            }
+        }.frame(maxWidth: .infinity, minHeight: 62, alignment: .leading).contentShape(Rectangle())
+    }
+
     var body: some View {
         let player = library.player
         VStack(alignment: .leading, spacing: 0) {
             Hairline()
             HStack(spacing: 10) {
-                TapButton(weight: .medium) {
-                    if current { player.toggle() }
-                    else if library.offline && !downloaded {
-                        message = entry.narration == nil ? "Connect to prepare audio." : "Connect to download this recording."
-                    }
-                    else if entry.narration == nil && !pending { confirm = true }
-                    else { playing = true }
-                } label: {
-                    HStack(spacing: 11) {
-                        ZStack {
-                            if waiting { ProgressView().controlSize(.small).tint(colors.onAccent) }
-                            else if !current && (pending || retry) {
-                                Image(systemName: pending ? "clock" : "arrow.clockwise").font(.system(size: 13, weight: .bold))
-                            } else {
-                                PlaySymbol(playing: current && player.playing, size: 16)
-                            }
-                        }
-                        .foregroundStyle(colors.onAccent).frame(width: 34, height: 34)
-                        .background(colors.accent, in: Circle())
-                        Text(current ? (player.playing ? "Pause" : "Resume") : pending ? "Check audio" : retry ? "Retry narration" : "Listen")
-                            .font(Keep.control).foregroundStyle(colors.ink)
-                        if let minutes = entry.narration?.minutes, !current {
-                            Text("\(minutes) min").font(Keep.meta).foregroundStyle(colors.muted)
-                        }
-                    }.frame(maxWidth: .infinity, minHeight: 62, alignment: .leading).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).disabled(waiting)
-                .accessibilityLabel(current ? (player.playing ? "Pause" : "Play") : pending ? "Check audio" : retry ? "Retry narration" : "Listen")
-                .accessibilityValue(waiting ? (entry.narration == nil ? "Preparing audio" : "Downloading audio")
-                                    : current ? "" : entry.narration.map { "\($0.minutes) minutes" } ?? "")
-                .accessibilityHint(current ? "" : hint)
                 if waiting {
-                    Button { playing = false } label: {
+                    listenLabel.accessibilityElement(children: .ignore).accessibilityLabel(label)
+                } else {
+                    TapButton(weight: .medium) {
+                        if current { player.toggle() }
+                        else if library.offline && !downloaded {
+                            request.message = entry.narration == nil ? "Connect to prepare audio." : "Connect to download this recording."
+                        }
+                        else if entry.narration == nil && !pending { confirm = true }
+                        else { request.requested = true }
+                    } label: { listenLabel }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(label)
+                    .accessibilityValue(current ? "" : entry.narration.map { "\($0.minutes) minutes" } ?? "")
+                    .accessibilityHint(current ? "" : hint)
+                }
+                if waiting {
+                    Button { request.requested = false } label: {
                         Image(systemName: "xmark").font(.system(size: 14, weight: .medium))
                             .frame(width: 44, height: 44, alignment: .trailing).contentShape(Rectangle())
                     }
@@ -827,36 +843,18 @@ private struct ListenStrip: View {
                 }
             }
             Hairline()
-            if let message {
+            if let message = request.message {
                 Text(message).font(Keep.meta).foregroundStyle(colors.muted).padding(.top, 10)
+            } else if pending {
+                Text(waiting ? "Audio will start here when it’s ready. If you leave, it will download for later."
+                             : "Your recording will download when it’s ready.")
+                    .font(Keep.meta).foregroundStyle(colors.muted).padding(.top, 10)
             }
         }
-        .onChange(of: entry.narration?.id) { message = nil; retry = false }
-        .onChange(of: downloaded) { if downloaded { message = nil } }
+        .onChange(of: downloaded) { if downloaded { request.message = nil } }
         .confirmationDialog("Generate audio?", isPresented: $confirm, titleVisibility: .visible) {
-            Button("Generate and play") { playing = true }
+            Button("Generate and play") { request.requested = true }
         } message: { Text("Your server will send this article to its narration provider. The recording will be saved on this iPhone.") }
-        .task(id: playing) {
-            guard playing else { return }
-            defer { if !Task.isCancelled { playing = false } }
-            message = nil
-            do {
-                if entry.narration == nil {
-                    let result = try await library.prepare(entry, retry: retry)
-                    retry = result.retryable
-                    if result.status == "failed" { message = "Couldn’t generate this recording."; return }
-                    if result.status == "pending" { message = "Still preparing. Audio will download when ready."; return }
-                    await library.refresh()
-                }
-                guard let latest = library.entries.first(where: { $0.id == entry.id }),
-                      latest.readable?.id == entry.readable?.id else { throw KeepError.changed }
-                try await library.listen(latest)
-            } catch KeepError.signIn { library.report(KeepError.signIn) }
-            catch is URLError where entry.narration != nil {
-                if !Task.isCancelled { message = "Audio isn’t downloaded yet. Check your connection and tap Listen to retry." }
-            }
-            catch { if !Task.isCancelled { message = error.localizedDescription } }
-        }
     }
 }
 

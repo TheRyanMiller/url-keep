@@ -3,7 +3,8 @@ import { blockText, removeFootnotes } from "./footnotes";
 import { tidyReaderMarkup, webAddresses } from "@url-keep/shared";
 import { parseHTML } from "linkedom";
 
-export const NARRATION_TEXT_MAX_CHARS = 100_000;
+// Count Unicode code points, as the speech service does.
+export const NARRATION_TEXT_MAX_CHARS = 300_000;
 
 const BLOCK_SELECTOR = "h1, h2, h3, h4, h5, h6, p, blockquote, li";
 const TERMINAL_PUNCTUATION = /[.!?:;](?:["'\u2019\u201d)\]}]+)?$/u;
@@ -74,8 +75,11 @@ function speech(rawTitle: string, container: Element) {
   if (!text) {
     throw new NarrationTextError("empty_text");
   }
-  if ([...text].length > NARRATION_TEXT_MAX_CHARS) {
-    throw new NarrationTextError("text_too_large");
+  if (text.length > NARRATION_TEXT_MAX_CHARS) {
+    let count = 0;
+    for (const _ of text) {
+      if (++count > NARRATION_TEXT_MAX_CHARS) throw new NarrationTextError("text_too_large");
+    }
   }
 
   return {

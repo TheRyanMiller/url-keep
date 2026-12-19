@@ -24,6 +24,7 @@ const SERVICE_FAILURES = new Set([
 const RETRYABLE_FAILURES = new Set([
   "encoder_failed",
   "storage_full",
+  "file_too_large",
   "generation_failed",
   "storage_io",
   "worker_interrupted",
@@ -347,7 +348,10 @@ async function submitNarration(
 
   if (submissionError) {
     if (submissionError instanceof NarrationServiceError && !submissionError.transient) {
-      const failed = markFailed(env, narration, "invalid_service_output");
+      // A provider may have a smaller request or text limit. Our text is already nonempty.
+      const tooLarge = submissionError.status === 413 ||
+        (submissionError.status === 422 && submissionError.code === "invalid_text");
+      const failed = markFailed(env, narration, tooLarge ? "file_too_large" : "invalid_service_output");
       if (!failed) return articleChangedAfterSubmission(env, narration);
       return failed;
     }

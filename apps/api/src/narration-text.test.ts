@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fixtures from "./fixtures/narration-text.json";
-import { deriveNarrationText, NarrationTextError } from "./narration-text";
+import { deriveNarrationText, NARRATION_TEXT_MAX_CHARS, NarrationTextError } from "./narration-text";
 
 describe("deriveNarrationText", () => {
   it("carries old reader repairs into new narration without voicing caption paragraphs or link hints", () => {
@@ -29,11 +29,16 @@ describe("deriveNarrationText", () => {
     });
   }
 
-  it("rejects empty and oversized results", () => {
+  it("counts supplementary characters once and includes spoken punctuation in the limit", () => {
+    const title = "𠮷" + "a".repeat(NARRATION_TEXT_MAX_CHARS - 2);
+    expect(deriveNarrationText({ title, contentHtml: "" }).text).toBe(title + ".");
+    expect(() => deriveNarrationText({ title: title + "b", contentHtml: "" }))
+      .toThrowError(new NarrationTextError("text_too_large"));
+  });
+
+  it("rejects empty results", () => {
     expect(() => deriveNarrationText({ title: "", contentHtml: "<pre>ignored</pre>" }))
       .toThrowError(new NarrationTextError("empty_text"));
-    expect(() => deriveNarrationText({ title: "x".repeat(100_001), contentHtml: "" }))
-      .toThrowError(new NarrationTextError("text_too_large"));
   });
 });
 

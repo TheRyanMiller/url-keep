@@ -303,7 +303,7 @@ struct KeepClient {
                  query: [URLQueryItem] = [],
                  json: [String: String]? = nil, jsonData: Data? = nil, html: String? = nil,
                  base: String? = nil, approval: String? = nil, updated: String? = nil,
-                 allowMissing: Bool = false) async throws -> Data {
+                 allowMissing: Bool = false, serverError: ((String) -> Error?)? = nil) async throws -> Data {
         try Task.checkCancellation()
         var url = origin.appending(path: "api").appending(path: path)
         if !query.isEmpty {
@@ -333,20 +333,27 @@ struct KeepClient {
         }
         let (data, response) = try await send(request)
         try Task.checkCancellation()
-        if allowMissing && Self.reportsMissing(response, data) { return Data() }
         do { try Self.validate(response, authenticated: token != nil) }
         catch KeepError.invalidRequest where path == "bookmarks" { throw KeepError.rejectedLink }
+        catch KeepError.signIn { throw KeepError.signIn }
+        catch KeepError.limited { throw KeepError.limited }
+        catch {
+            if allowMissing || serverError != nil, let code = Self.failureCode(data) {
+                // Only the API can confirm a bookmark is gone. A proxy can also return a plain 404.
+                if allowMissing, case KeepError.unavailable = error, code == "not_found" { return Data() }
+                if let mapped = serverError?(code) { throw mapped }
+            }
+            throw error
+        }
         return data
     }
 
-    // Only the API can confirm a bookmark is gone. A proxy can also return a plain 404.
-    private static func reportsMissing(_ response: URLResponse, _ data: Data) -> Bool {
+    private static func failureCode(_ data: Data) -> String? {
         struct Failure: Decodable {
             struct Detail: Decodable { let code: String }
             let error: Detail
         }
-        return (response as? HTTPURLResponse)?.statusCode == 404 &&
-            (try? JSONDecoder().decode(Failure.self, from: data))?.error.code == "not_found"
+        return (try? JSONDecoder().decode(Failure.self, from: data))?.error.code
     }
 
     static func validate(_ response: URLResponse, authenticated: Bool) throws {

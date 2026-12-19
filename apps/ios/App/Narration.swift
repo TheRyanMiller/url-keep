@@ -2,10 +2,35 @@ import AVFoundation
 import MediaPlayer
 import Observation
 
+// Only show known failures. Service responses can include private details.
+enum NarrationError: String, LocalizedError {
+    case textTooLarge = "text_too_large", fileTooLarge = "file_too_large", empty = "empty_text"
+    case incomplete = "narration_unavailable", busy = "narration_service_unavailable"
+    case resubmit = "submission_required", missing = "audio_missing", changed = "source_mismatch"
+    case failed = "generation_failed", playback
+
+    var errorDescription: String? {
+        switch self {
+        case .textTooLarge, .fileTooLarge: "This article is too long for the narration service."
+        case .empty: "This article has no text to narrate."
+        case .incomplete: "Save the full article before generating audio."
+        case .busy: "The narration service is busy. Try again later."
+        case .resubmit: "The audio request expired. Tap Listen to try again."
+        case .missing: "This recording needs to be generated again."
+        case .changed: "The article changed before audio finished. Refresh your library."
+        case .failed: "Couldn’t generate this recording."
+        case .playback: "Couldn’t play this recording. Check your audio output and try again."
+        }
+    }
+}
+
 struct NarrationJob: Decodable {
     struct Item: Decodable {
-        let status: String
+        enum Status: String, Decodable { case pending, ready, failed }
+        let status: Status
         let retryable: Bool
+        let error_code: String?
+        var failure: NarrationError { error_code.flatMap(NarrationError.init(rawValue:)) ?? .failed }
     }
     let item: Item
 }
@@ -20,9 +45,53 @@ extension LibraryAPI {
         case .retry: "POST"
         case .status: "GET"
         }
-        let data = try await client.request(action == .retry ? path + "/retry" : path,
-                                            method: method, token: session.token)
-        return try JSONDecoder().decode(NarrationJob.self, from: data).item
+        do {
+            let data = try await client.request(action == .retry ? path + "/retry" : path,
+                                                method: method, token: session.token,
+                                                serverError: { NarrationError(rawValue: $0) })
+            return try JSONDecoder().decode(NarrationJob.self, from: data).item
+        } catch KeepError.invalidRequest, is DecodingError { throw NarrationError.failed }
+    }
+}
+
+@MainActor @Observable
+final class ListenRequest {
+    var requested = false
+    var retry = false
+    var message: String?
+
+    func run(_ entry: Entry, in library: Library) async {
+        guard requested else { return }
+        defer { if !Task.isCancelled { requested = false } }
+        message = nil
+        do {
+            if entry.narration == nil {
+                let job = try await library.prepare(entry, retry: retry)
+                try Task.checkCancellation()
+                retry = job.retryable
+                if job.status == .failed { message = job.failure.localizedDescription; return }
+                await library.refresh()
+            }
+            try Task.checkCancellation()
+            guard requested else { return }
+            guard let latest = library.entries.first(where: { $0.id == entry.id }),
+                  latest.readable?.id == entry.readable?.id else { throw KeepError.changed }
+            guard latest.narration != nil else {
+                message = "Audio is ready. Refresh your library to download it."
+                return
+            }
+            try await library.listen(latest)
+        } catch is CancellationError { return }
+        catch KeepError.signIn { library.report(KeepError.signIn) }
+        catch is URLError {
+            if !Task.isCancelled {
+                message = entry.readable.map { library.pendingAudio.contains($0.id) } == true
+                    ? "Couldn’t check the recording. Reconnect and tap Check audio."
+                    : "Check your connection and try listening again."
+            }
+        } catch {
+            if !Task.isCancelled { message = error.localizedDescription }
+        }
     }
 }
 
@@ -57,6 +126,7 @@ final class Narration {
     }
 
     private let makePlayer: (URL) throws -> AVAudioPlayer
+    var onPlaybackFailure: (() -> Void)?
     private var audio: AVAudioPlayer?
     private var ending: Ending?
     private var source: URL?
@@ -96,42 +166,59 @@ final class Narration {
 
     // Paused, the recording waits in the player without taking the phone's sound or its lock screen.
     func start(_ url: URL, entry: Entry, from position: Double, files: LibraryFiles, paused: Bool = false) throws {
-        stop()
         guard let id = entry.narration?.id else { throw KeepError.changed }
-        let player = try makePlayer(url)
-        player.enableRate = true
-        player.rate = rate
-        player.currentTime = position < player.duration ? position : 0
-        starts += 1
-        let ending = Ending { [weak self, starts] success in
-            guard let self, self.starts == starts else { return }
-            if success { self.finish() } else { self.reopen() }
-        }
-        player.delegate = ending
-        self.ending = ending
+        guard let player = try? makePlayer(url) else { throw NarrationError.playback }
+        stop()
         self.files = files
         self.entry = entry
         cover = plain
         source = url
         recordingID = id
-        audio = player
-        elapsed = player.currentTime
+        attach(player, at: position)
         if paused { return }
-        guard play() else { stop(); throw KeepError.server }
+        guard play() else { stop(); throw NarrationError.playback }
     }
 
-    @discardableResult private func play() -> Bool {
+    private func attach(_ player: AVAudioPlayer, at position: Double) {
+        player.enableRate = true
+        player.rate = rate
+        player.currentTime = position < player.duration ? position : 0
+        starts += 1
+        let ending = Ending { [weak self, starts] success in
+            guard let self, self.starts == starts, self.audio != nil else { return }
+            if success { self.finish() }
+            else {
+                self.reopen()
+                self.onPlaybackFailure?()
+            }
+        }
+        player.delegate = ending
+        self.ending = ending
+        audio = player
+        elapsed = player.currentTime
+    }
+
+    private func retryStart() -> Bool {
+        guard let source, let next = try? makePlayer(source) else { return false }
+        audio?.stop()
+        attach(next, at: elapsed)
+        return play(canRetry: false)
+    }
+
+    private func play(canRetry: Bool = true) -> Bool {
         guard let audio else { return false }
+        let session = AVAudioSession.sharedInstance()
         do {
-            let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .spokenAudio)
             try session.setActive(true)
             active = true
         } catch { return false }
+        if silenced != nil { audio.currentTime = elapsed }
         if audio.currentTime >= audio.duration - 0.1 { audio.currentTime = 0 }
         audio.rate = rate
-        guard audio.play() else { return false }
+        guard audio.play() else { return canRetry && retryStart() }
         if observers.isEmpty { observe() }
+        let outputs = session.currentRoute.outputs.map(\.uid)
         // A video plays through the system's own player, which can leave the lock screen's buttons
         // switched off or answering to itself. They are taken back each time a recording plays.
         installControls()
@@ -148,6 +235,19 @@ final class Narration {
                 guard let self, let audio = self.audio else { return }
                 if !audio.isPlaying {
                     silenced = .now
+                    // A stale player can accept Play and stop before the first tick.
+                    // Give interruptions, unplugging and the finish delegate time to
+                    // cancel this clock. Retry once, only on the same output.
+                    if ticks == 0, elapsed + Double(rate) < audio.duration {
+                        do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+                        guard !Task.isCancelled, playing, self.audio === audio else { return }
+                        if audio.isPlaying { silenced = nil; continue }
+                        if !outputs.isEmpty, session.currentRoute.outputs.map(\.uid) == outputs {
+                            if canRetry && retryStart() { return }
+                            release()
+                            onPlaybackFailure?()
+                        }
+                    }
                     playing = false
                     // The decoder may already have reset before its delegate was called.
                     update(at: elapsed)
@@ -162,7 +262,14 @@ final class Narration {
     }
 
     func toggle() {
-        if playing { pause() } else { play() }
+        if playing { pause() } else { resume() }
+    }
+
+    private func resume() {
+        if !play() {
+            release()
+            onPlaybackFailure?()
+        }
     }
 
     // The reader's own pause. The app keeps the sound, so the lock screen keeps its controls.
@@ -222,7 +329,7 @@ final class Narration {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, interrupted, !playing else { return }
                 interrupted = false
-                play()
+                self.resume()
             }
         }
     }
@@ -308,7 +415,7 @@ final class Narration {
         center.skipForwardCommand.preferredIntervals = [NSNumber(value: skip)]
         center.skipBackwardCommand.preferredIntervals = [NSNumber(value: skip)]
         center.changePlaybackRateCommand.supportedPlaybackRates = Self.rates.map { NSNumber(value: $0) }
-        register(center.playCommand) { $0.play() }
+        register(center.playCommand) { $0.resume() }
         register(center.pauseCommand) { $0.pause() }
         register(center.togglePlayPauseCommand) { $0.toggle() }
         register(center.skipForwardCommand) { $0.seek($0.elapsed + skip) }

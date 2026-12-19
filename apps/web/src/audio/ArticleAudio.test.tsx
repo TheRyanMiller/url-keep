@@ -217,6 +217,35 @@ describe("ArticleAudio", () => {
     vi.useRealTimers();
   });
 
+  it.each([
+    ["text_too_large", "This article is too long for the narration service."],
+    ["empty_text", "This article has no text to narrate."],
+    ["unknown", "Audio could not be prepared."],
+  ])("explains a rejected audio request (%s) without displaying server details", async (code, message) => {
+    renderAudio(makeClient({
+      getNarration: vi.fn().mockRejectedValue(new ApiError(404, "not_found", "Absent")),
+      requestNarration: vi.fn().mockRejectedValue(new ApiError(422, code, "Private server details")),
+    }), null);
+    fireEvent.click(await screen.findByRole("button", { name: "Generate article audio" }));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByText("Private server details")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry generating article audio" })).toBeNull();
+  });
+
+  it("explains a recording size failure alongside its explicit retry", async () => {
+    const retryNarration = vi.fn().mockResolvedValue({ item: readyNarration });
+    renderAudio(makeClient({
+      getNarration: vi.fn().mockResolvedValue({
+        item: { ...pendingNarration, status: "failed", error_code: "file_too_large", retryable: true },
+      }),
+      retryNarration,
+    }), null);
+    expect(await screen.findByText("This article is too long for the narration service.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry generating article audio" }));
+    expect(await screen.findByRole("button", { name: "Listen to article audio" })).toBeInTheDocument();
+    expect(retryNarration).toHaveBeenCalledTimes(1);
+  });
+
   it("does not abort a user-initiated generation request when hidden", async () => {
     let finishRequest!: (value: { item: Narration }) => void;
     let requestSignal: AbortSignal | undefined;

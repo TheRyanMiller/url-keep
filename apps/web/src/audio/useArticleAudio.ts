@@ -25,7 +25,11 @@ export function narrationIdentity(summary: ReadyNarrationSummary): string {
 }
 
 function safeError(code: string | null): string {
-  if (code === "file_too_large") return "Article audio is too large.";
+  if (code === "text_too_large" || code === "file_too_large") return "This article is too long for the narration service.";
+  if (code === "empty_text") return "This article has no text to narrate.";
+  if (code === "rate_limited") return "Too many audio requests. Try again later.";
+  if (code === "narration_service_unavailable") return "The narration service is busy. Try again later.";
+  if (code === "narration_unavailable") return "Save the full article before generating audio.";
   if (code === "source_mismatch") return "The article changed before audio finished.";
   if (code === "audio_missing") return "Article audio needs to be generated again.";
   return "Audio could not be prepared.";
@@ -210,7 +214,7 @@ export function useArticleAudio({ client, bookmarkId, articleId, initialNarratio
         if (!controller.signal.aborted) {
           commitView({
             kind: "generation-failed",
-            message: "Audio request failed.",
+            message: safeError(caught instanceof ApiError ? caught.code : null),
             retryable: caught instanceof ApiError && (caught.retryable || caught.status === 0),
             retryMode: "request",
           });

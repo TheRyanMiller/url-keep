@@ -165,20 +165,23 @@ export function ArticleAudio(props: AudioProps) {
   const retry = view.kind === "generation-failed";
   const Icon = checking || retry ? RefreshCw : AudioLines;
   return (
-    <div className="listen-strip">
-      <button
-        aria-label={checking ? "Retry checking article audio" : retry ? "Retry generating article audio" : "Generate article audio"}
-        className="listen-action"
-        data-haptic="light"
-        onClick={() => {
-          if (checking) startStatusWork();
-          else void requestNarration(retry && view.retryMode === "retry");
-        }}
-        type="button"
-      >
-        <span className="listen-play is-quiet" aria-hidden="true"><Icon size={18} /></span>
-        {checking ? "Retry checking" : retry ? "Retry generating audio" : "Generate audio"}
-      </button>
-    </div>
+    <>
+      <div className="listen-strip">
+        <button
+          aria-label={checking ? "Retry checking article audio" : retry ? "Retry generating article audio" : "Generate article audio"}
+          className="listen-action"
+          data-haptic="light"
+          onClick={() => {
+            if (checking) startStatusWork();
+            else void requestNarration(retry && view.retryMode === "retry");
+          }}
+          type="button"
+        >
+          <span className="listen-play is-quiet" aria-hidden="true"><Icon size={18} /></span>
+          {checking ? "Retry checking" : retry ? "Retry generating audio" : "Generate audio"}
+        </button>
+      </div>
+      {retry && <p className="listen-message muted" role="status">{view.message}</p>}
+    </>
   );
 }
